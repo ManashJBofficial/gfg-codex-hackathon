@@ -1,0 +1,56 @@
+"""Safe workspace startup and diagnostics without loading models or calling providers."""
+from contextlib import contextmanager
+from dataclasses import asdict
+from importlib.util import find_spec
+from os import access, name, W_OK
+from shutil import disk_usage, which
+
+from .config import ConfigurationError
+
+
+@contextmanager
+def workspace_owner(database):
+    """Keep one API process responsible for a workspace, independent of port."""
+    database = database.resolve()
+    database.parent.mkdir(parents=True, exist_ok=True)
+    with database.with_name(database.name + ".runtime.lock").open("a+b") as lock:
+        lock.seek(0)
+        try:
+            import msvcrt
+        except ImportError:
+            import fcntl
+            acquire = lambda: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            acquire = lambda: msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        try:
+            acquire()
+        except OSError:
+            raise ConfigurationError("This workspace is already served by another backend. Use its port or choose another database.") from None
+        yield
+
+
+def capabilities(engine):
+    settings = engine.settings
+    whisper_files = ("model.bin", "config.json", "tokenizer.json")
+    whisper = bool(settings.whisper and all((settings.whisper / name).is_file() for name in whisper_files))
+    grant = engine.reasoner.workspace_modalities() if settings.cloud else set()
+    deps = {name: find_spec(name) is not None for name in ("av", "fastembed", "faster_whisper", "onnxruntime")}
+    issues = []
+    if not whisper:
+        issues.append("Set VIDEO_WHISPER_DIR to an installed Faster Whisper snapshot to enable automatic transcription.")
+    if settings.cloud_enabled and not grant:
+        issues.append("Cloud is enabled but the current provider has no matching workspace authorization.")
+    if not all(deps.values()):
+        issues.append("Install the missing local runtime dependencies listed in requirements.txt.")
+    return {
+        "mode": "cloud" if settings.cloud_enabled else "local",
+        "provider": settings.provider, "model": settings.reasoner_model,
+        "reasoning_modes": ["local", "cloud"] if settings.cloud else ["local"],
+        "cloud_enabled": settings.cloud_enabled, "workspace_authorized": bool(grant),
+        "native_recording_picker": name == "nt" and bool(which("powershell.exe")),
+        "authorized_modalities": sorted(grant or ()), "credentials_configured": bool(settings.api_key),
+        "dependencies": deps, "models": {"whisper_snapshot": whisper, "clip_cache_directory": settings.clip_cache.is_dir()},
+        "gpu_probe_tool": bool(which("nvidia-smi")), "admission": asdict(engine.ingestion.resources),
+        "storage": {"writable": access(settings.database.parent, W_OK), "free_bytes": disk_usage(settings.database.parent).free},
+        "issues": issues,
+    }

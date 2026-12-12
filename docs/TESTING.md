@@ -1,0 +1,157 @@
+# Testing
+
+## Regression suite
+
+The migrated repository preserves the 23 original Python regression files plus
+one focused GPU-probe regression, and the safe synthetic fixtures they require.
+The suite is offline by default: synthetic H.264 fixtures are generated with
+FFmpeg and provider calls use mocked transports.
+
+```powershell
+Set-Location <path-to-askyourfootage>
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = (Resolve-Path .\tests).Path
+$env:VIDEO_RESEARCH_DIR = (Resolve-Path .\backend\primitives).Path
+$env:VIDEO_CLIP_CACHE = (Resolve-Path .\models\clip).Path
+$env:VIDEO_SEMANTIC_MODEL = (Resolve-Path .\models\clip\models--Qdrant--all-MiniLM-L6-v2-onnx\snapshots\d13954661f83248295ba75c1ed411eef3b7b936e).Path
+$env:VIDEO_AUTO_INDEX = '0'
+$env:VIDEO_CLOUD_ENABLED = '0'
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
+```
+
+Validated result on the migrated source: **164 tests passed in 76.441 s**,
+with no skips or failures. The static `def test_` count is also 164; that is a
+coincidence, not the basis for the pass claim.
+
+Focused checks:
+
+```powershell
+.\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_real_mcp_stdio_tools_no_writes_and_recipient_scope -v
+.\.venv\Scripts\python.exe -B -m unittest test_editorial_concepts test_production_recovery -v
+.\.venv\Scripts\python.exe -B -m unittest test_relocate_media -v
+```
+
+The MCP test starts a real FastMCP stdio process over a synthetic loopback
+dashboard, checks the five read-only tools, recipient/project/source scope,
+separate transcript and frame grants, revocation and database preservation.
+
+## Fixtures and privacy
+
+- `tests/fixtures/phase1_v3_parser_fixtures.json` — synthetic parser responses.
+- `tests/fixtures/phase1_planner_*.json` — synthetic routing expectations.
+- Other historical evaluation JSON files are private recording-derived evidence.
+  They are preserved locally under `runtime/acceptance/legacy-fixtures/` and
+  ignored by Git; they are not required by the regression suite.
+- Browser `.mjs` smoke scripts remain in `tests/`. The current development UI
+  was exercised with `tests/acceptance_browser.mjs` against both migrated
+  catalogs; screenshots and JSON reports are under the ignored
+  `runtime/acceptance/browser-series` and `browser-roundtable` directories.
+  The historical campfire-specific `browser.mjs` remains available but was not
+  used because its synthetic scene fixture is not part of the repository.
+
+## Frontend build
+
+```powershell
+Set-Location .\frontend
+npm ci --cache ..\runtime\cache\npm
+npm run build
+```
+
+Validated: TypeScript `tsc --noEmit` and Vite production build succeeded; output
+is `frontend/dist` with hashed assets. `node_modules` and `dist` are ignored.
+
+## Backend and database acceptance
+
+The migration validation suite is stored outside the public repository in the
+`repository-migration` report directory. It covers:
+
+- isolated import origins (`src` resolves to `backend/primitives/src`);
+- both copied catalogs with `quick_check`, `foreign_key_check`, source IDs,
+  fingerprints and row counts;
+- capabilities/readiness, project/source discovery, media HEAD/Range (206,
+  32 bytes), transcripts, local speech search, evidence and exact original
+  frames, single/two-source filtering, persistent conversations, consent
+  rejection in local mode and built frontend serving;
+- real MCP SDK stdio tools with a scoped grant and no row changes;
+- restart persistence;
+- a bounded 12-second CPU ingestion smoke (7.063 s to ready, 48 CPU frames,
+  0 provider attempts);
+- bounded 90-second speech and visual ingestion samples on CPU and GPU, with
+  real Whisper transcription, NVDEC, CUDA ASR and evidence retrieval;
+- browser acceptance of the development UI, including queries, citations,
+  evidence images, playback/seek, multi-video scope, conversations and reload.
+
+## Product integration validation
+
+Run from the consolidated repository. These tests use temporary databases,
+synthetic videos and mocked provider transports.
+
+```powershell
+Set-Location 'D:\Projects\gfg\askyourfootage'
+$env:PYTHONPATH = (Resolve-Path .\tests).Path
+Remove-Item Env:VIDEO_ACCEPTANCE_LEDGER -ErrorAction SilentlyContinue
+$python = '.\.venv\Scripts\python.exe'
+& $python -B -m unittest -v test_backend_release test_evidence_provider test_ingestion test_projects test_editorial_concepts test_task5
+& $python -B -m unittest discover -s tests -v
+& $python -B .\scripts\export_backend_contract.py
+Push-Location frontend
+try { npm run build } finally { Pop-Location }
+```
+
+Expect the focused and complete suites to pass without real provider calls.
+The export writes `docs/api/openapi.json` and `docs/api/contracts.ts`. The
+integration snapshot has 51 paths, 69 operations and 42 schemas. The checked-in
+additions were inspected statically. Regenerate and compare against the running
+application before treating the export as verified. The build uses existing
+frontend dependencies.
+
+For a bounded local HTTP check, open two PowerShell windows from the repository.
+Use a new SQLite path so acceptance cannot touch an existing catalog.
+
+```powershell
+$env:VIDEO_CLOUD_ENABLED = '0'
+$env:VIDEO_AUTO_INDEX = '0'
+$env:VIDEO_MODEL_PROVIDER = 'llama.cpp'
+Remove-Item Env:VIDEO_CLOUD_MODALITIES -ErrorAction SilentlyContinue
+$database = Join-Path 'runtime\acceptance\product-integration' (([guid]::NewGuid()).ToString() + '.sqlite3')
+.\Start.ps1 -Port 8065 -Database $database
+```
+
+In the second window, cancel the first chooser and select one or two disposable
+synthetic recordings on the second call.
+
+```powershell
+$origin = 'http://127.0.0.1:8065'
+$api = "$origin/api"
+Invoke-RestMethod "$api/system/capabilities"
+Invoke-RestMethod "$api/system/cloud-consent"
+$picker = @{
+    Uri = "$api/projects/library/import/local-picker"
+    Method = 'Post'
+    Headers = @{ Origin = $origin }
+    ContentType = 'application/json'
+    Body = '{"start_ingestion":false}'
+    TimeoutSec = 180
+}
+Invoke-RestMethod @picker
+$selected = Invoke-RestMethod @picker
+$selected | ConvertTo-Json -Depth 10
+Invoke-RestMethod "$api/library"
+foreach ($item in $selected.videos) {
+    Invoke-RestMethod "$api/sources/$($item.id)/processing"
+    Invoke-RestMethod "$api/sources/$($item.id)/privacy"
+}
+Invoke-RestMethod "$api/system/provider-usage"
+```
+
+The first call returns `canceled=true`. Successful selections appear in the
+library with paused processing, external source permissions false and zero
+provider attempts. Repeat a selection to check index reuse. The focused
+FFmpeg fixtures check changed-file rejection and guarded index removal. Share
+test totals, the build result, and sanitized HTTP status and result fields.
+
+## Interpreting acceptance results
+
+A passing suite does not establish intelligence quality, perfect visual
+understanding, or an independent 90% accuracy rate. Those claims were not part
+of this migration and are explicitly not made.

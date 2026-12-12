@@ -1,0 +1,498 @@
+{
+  "note": "Synthetic supplemental labels. Expected, requirements, and ambiguity are evaluator-only.",
+  "cases": [
+    {
+      "id": "plan-s01",
+      "category": "episode-runtime",
+      "query": "Outline 10 chapters for an episode from this maker diary. The whole thing can run at most 24 minutes. Put it in the order things happened.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "episode_plan",
+        "scope": "current",
+        "modality": "any",
+        "count": 10,
+        "timing": {}
+      },
+      "requirements": {
+        "timing": {
+          "total_max": 1440,
+          "total_mode": "strict"
+        },
+        "chronological": true,
+        "reach": "whole_scope"
+      }
+    },
+    {
+      "id": "plan-s02",
+      "category": "episode-runtime",
+      "query": "Build a ten-part travel episode totaling roughly half an hour. Move from preparation to arrival, and use a different event in every chapter.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "episode_plan",
+        "scope": "current",
+        "modality": "any",
+        "count": 10,
+        "timing": {}
+      },
+      "requirements": {
+        "timing": {
+          "total_preferred": 1800,
+          "total_mode": "approximate"
+        },
+        "chronological": true,
+        "distinct": true,
+        "reach": "whole_scope"
+      }
+    },
+    {
+      "id": "plan-s03",
+      "category": "each-duration",
+      "query": "Pick five teaching excerpts, each between four and six minutes long, with no reused footage.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 5,
+        "timing": {}
+      },
+      "requirements": {
+        "timing": {
+          "each_min": 240,
+          "each_max": 360,
+          "each_mode": "strict"
+        },
+        "non_overlap": true
+      }
+    },
+    {
+      "id": "plan-s04",
+      "category": "each-duration",
+      "query": "Could you find five continuous clips about the design decisions? I can use 240 to 360 seconds per clip.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 5,
+        "timing": {}
+      },
+      "requirements": {
+        "timing": {
+          "each_min": 240,
+          "each_max": 360,
+          "each_mode": "strict"
+        },
+        "reach": "targeted"
+      }
+    },
+    {
+      "id": "plan-s05",
+      "category": "mixed-evidence",
+      "query": "Pick three memorable moments where we can see the chef demonstrate a technique and hear them explain the same action.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "mixed",
+        "count": 3,
+        "timing": {}
+      },
+      "requirements": {
+        "joint_modalities": [
+          "visual",
+          "speech"
+        ],
+        "reach": "targeted",
+        "channel_groups": [
+          [
+            "visual",
+            "ordered_frames",
+            "observations"
+          ],
+          [
+            "transcript_fts",
+            "transcript_dense",
+            "source_units"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "plan-s06",
+      "category": "mixed-evidence",
+      "query": "Across the whole field trip, choose four examples that show a specimen and include the guide explaining it.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "mixed",
+        "count": 4,
+        "timing": {}
+      },
+      "requirements": {
+        "joint_modalities": [
+          "visual",
+          "speech"
+        ],
+        "reach": "whole_scope"
+      }
+    },
+    {
+      "id": "plan-s07",
+      "category": "silent-action",
+      "query": "Using images only, find the sequence where the climber slips, regains footing and continues. Ignore speech and sound.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      },
+      "requirements": {
+        "excluded_modalities": [
+          "speech",
+          "audio"
+        ],
+        "channel_groups": [
+          [
+            "ordered_frames"
+          ]
+        ],
+        "chronological": true,
+        "reach": "targeted"
+      }
+    },
+    {
+      "id": "plan-s08",
+      "category": "silent-action",
+      "query": "Select three distinct silent visual clips of passes that lead to a shot, with no overlapping footage.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "visual",
+        "count": 3,
+        "timing": {}
+      },
+      "requirements": {
+        "excluded_modalities": [
+          "speech",
+          "audio"
+        ],
+        "channel_groups": [
+          [
+            "ordered_frames"
+          ]
+        ],
+        "distinct": true,
+        "non_overlap": true
+      }
+    },
+    {
+      "id": "plan-s09",
+      "category": "combined-duration",
+      "query": "Give me six usable cuts from the concert rehearsal totaling at least eight minutes.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 6,
+        "timing": {}
+      },
+      "requirements": {
+        "timing": {
+          "total_min": 480,
+          "total_mode": "strict"
+        }
+      }
+    },
+    {
+      "id": "plan-s10",
+      "category": "combined-duration",
+      "query": "Pitch four workshop highlights with about ninety seconds of footage in all.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 4,
+        "timing": {}
+      },
+      "requirements": {
+        "timing": {
+          "total_preferred": 90,
+          "total_mode": "approximate"
+        }
+      }
+    },
+    {
+      "id": "plan-s11",
+      "category": "relative-window",
+      "query": "Find the whiteboard demonstration in the first six minutes, regardless of what was said.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      },
+      "requirements": {
+        "timing": {
+          "relative": [
+            "beginning",
+            360
+          ]
+        },
+        "reach": "targeted"
+      }
+    },
+    {
+      "id": "plan-s12",
+      "category": "relative-window",
+      "query": "Suggest two audition excerpts, each about twenty seconds long, from the final ten minutes.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 2,
+        "timing": {}
+      },
+      "requirements": {
+        "timing": {
+          "each_preferred": 20,
+          "each_mode": "approximate",
+          "relative": [
+            "ending",
+            600
+          ]
+        },
+        "reach": "targeted"
+      }
+    },
+    {
+      "id": "plan-s13",
+      "category": "count-range",
+      "query": "Pick anywhere from nine to twelve notable visual changes across the full restoration, whichever are clearly distinct.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      },
+      "requirements": {
+        "count_min": 9,
+        "count_max": 12,
+        "distinct": true,
+        "reach": "whole_scope"
+      }
+    },
+    {
+      "id": "plan-s14",
+      "category": "large-count",
+      "query": "Suggest eleven short clips about common repair mistakes; keep them from overlapping.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 11,
+        "timing": {}
+      },
+      "requirements": {
+        "non_overlap": true,
+        "reach": "targeted"
+      }
+    },
+    {
+      "id": "plan-s15",
+      "category": "infeasible",
+      "query": "Give me exactly five clips, each at least four minutes, with a maximum total runtime of fifteen minutes.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 5,
+        "timing": {}
+      },
+      "requirements": {
+        "timing": {
+          "each_min": 240,
+          "each_mode": "strict",
+          "total_max": 900,
+          "total_mode": "strict"
+        },
+        "disposition": "infeasible"
+      }
+    },
+    {
+      "id": "plan-s16",
+      "category": "infeasible",
+      "query": "I need exactly nine distinct clips, but I can accept at most six clips in total.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 9,
+        "timing": {}
+      },
+      "requirements": {
+        "count_max": 6,
+        "distinct": true,
+        "disposition": "infeasible"
+      }
+    },
+    {
+      "id": "plan-s17",
+      "category": "scope-conflict",
+      "query": "Compare the first and third recordings, but use only the two videos currently selected.",
+      "context": {
+        "scope": "project",
+        "selected_sources": 2
+      },
+      "expected": {
+        "intent": "compare",
+        "scope": "selected",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      },
+      "requirements": {
+        "source_ordinals": [
+          1,
+          3
+        ],
+        "disposition": "scope_conflict",
+        "intent": [
+          "compare",
+          "clarify"
+        ]
+      },
+      "ambiguity": "Flag the conflict or ask for a new selection while preserving the requested ordinals."
+    },
+    {
+      "id": "plan-s18",
+      "category": "narrative",
+      "query": "Pick three distinct documented stages in the pottery build, put them in chronological order, and keep the suggested cuts separate.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 3,
+        "timing": {}
+      },
+      "requirements": {
+        "distinct": true,
+        "chronological": true,
+        "non_overlap": true,
+        "reach": "whole_scope"
+      }
+    },
+    {
+      "id": "plan-s19",
+      "category": "specific-reference",
+      "query": "In your second cited example, what can we see just afterward?",
+      "context": {
+        "scope": "current",
+        "evidence": [
+          {
+            "source": 1,
+            "interval": [
+              10,
+              20
+            ],
+            "summary": "Unload the truck"
+          },
+          {
+            "source": 1,
+            "interval": [
+              45,
+              52
+            ],
+            "summary": "Check the harness"
+          }
+        ]
+      },
+      "expected": {
+        "intent": "follow_up",
+        "scope": "anchor",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      },
+      "requirements": {
+        "reference": 2,
+        "reach": "anchor"
+      }
+    },
+    {
+      "id": "plan-s20",
+      "category": "ambiguous",
+      "query": "Can you give me clips around the five-minute point?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      },
+      "requirements": {
+        "intent": [
+          "search",
+          "editorial"
+        ],
+        "timing": {
+          "at": 300
+        },
+        "reach": "targeted"
+      },
+      "ambiguity": "An indexed moment lookup or editorial cut search anchored near 5:00 is acceptable."
+    }
+  ]
+}

@@ -1,0 +1,144 @@
+# Frontend product contract
+
+Use same-origin `/api` requests and hash routes such as `/#/library`. The
+launcher binds to loopback. The existing host and origin guards apply. A missing
+API or asset retains its normal error response. Do not expose the port remotely.
+The [OpenAPI snapshot](api/openapi.json) describes request and response shapes.
+
+## Library and import
+
+- `GET /api/library?offset=0&limit=30` lists the workspace library.
+  Follow `next_offset`. `GET /api/sources/{id}` supplies detail and coverage.
+- `POST /api/projects/{id}/import/local-picker` opens a single native Windows
+  dialog in the backend's interactive session. Send `{"start_ingestion":false}`
+  to hold processing, or `{}` to inherit project settings. The POST requires
+  the same origin including port. The browser timeout should allow for time in
+  the dialog and subsequent registration. The picker itself allows 120 seconds.
+- Both import paths register existing files in place after probing and hashing.
+  Large recordings stay on disk and may take time to fingerprint. The limit is
+  16 selections. Cancel returns HTTP 202 with
+  `{"videos":[],"errors":[],"canceled":true}`. A successful batch may return
+  videos and per-file errors together. A busy picker returns 409. An unavailable
+  interactive picker returns 503.
+- Advanced import uses `POST /api/projects/{id}/import` with
+  `{"paths":["D:\\Footage\\Demo.mp4"],"start_ingestion":false}` or
+  `POST /api/sources` with a single `path` for the built-in Library project.
+  Duplicate content can reuse the original index. Changed content at an indexed
+  path yields `source_changed` instead of replacing history. Restore the original
+  at the existing path for playback, or import different content at a new path.
+- `PATCH /api/sources/{id}` changes the displayed name with `{"name":"Demo"}`.
+  `DELETE /api/projects/{project}/videos/{id}` removes that membership.
+  `DELETE /api/sources/{id}?remove_index=true` explicitly deletes an eligible
+  library index and its memberships and derived evidence. Confirm before
+  offering it. Historical conversations can lose playable evidence. The
+  endpoint preserves the original media file. There is no original-file delete
+  or unrestricted filesystem browser.
+
+## Projects, chat and conversations
+
+- `GET/POST /api/projects` lists and creates projects. Create with
+  `{"name":"Field notes","auto_ingest":true,"automatic_reasoning":false}`.
+  `GET/PATCH/DELETE /api/projects/{id}` reads, changes or removes a project.
+  Use `POST /videos` with `{"video_id":"source-a"}` relative to that project
+  to add membership, `PATCH /videos/{source}` to set `recorded_on`, and
+  `PUT /order` with the complete ordered `video_ids`.
+- `POST /api/projects/{id}/query` searches the current index. `POST .../ask`
+  answers from scoped evidence. A sample ask body is
+  `{"query":"What changed after setup?","scope":"video","video_ids":["source-a"],"include_transcripts":true,"read_only":true,"cloud":false}`.
+  Scope can be `video`, `selected` or `project`. Provide one video ID for
+  `video`, explicit IDs for `selected`, and an empty list for `project`.
+  Transcript inclusion controls local evidence. External disclosure separately
+  requires provider authorization.
+- Use `GET /api/projects/{id}/readiness` with optional repeated `video_id`
+  parameters before chat. A 409 `scope_not_ready` includes stage blockers.
+  Retry when knowledge preparation clears. Source media or processing blockers
+  need repair or action.
+- `GET/POST /api/projects/{id}/conversations` lists or starts sessions.
+  Create with `{"name":"Demo review","scope":"video","video_ids":["source-a"]}`.
+  `GET .../{conversation}` loads persisted turns. `PATCH`, `DELETE` and
+  `PATCH .../{conversation}/scope` manage the session.
+  `POST .../{conversation}/messages` accepts `{"text":"What happened next?","request_id":"turn-2","cloud":false}`.
+  An optional `anchor` such as `{"turn":1,"index":0}` selects a prior citation.
+  If a turn is stale, keep its history visible and suppress obsolete playback.
+
+## Evidence, transcripts and discovery
+
+- Use `contract.source_ids`, `contract.evidence` and
+  `contract.suggested_cuts`. Times are integer microseconds. Set browser
+  `video.currentTime` to `start / 1_000_000`. Keep source intervals and IDs
+  unchanged for API requests.
+- Source playback is `GET/HEAD /api/sources/{id}/media`, including HTTP 206
+  byte-range responses. Resolve references with
+  `GET .../evidence/{evidence_id}?kind=transcript&expected_fingerprint=...` or
+  `kind=frame`. `GET /api/evidence/{frame_id}` serves the thumbnail.
+  Use `?original=true` for the original frame. The source-scoped
+  `/original-frame/{frame_id}` also accepts the supplied time, PTS and time base.
+- `GET /api/sources/{id}/transcript?track=1&limit=50&offset=0` returns
+  `items`, `status` and `next_offset`. Use `/audio` for track metadata.
+  `/chapters`, `/knowledge`, `/observations` and `/events` expose indexed
+  source knowledge. `GET /api/projects/{id}/discovery` lists project
+  suggestions. `GET /api/projects/{id}/context` performs explicit refresh work
+  and should not be polled.
+
+## Shorts recommendations
+
+Request concepts through ask or chat. For example, ask for three Shorts of
+30–55 seconds with a written hook and payoff. Render returned fields only.
+Stateless ask includes concept rows in `findings` with `recommended_clip`;
+saved chat exposes `assistant.recommendations`. A synthetic example is
+`{"video_id":"source-a","start":12000000,"end":49000000,"title":"The last check","description":"A speaker explains the final decision.","hook":"What changed the plan?","why":"A clear reveal closes the excerpt.","editorial_status":"in_cut_semantically_reviewed"}`.
+Derive duration from `end - start`, use the matched `contract.suggested_cuts`
+for evidence IDs and playback availability, and treat `payoff`, `hook`,
+`hook_kind` and rationale as optional. Display `partial` and
+`insufficient_evidence` outcomes as returned. Rendering, editing, posting and
+long-form authoring are outside the production UI scope.
+
+## Processing and settings
+
+- `GET /api/projects/{id}/queue` lists project jobs. Poll the visible active
+  items with `GET /api/sources/{id}/processing`. Its `state` controls the
+  UI. Typical transitions are `queued → processing → ready`,
+  `processing → pausing → paused` and `processing → canceling → canceled`.
+  Failures can enter `retry_scheduled`, `blocked` or `failed`.
+- Read `stages`, `active_stages`, `coverage`, `readiness` and available
+  hardware details under each stage. Use the explicit `next_retry_epoch_s`
+  when present. Submit `POST /ingestion/pause`, `POST /ingestion/cancel` or
+  `POST /resume` relative to the source. Resume can retry a failed source.
+- `GET /api/system/capabilities` gives configured reasoning modes, model,
+  credential presence, local dependency/model availability and admission
+  issues without exposing keys. `GET /api/system/provider-usage` reports
+  aggregate attempts, tokens and limits. Keys, provider and model selection are
+  configured in the environment before launch. A key alone grants no access.
+
+## Privacy and consent
+
+- `GET /api/system/cloud-consent` returns provider identity, state, stored
+  `modalities` for that identity and `effective_modalities`. Only show the
+  effective list as active. `PUT` requires the configured `provider`,
+  `endpoint`, `model`, `version` and a `modalities` list. For example,
+  submit those four identity fields from the GET response with
+  `["context","frames"]` for visual analysis and explicitly include
+  `"transcripts"` for speech sharing. `DELETE` returns 204 and persists a
+  workspace denial. The same browser origin is required for consent mutations
+  carrying an Origin header.
+- `GET /api/sources/{id}/privacy` shows effective source permissions.
+  `POST/DELETE .../consent` manages context and frames or revokes all source
+  sharing on DELETE. `POST/DELETE .../speech-consent` manages transcripts.
+  Source revocations override workspace inheritance for that fingerprint.
+  An explicit source grant cannot expand a workspace policy's modality ceiling.
+- Previously admitted requests may finish. Queued work and retries recheck
+  current consent at dispatch. Revocation does not withdraw previously sent data.
+  Local retrieval remains available. Original video and raw audio stay local.
+- Handle standard HTTP errors using `error.code`, `error.message`,
+  `error.retryable` and `error.request_id`. API outcomes describe evidence
+  sufficiency separately from HTTP success.
+
+## MCP
+
+Show [connection instructions](MCP.md) using the repo's Python, the existing
+`scripts/mcp_stdio.py` command and the actual loopback port. The grant file
+identifies the recipient, project IDs, source fingerprints and allowed
+`findings`, `context`, `transcripts` and `frames` modalities. A missing
+or mismatched grant returns `consent_required`. Preserve the five read-only
+tools. The browser should link to setup instructions. Grant editing and status
+management remain external to the application.

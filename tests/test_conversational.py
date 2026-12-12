@@ -1,0 +1,661 @@
+"""Synthetic saved evidence. No media decoding or private provider calls."""
+import json
+from pathlib import Path
+from hashlib import sha256
+from tempfile import TemporaryDirectory
+from threading import Event
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+import httpx
+
+from backend.app import create_app
+from backend.config import DATA_ROOT, ConfigurationError, DEEPSEEK_MODEL, DEEPSEEK_URL, DEEPSEEK_VERSION, ROOT, Settings, US, encode
+from backend.conversational import converse
+from backend.conversations import TurnChanged
+from backend.engine import Engine
+from backend.store import add_text, revise
+from test_ingestion import Encoder
+
+
+class ConversationalTests(unittest.TestCase):
+    def setUp(self):
+        sandbox = TemporaryDirectory(dir=DATA_ROOT, prefix="assistant-test-")
+        self.addCleanup(sandbox.cleanup)
+        self.root = Path(sandbox.name)
+        self.settings = Settings(database=self.root / "fixture.sqlite3", provider="deepseek", cloud_enabled=True,
+                                 reasoner_url=DEEPSEEK_URL, reasoner_model=DEEPSEEK_MODEL,
+                                 reasoner_version=DEEPSEEK_VERSION, api_key="fixture",
+                                 auto_index=False, ingest_reasoning=False, timeout=5)
+        self.engine = Engine(self.settings, encoder=Encoder())
+        self.addCleanup(self.engine.close)
+        self.store = self.engine.store
+        self.project = self.project_id("Synthetic documentary")
+        self.other = self.project_id("Other project")
+        self.source("first", self.project, [(0, "The expedition sorts supplies at the harbor."),
+                    (890, "The crew crosses the cedar footbridge."), (1490, "A blue lantern lights the archive."),
+                    (930, "The crew stops at a trail shelter."),
+                    (1450, "The guide examines a stone marker."),
+                    (1750, "The closing scene shows a repaired brass beacon BX-17.")])
+        self.source("second", self.project, [(0, "A camera pans over the meadow."),
+                    (1600, "Brass beacon BX-17 was repaired."),
+                    (1780, "In the closing scene, a steamboat reaches the pier.")])
+        self.source("private", self.other, [(0, "A private purple submarine departs.")])
+        self.engine.projects.order(self.project, ["first", "second"])
+        self.speech("first", 200, "We looked for treasure maps because they show the safe route.")
+        self.speech("first", 240, "The equipment includes a compass and two warm jackets.")
+        self.speech("first", 260, "We plan to repair brass beacon BX-17.")
+        self.speech("first", 280, "We need to find the missing river chart.")
+        self.engine.reasoner.close()
+        self.calls = []
+        self.engine.reasoner._client = httpx.Client(transport=httpx.MockTransport(self.provider))
+
+    def project_id(self, name):
+        return self.engine.projects.create(dict(name=name, description="", auto_ingest=False,
+                                                automatic_reasoning=False))["id"]
+
+    def source(self, sid, project, scenes):
+        path = self.root / (sid + ".mp4")
+        blob = ("Synthetic saved-index fixture " + sid).encode()
+        path.write_bytes(blob)
+        with self.store.connect() as db:
+            db.execute("""INSERT INTO source(id,path,fingerprint,size,mtime_ns,origin,duration,streams,video_stream,
+                visual_version,encoder,status,context_status,context_version,audio_status)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (sid, str(path), sha256(blob).hexdigest(), len(blob), path.stat().st_mtime_ns, 0, 1800*US, "[]", 0,
+                 "fixture", "synthetic-clip", "complete", "complete", "active", "silent"))
+            db.execute("INSERT INTO chunk VALUES (?,?,?,?,?,?)", (sid, 0, 1800*US, len(scenes), 0, 0))
+            for at, text in scenes:
+                ref = f"{sid}-{at}"
+                db.execute("INSERT INTO image VALUES (?,?,?)", (ref, b"fixture", 0))
+                db.execute("INSERT INTO frame VALUES (?,?,?,?,?,?,?)", (ref, sid, at*US, at, "1/1", ref, 1))
+                body = dict(environment="", visible_entities=[], activities=[], events=[text], state_changes=[],
+                            progression=text, uncertainty="", evidence=[dict(id=ref, kind="frame", time=at*US)])
+                db.execute("INSERT INTO observation VALUES (?,?,?,?,?,?,?)",
+                           (ref, sid, at*US, min(at+30, 1800)*US, encode(body), "fixture", "active"))
+                add_text(db, "observation", sid, ref, at*US, min(at+30, 1800)*US, text)
+        self.engine.projects.add(project, sid)
+
+    def speech(self, sid, at, text):
+        with self.store.connect() as db:
+            ref = f"{sid}-speech-{at}"
+            db.execute("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)", (ref, sid, 1, at*US, (at+4)*US, text, "{}"))
+            add_text(db, "transcript", sid, ref, at*US, (at+4)*US, text)
+
+    def provider(self, request):
+        data = json.loads(request.content)
+        self.calls.append(data)
+        prompt = data["messages"][-1]["content"][0]["text"]
+        if "Return a JSON plan" in prompt:
+            intent = getattr(self, "structured_intent", None) or (
+                "editorial" if ("recap" in prompt.casefold() or "shorts" in prompt.casefold()) else "search")
+            answer = dict(
+                intent=intent, scope="project",
+                required_modalities=["visual"], optional_modalities=["speech"],
+                excluded_modalities=[], reach="targeted",
+                channels=["observations", "visual"], source_ordinals=[], reference=0,
+                count=0, count_min=0, count_max=0, window_position="none",
+                each_mode="none", total_mode="none", distinct=False,
+                chronological=False, non_overlap=False, disposition="plan",
+                at=-1, start=-1, end=-1, each_min=-1, each_max=-1, each_preferred=-1,
+                total_min=-1, total_max=-1, total_preferred=-1, window_seconds=-1)
+        elif "Write engaging short-form editorial concepts" in prompt:
+            packet = json.loads(prompt.rsplit("In-cut evidence: ",1)[1])
+            alias = next(iter(packet))
+            answer = dict(concepts=[dict(id=alias,title="A clear opening",description="An event takes place.",
+                         why="It gives the viewer a concise example.",hook="What changes here?")])
+        elif " Indexed candidates: " in prompt:
+            packet = json.loads(prompt.rsplit(" Indexed candidates: ", 1)[1])
+            events = []
+            for alias, rows in packet.items():
+                bridge = next((ref for ref, row in rows.items()
+                               if row["phase"] == "During" and "crosses the cedar footbridge" in row["text"]), None)
+                events.append(dict(id=alias, state="supported" if bridge else "irrelevant", phases=[
+                    dict(phase="During", description="The crew crosses the cedar footbridge.", refs=[bridge])
+                ] if bridge else []))
+            answer = dict(events=events)
+        elif "Verify each proposed concept" in prompt:
+            packet = json.loads(prompt.rsplit("In-cut evidence: ",1)[1])
+            answer = dict(verdicts=[dict(id=alias,supported=True,duplicate_of="",
+                refs=[item["ref"] for lane in packet[alias].values() for item in lane][:1]) for alias in packet])
+        elif "Independently check draft claims" in prompt:
+            answer = dict(verdicts=getattr(self, "review_verdicts", [
+                dict(claim=1, status="unsupported" if getattr(self, "unrelated_claim", False) else "supported")]))
+        elif getattr(self, "corrective_speech", False):
+            self.speech_drafts = getattr(self, "speech_drafts", 0) + 1
+            packet = json.loads(prompt.rsplit(" Evidence: ", 1)[1])
+            claims = []
+            if self.speech_drafts == 2:
+                alias = next(alias for alias, row in packet.items() if "safe route" in row["text"])
+                claims.append(dict(text="They sought the treasure maps to find the safe route.", refs=[alias]))
+            answer = dict(claims=claims, uncertainty="", more=[])
+        elif hasattr(self, "draft_claims"):
+            packet = json.loads(prompt.rsplit(" Evidence: ", 1)[1])
+            def resolve(ref):
+                if not ref.startswith("@"):
+                    return ref
+                return next(alias for alias, record in packet.items() if ref[1:] in record["text"])
+            answer = dict(claims=[claim | {"refs": [resolve(ref) for ref in claim["refs"]]}
+                                  for claim in self.draft_claims], uncertainty="", more=[])
+        elif getattr(self, "expand", False) and len(self.calls) == 2:
+            answer = dict(claims=[], uncertainty="", more=[dict(
+                tool="search", query="cedar footbridge", part="none", seconds=0, span_seconds=0, video=0)])
+        elif getattr(self, "expand", False):
+            packet = json.loads(prompt.rsplit(" Evidence: ", 1)[1])
+            alias = next(alias for alias, row in packet.items() if "cedar footbridge" in row["text"])
+            answer = dict(claims=[dict(text="The crew crosses the cedar footbridge.", refs=[alias])],
+                          uncertainty="", more=[])
+        elif getattr(self, "editorial_response", False):
+            packet = json.loads(prompt.rsplit(" Evidence: ", 1)[1])
+            alias, candidate = next(iter(packet.items()))
+            second = list(packet)[1]
+            answer = dict(claims=[dict(text=candidate["text"], refs=[alias, second],
+                                      title=candidate["text"].rstrip("."),
+                                      why="This gives viewers a self-contained scene.",
+                                      angle="Use the action as an opening beat.")], uncertainty="", more=[])
+        else:
+            text = ("A crocodile attacks the harbor." if getattr(self, "unrelated_claim", False)
+                    else "The closing scene shows a repaired brass beacon BX-17.")
+            answer = dict(claims=[dict(text=text,
+                                       refs=["E99" if getattr(self, "bad_citation", False) else "E3"])],
+                          uncertainty="", more=[])
+        return httpx.Response(200, json=dict(model="deepseek-flash", usage=dict(prompt_tokens=120, completion_tokens=36),
+                              choices=[dict(finish_reason="stop", message=dict(content=encode(answer)))]))
+
+    def test_inflight_additive_checkpoint_keeps_answer_and_mutation_rejects_it(self):
+        previous = self.engine.reasoner._client
+        self.addCleanup(previous.close)
+        action = "add"
+        changed = False
+
+        def provider(request):
+            nonlocal changed
+            response = self.provider(request)
+            prompt = json.loads(request.content)["messages"][-1]["content"][0]["text"]
+            if not changed and " Navigation: " in prompt:
+                changed = True
+                with self.store.connect() as db:
+                    if action == "add":
+                        db.execute("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)",
+                                   ("late-uncited", "first", 1, 21 * US, 22 * US, "Additional metadata.", "{}"))
+                        revise(db, "first")
+                    elif action == "replace":
+                        db.execute("UPDATE observation SET body=json_set(body,'$.progression','Replaced.') "
+                                   "WHERE id='first-1750'")
+                        revise(db, "first")
+                    else:
+                        db.execute("DELETE FROM consent WHERE source='first'")
+            return response
+
+        self.engine.consent("first", ["frames", "context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        self.engine.reasoner._client = httpx.Client(transport=httpx.MockTransport(provider))
+        query = "What happened at the end of the recording?"
+        result = self.ask(query, speech=False, cloud=True)
+        self.assertTrue(changed)
+        self.assertEqual(result["mode"], "deepseek", result)
+        self.assertTrue(any(row["id"] == "first-1750" for row in result["findings"]), result)
+        action, changed = "replace", False
+        with self.assertRaisesRegex(TurnChanged, "cited evidence changed"):
+            self.ask(query, speech=False, cloud=True)
+        action, changed = "revoke", False
+        with self.assertRaisesRegex(TurnChanged, "authorization changed"):
+            self.ask(query, speech=False, cloud=True)
+
+    def ask(self, query, ids=("first",), **options):
+        return converse(self.engine, self.project, list(ids) if ids else None, query,
+                        options.get("speech", True), options.get("cloud", False), Event(),
+                        focus=options.get("focus"), persist=options.get("persist", False))
+
+    def test_temporal_questions_compare_actual_source_offsets(self):
+        before = self.engine.ask("first", "tell me about the last part of the video what is it about",
+                                 suggest_visual=False, persist=False)
+        self.assertEqual(before["verdict"], "insufficient")
+        with patch.object(self.engine, "ask", side_effect=AssertionError("Temporal route reached keyword or CLIP search")):
+            cases = [
+                ("tell me about the last part of the video what is it about", "brass beacon", 1440, 1800),
+                ("How does the recording start?", "harbor", 0, 360),
+                ("What happens in the middle?", "cedar footbridge", 720, 1080),
+                ("What was happening around 25 minutes?", "blue lantern", 1485, 1515),
+                ("Give me the final few minutes.", "brass beacon", 1620, 1800),
+            ]
+            for query, fact, left, right in cases:
+                with self.subTest(query=query):
+                    result = self.ask(query)
+                    self.assertIn(fact, result["answer"])
+                    self.assertEqual(result["ranges"], [dict(video_id="first", start=left*US, end=right*US)])
+                    self.assertTrue(all(row["start"] < right*US and row["end"] > left*US and row["evidence"]
+                                        for row in result["findings"]))
+            result = self.ask("At the end of the second recording, what do we see?", ids=None)
+            self.assertIn("steamboat", result["answer"])
+            self.assertEqual({row["video_id"] for row in result["findings"]}, {"second"})
+            result = self.ask("What happened after that?", focus=dict(video_id="first", start=890*US, end=920*US))
+            self.assertEqual(result["ranges"][0]["start"], 920*US)
+            self.assertIn("trail shelter", result["answer"])
+            self.assertTrue(all(row["start"] >= 920*US for row in result["findings"]))
+        self.assertEqual(self.calls, [])
+
+    def test_speech_objectives_discovery_comparison_and_negative(self):
+        for query, fact in [
+            ("Why were they looking for treasure maps?", "safe route"),
+            ("What equipment did they discuss?", "compass"),
+            ("What were they trying to accomplish?", "repair brass beacon"),
+        ]:
+            with self.subTest(query=query):
+                result = self.ask(query, ids=None)
+                self.assertIn(fact, result["answer"])
+                self.assertTrue(result["findings"])
+        ideas = self.ask("Give me five interesting video ideas.", ids=None)
+        self.assertFalse(ideas["findings"])
+        self.assertGreater(ideas["editorial_review"]["unreviewed"], 0)
+        overall = self.ask("What happened across both recordings?", ids=None)
+        self.assertEqual({row["video_id"] for row in overall["findings"]}, {"first", "second"})
+        self.assertEqual(self.ask("Did they fight a crocodile?", ids=None)["findings"], [])
+        self.assertEqual(self.ask("Did they finish their quest?", ids=None)["findings"], [])
+        pair = self.ask("Which earlier plans were completed later?", ids=None)
+        self.assertEqual({row["video_id"] for row in pair["findings"] if row.get("status") == "supported"},
+                         {"first", "second"})
+        self.assertNotIn("purple submarine", overall["answer"])
+        scoped = self.ask("Explain the entire project.", ids=None)["knowledge_context"]
+        self.assertGreater(scoped["included_relationships"], 0)
+        self.assertEqual({row["video_id"] for row in scoped["source_versions"]}, {"first", "second"})
+
+    def test_provider_consent_citations_cache_and_scope(self):
+        result = self.ask("Tell me about the last part.", speech=False, cloud=True, persist=True)
+        self.assertEqual(result["attempts"], 0)
+        self.assertEqual(result["failures"][0]["reason"], "authorization")
+        source = self.store.source("first")
+        self.engine.consent("first", ["frames", "context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        blocked = self.ask("What happens at the end?", ids=None, speech=False, cloud=True)
+        self.assertEqual(blocked["attempts"], 0)
+        shadow = self.ask("Tell me about the last part.", speech=True, cloud=True)
+        self.assertEqual(shadow["attempts"], 0)
+        allowed = self.ask("Tell me about the last part.", speech=False, cloud=True, persist=True)
+        self.assertEqual(allowed["mode"], "deepseek")
+        self.assertEqual(allowed["attempts"], 1)
+        self.assertIn("brass beacon", allowed["answer"])
+        self.assertEqual(allowed["findings"][0]["start"], 1750*US)
+        self.assertTrue(all(part["type"] == "text" for call in self.calls for part in call["messages"][-1]["content"]))
+        self.assertFalse(any("tools" in call for call in self.calls))
+        cached = self.ask("Tell me about the last part.", speech=False, cloud=True, persist=True)
+        self.assertTrue(cached["cached"])
+        self.assertEqual(cached["attempts"], 0)
+        self.bad_citation = True
+        fallback = self.ask("Describe the ending.", speech=False, cloud=True)
+        self.assertEqual(fallback["mode"], "local")
+        self.assertEqual([entry["reason"] for entry in fallback["failures"]], ["citation_validation"] * 2)
+        self.bad_citation, self.unrelated_claim = False, True
+        wrong = self.ask("What happened toward the end?", speech=False, cloud=True)
+        self.assertEqual(wrong["mode"], "local")
+        self.assertEqual(wrong["attempts"], 3)
+        self.assertNotIn("crocodile", wrong["answer"])
+        self.assertTrue(all(item["reason"] == "citation_validation" for item in wrong["failures"]))
+        from backend.conversational import provider_failure
+        from backend.reasoner import ModelError, RateLimited
+
+        for error, reason in [(ModelError("DeepSeek inference timed out."), "provider_timeout"),
+                              (RateLimited(1), "rate_limit"),
+                              (ModelError("DeepSeek rejected inference (HTTP 503)."), "http_503")]:
+            self.assertEqual(provider_failure(error, Event(), "synthesis")["reason"], reason)
+        self.assertEqual(source["fingerprint"], self.store.source("first")["fingerprint"])
+        with patch("backend.app.Engine", return_value=self.engine), TestClient(
+            create_app(self.settings), base_url="http://127.0.0.1"
+        ) as client:
+            route = f"/api/projects/{self.project}"
+            self.assertEqual(client.post(route+"/ask", json=dict(query="The end", scope="video",
+                                                                  video_ids=["private"])).status_code, 404)
+            self.engine.project_knowledge.refresh(self.project)
+            chat = client.post(route+"/conversations", json=dict(name="Review")).json()["id"]
+            topic = route+"/conversations/"+chat
+            first = client.post(topic+"/messages", json={"text":"Describe the ending."})
+            self.assertEqual(first.status_code, 201, first.text)
+            self.assertEqual(client.patch(topic+"/scope", json=dict(scope="video", video_ids=["first"])).status_code, 200)
+            history = client.get(topic).json()
+            self.assertTrue(history["turns"][0]["assistant"]["stale"])
+            self.assertFalse(history["turns"][0]["assistant"]["citations"])
+
+    def test_negative_speech_and_visual_reaction_keep_provenance(self):
+        self.speech("first", 400, "They said that everybody laughed while filming a different scene.")
+        with self.store.connect() as db:
+            db.execute("""UPDATE observation SET body=json_set(body, '$.events',
+                json_array('The group laughs together.')) WHERE id='first-0'""")
+        missing = self.ask("What did they say about neutron exposure?")
+        self.assertEqual(missing["findings"], [])
+        self.assertEqual(self.ask("Where did they repair a telescope?")["findings"], [])
+        visible = self.ask("When did the group laugh?")
+        self.assertTrue(visible["visual_investigation"])
+        self.assertIn("Indexed visual suggestion", visible["answer"])
+        self.assertEqual([ref["kind"] for row in visible["findings"] for ref in row["evidence"]], ["frame"])
+        audible = self.ask("When can we hear off-screen laughter?")
+        self.assertEqual(audible["findings"], [])
+        self.assertFalse(audible["visual_investigation"])
+        self.assertEqual(self.ask("Did they eventually finish it?")["findings"], [])
+
+    def test_personal_stories_use_distinct_parts_of_the_recording(self):
+        source = self.store.source("first")
+        episodes = []
+        for at, subject in ((0, "my training in the bakery"), (400, "our trip in the rain"),
+                            (800, "the misplaced camera on set"), (1200, "their first reading in the theatre"),
+                            (1600, "a difficult reunion with my sister")):
+            text = f"I remember {subject} and what happened afterward."
+            self.speech("first", at, text)
+            ref = {"id": f"first-speech-{at}", "kind": "speech"}
+            episode = dict(start=at*US, end=(at+15)*US,
+                           title=text, discussion={"text": text, "references": [ref]})
+            episodes.append(episode)
+        self.store.save_multimodal(source, {"episodes": episodes})
+        result = self.ask("Choose five memorable personal stories.")
+        self.assertEqual(result["tools"], ["stories"])
+        self.assertEqual(len(result["findings"]), 5)
+        self.assertEqual({row["episode_start"] for row in result["findings"]},
+                         {0, 400*US, 800*US, 1200*US, 1600*US})
+
+    def test_bounded_expansion_and_cancellation(self):
+        from backend.project_search import search_project
+
+        self.engine.consent("first", ["frames", "context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        self.expand = True
+        query = "Which bridge and shelter were shown?"
+
+        def initial_shelter(engine, project, scope, ids, lookup, *args, **kwargs):
+            # The second lookup must reach evidence the first lookup did not supply.
+            lookup = "trail shelter" if lookup == query else lookup
+            return search_project(engine, project, scope, ids, lookup, *args, **kwargs)
+
+        with patch("backend.conversational.search_project", side_effect=initial_shelter) as search:
+            result = self.ask(query, speech=False, cloud=True)
+        self.assertEqual(result["evidence_plan"]["execution"]["origin"], "provider")
+        self.assertEqual([call.args[3:5] for call in search.call_args_list],
+                         [(["first"], query), (["first"], "cedar footbridge")])
+        self.assertEqual(result["attempts"], 3)
+        self.assertEqual(result["tools"], ["search", "search"])
+        self.assertEqual(result["mode"], "deepseek")
+        self.assertEqual(result["findings"][0]["start"], 890*US)
+        cancelled = Event()
+        cancelled.set()
+        calls = len(self.calls)
+        partial = converse(self.engine, self.project, ["first"], query, False, True, cancelled)
+        self.assertEqual(len(self.calls), calls)
+        self.assertEqual(partial["attempts"], 0)
+        self.assertFalse(partial["findings"])
+
+    def test_resolved_tool_controls_retrieval_and_synthesis(self):
+        self.engine.consent("first", ["frames", "context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        self.structured_intent = "overview"
+        result = self.ask("Which parts should I know about?", speech=False, cloud=True)
+        self.assertEqual(result["tools"], ["overview"])
+        self.assertEqual(result["evidence_plan"]["tasks"], ["overview"])
+        self.assertEqual(result["evidence_plan"]["execution"]["objective"], "overview")
+        self.assertTrue(any(" Navigation: " in call["messages"][-1]["content"][0]["text"] for call in self.calls))
+
+    def test_temporal_events_publish_only_reviewed_predicate_matches(self):
+        self.engine.consent("first", ["frames", "context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        pool = [
+            dict(id=f"first-{at}", video_id="first", start=at*US, end=(at+30)*US,
+                 kind="ai_observation", answer=text, evidence=[{"id": f"first-{at}", "kind": "frame"}])
+            for at, text in ((890, "The crew crosses the cedar footbridge."),
+                             (930, "The crew stops at a trail shelter."))
+        ]
+        question = ("Find three moments where the crew crosses obstacles. "
+                    "Explain what happened immediately before, during and after each crossing.")
+        with patch("backend.conversational.discovery_pool", return_value=pool), patch(
+            "backend.conversational.rank_shortlist", return_value=(pool, len(pool))
+        ):
+            result = self.ask(question, speech=False, cloud=True)
+        self.assertEqual(result["tools"], ["events"])
+        self.assertEqual(result["evidence_plan"]["execution"]["count"], 3)
+        self.assertEqual(result["failures"], [])
+        self.assertEqual(result["outcome"], "partial")
+        self.assertEqual({row["event_index"] for row in result["findings"]}, {1})
+        self.assertIn("crosses the cedar footbridge", result["answer"])
+        self.assertNotIn("trail shelter", result["answer"])
+        self.assertTrue(any(call["kind"] == "event_context_review" for call in result["provider_usage"]["model_calls"]))
+
+    def test_http_anchored_next_speech_keeps_direction_and_modality(self):
+        self.speech("first", 245, "Bring spare batteries for the lantern.")
+        self.speech("first", 235, "This was the preceding note.")
+        allow_projection = Event()
+        projection_committed = Event()
+        refresh = self.engine.project_knowledge.refresh_pending
+
+        def refresh_after_initial_request():
+            if allow_projection.is_set():
+                refresh()
+                if self.engine.view("first")["readiness"]["conversation"]["ready"]:
+                    projection_committed.set()
+
+        with patch.object(self.engine.project_knowledge, "refresh_pending", refresh_after_initial_request), patch(
+            "backend.app.Engine", return_value=self.engine
+        ), TestClient(
+            create_app(self.settings), base_url="http://127.0.0.1"
+        ) as client:
+            project = f"/api/projects/{self.project}"
+            route = project+"/conversations"
+            chat = client.post(route, json=dict(name="Adjacent speech", scope="video", video_ids=["first"])).json()
+            route += "/"+chat["id"]+"/messages"
+            seed = dict(text="What equipment did they discuss?", cloud=False)
+            blocked = client.post(route, json=seed)
+            self.assertEqual(blocked.status_code, 409, blocked.text)
+            error = blocked.json()["error"]
+            self.assertEqual(error["code"], "scope_not_ready")
+            self.assertTrue(error["retryable"])
+            self.assertEqual([row["stage"] for row in error["details"]["blockers"]], ["knowledge"])
+
+            allow_projection.set()
+            self.engine.ingestion.wake.set()
+            if not projection_committed.wait(timeout=10):
+                status = client.get(project+"/readiness", params={"video_id": "first"})
+                self.fail(f"Background knowledge projection did not become ready within 10 seconds: {status.text}")
+            first = client.post(route, json=seed)
+            self.assertEqual(first.status_code, 201, first.text)
+            turn = first.json()
+            self.assertEqual(turn["turn"], 1)
+            index = next(i for i, citation in enumerate(turn["assistant"]["citations"])
+                         if any(ref["start"] == 240*US for ref in citation["evidence"] if ref["kind"] == "transcript"))
+            second = client.post(route, json=dict(text="What did they say immediately afterward?", cloud=False,
+                                                 anchor=dict(turn=turn["turn"], index=index)))
+            self.assertEqual(second.status_code, 201, second.text)
+            answer = second.json()["assistant"]
+            self.assertIn("Bring spare batteries", answer["answer"])
+            self.assertNotIn("preceding note", answer["answer"])
+            self.assertTrue(all(ref["kind"] == "transcript" and ref["start"] >= 244*US
+                                for citation in answer["citations"] for ref in citation["evidence"]))
+
+    def test_persistent_corrective_speech_draft_can_use_unspent_review(self):
+        self.corrective_speech = True
+        self.engine.consent("first", ["context", "transcripts"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        # The general grant does not authorize sharing transcript text.
+        with self.assertRaises(ConfigurationError):
+            self.engine.reasoner.authorize(self.store.source("first"), {"context", "transcripts"})
+        self.engine.project_knowledge.prepare_source("first")
+        with patch("backend.app.Engine", return_value=self.engine), TestClient(
+            create_app(self.settings), base_url="http://127.0.0.1"
+        ) as client:
+            consent = client.post("/api/sources/first/speech-consent", json=dict(
+                endpoint=DEEPSEEK_URL, model=DEEPSEEK_MODEL, version=DEEPSEEK_VERSION))
+            self.assertEqual(consent.status_code, 204, consent.text)
+            route = f"/api/projects/{self.project}/conversations"
+            chat = client.post(route, json=dict(name="Reviewed speech", scope="video", video_ids=["first"])).json()
+            response = client.post(route+"/"+chat["id"]+"/messages", json=dict(
+                text="What did they say about treasure maps?", cloud=True))
+            self.assertEqual(response.status_code, 201, response.text)
+            answer = response.json()["assistant"]
+            self.assertEqual(answer["mode"], "deepseek", answer["failures"])
+            kinds = [call["kind"] for call in answer["provider_usage"]["model_calls"]]
+            self.assertEqual(kinds[-3:], ["conversation_answer", "conversation_answer", "conversation_claim_review"])
+            self.assertEqual(kinds.count("conversation_claim_review"), 1)
+            self.assertIn("They sought the treasure maps to find the safe route.", answer["answer"])
+            self.assertEqual([packet["attempt"] for packet in answer["synthesis_packets"]], [1, 2])
+            for packet in answer["synthesis_packets"]:
+                self.assertTrue(packet["response_received"])
+                self.assertTrue(any("first-speech-200" in row["evidence_ids"] for row in packet["candidates"]))
+            self.assertTrue(any(ref["id"] == "first-speech-200" and ref["kind"] == "transcript"
+                                for citation in answer["citations"] for ref in citation["evidence"]))
+
+    def test_temporal_review_expands_into_previously_unreviewed_candidates_once(self):
+        scenes = [(60*i, f"The crew rests at camp {i}.") for i in range(10)] + [
+                  (600, "The crew crosses the cedar footbridge.")]
+        self.source("later", self.project, scenes)
+        self.engine.consent("later", ["frames", "context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        pool = [dict(id=f"later-{at}", video_id="later", start=at*US, end=(at+30)*US, kind="ai_observation",
+                     answer=text, evidence=[{"id": f"later-{at}", "kind": "frame"}]) for at, text in scenes]
+        query = ("Find three moments where the crew crosses obstacles. "
+                 "Explain what happened immediately before, during and after each crossing.")
+        with patch("backend.conversational.discovery_pool", return_value=pool), patch(
+            "backend.conversational.rank_shortlist", return_value=(pool, len(pool))
+        ):
+            result = self.ask(query, ids=("later",), speech=False, cloud=True)
+        self.assertEqual(result["evidence_plan"]["execution"]["count"], 3)
+        self.assertEqual(result["failures"], [])
+        self.assertEqual(result["outcome"], "partial")
+        batches = result["event_candidate_batches"]
+        self.assertEqual(len(batches), 2)
+        self.assertEqual(len(batches[0]), 10)
+        self.assertEqual([row["candidate_id"] for row in batches[1]], ["later-600"])
+        self.assertIn("crosses the cedar footbridge", result["answer"])
+        self.assertEqual({row["video_id"] for row in result["findings"]}, {"later"})
+
+    def test_middle_episode_preserves_goal_activity_and_speech_provenance(self):
+        self.speech("first", 900, "We need more supplies to assemble the conduit.")
+        visual = dict(id="first-890", kind="visual")
+        speech = dict(id="first-speech-900", kind="speech")
+        def claim(text, ref):
+            return dict(text=text, references=[ref])
+        self.store.save_multimodal(self.store.source("first"), {"episodes": [
+            dict(title="Conduit preparation", start=880*US, end=980*US,
+                 activity=claim("The crew crosses the cedar footbridge.", visual),
+                 discussion=claim("We need more supplies to assemble the conduit.", speech),
+                 objectives=[claim("Assemble the conduit.", speech)], events=[], outcomes=[])
+        ]})
+        for query in ("What happened in the middle portion of the video?",
+                      "What were we doing around the halfway point?"):
+            result = self.ask(query)
+            self.assertIn("Conduit preparation", result["answer"])
+            self.assertIn("supplies to assemble the conduit", result["answer"])
+            evidence = [ref for row in result["findings"] for ref in row["evidence"]]
+            self.assertIn("first-speech-900", {ref["id"] for ref in evidence})
+            self.assertTrue(all(720*US <= row["start"] < row["end"] <= 1080*US for row in result["findings"]))
+        self.assertNotIn("conduit", self.ask("What happened in the middle?", speech=False)["answer"].lower())
+        for query in ("Which objectives did we accomplish and which remained unfinished?",
+                      "How did our plans change throughout the recording?",
+                      "Did we finish the conduit?"):
+            result = self.ask(query)
+            self.assertTrue(result["findings"])
+            self.assertFalse(any("conduit" in row["answer"].lower() and row.get("status") == "supported"
+                                 for row in result["findings"]))
+        self.assertEqual(self.ask("Where did we encounter a whale?")["findings"], [])
+
+    def test_whole_scope_and_conversation_intents_use_the_right_evidence(self):
+        self.store.save_multimodal(self.store.source("first"), {
+            "complete": True, "overview": ("The expedition leaves the harbor with supplies. At the midpoint "
+                "the crew crosses a cedar footbridge before the route ends at a repaired brass beacon."),
+            "episodes": [],
+        })
+        self.speech("first", 890, "We decided to cross the cedar footbridge because it leads to the trail shelter.")
+        self.speech("first", 250, "We opened the inventory to count supplies before crossing the river.")
+        for question in ("Explain the entire video to me in a way that I can understand without watching it.",
+                         "What happened across both recordings?"):
+            result = self.ask(question, ids=None)
+            for phrase in ("leaves the harbor", "cedar footbridge", "repaired brass beacon", "steamboat"):
+                self.assertIn(phrase, result["answer"])
+            self.assertNotIn("purple submarine", result["answer"])
+            self.assertEqual({row["phase"] for row in result["findings"] if row["video_id"] == "first"},
+                             {"Beginning", "Middle", "Ending"})
+        result = self.ask("How did our activities change from the beginning to the end?")
+        self.assertIn("Beginning — The expedition sorts supplies", result["answer"])
+        self.assertIn("Middle — The crew crosses the cedar footbridge", result["answer"])
+        self.assertIn("Ending — The closing scene shows a repaired brass beacon", result["answer"])
+        question = "What was the most important conversation in this recording?"
+        speech = self.ask(question)
+        self.assertIn("because it leads to the trail shelter", speech["answer"])
+        self.assertIn("My pick", speech["answer"])
+        self.assertTrue(all(ref["kind"] == "transcript" for row in speech["findings"] for ref in row["evidence"]))
+        silent = self.ask(question, ids=("second",))
+        self.assertEqual(silent["findings"], [])
+        self.assertIn("no indexed speech", silent["answer"])
+        motive = self.ask("Why did they open the inventory?")
+        self.assertIn("count supplies before crossing the river", motive["answer"])
+        self.assertNotIn("blue lantern", motive["answer"])
+
+    def test_partial_repair_preserves_reviewed_paraphrase_and_multisource_inference(self):
+        for sid in ("first", "second"):
+            self.engine.consent(sid, ["frames", "context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        self.draft_claims = [
+            {"type": "fact", "text": "People prepared provisions by the waterfront.", "refs": ["E1"]},
+            {"type": "fact", "text": "The crew crosses the cedar footbridge.", "refs": []},
+            {"type": "fact", "text": "The guide flew away in a jet.", "refs": ["E99"]},
+            {"type": "fact", "text": "There was a marker at 8:17.", "refs": ["E3"]},
+            {"type": "fact", "text": "The guide claimed ownership of the expedition.", "refs": ["E2"]},
+            {"type": "inference", "text": "The two appearances may document the same beacon repair.",
+             "refs": ["@closing scene shows a repaired brass beacon", "@Brass beacon BX-17 was repaired"]},
+        ]
+        self.review_verdicts = [dict(claim=1, status="supported"), dict(claim=5, status="incorrect_attribution"),
+                                dict(claim=6, status="supported")]
+        result = self.ask("What happened across both recordings?", ids=None, speech=False, cloud=True)
+        self.assertEqual(result["mode"], "deepseek")
+        self.assertEqual(result["attempts"], 2)
+        self.assertIn("prepared provisions by the waterfront", result["answer"])
+        self.assertIn("Inference — The two appearances may document the same beacon repair", result["answer"])
+        self.assertIn("The crew crosses the cedar footbridge", result["answer"])
+        self.assertIn("steamboat", result["answer"])
+        self.assertNotIn("ownership", result["answer"])
+        self.assertNotIn("jet", result["answer"])
+        self.assertEqual({item["reason"] for item in result["claim_diagnostics"]},
+                         {"invalid_evidence_id", "incorrect_attribution", "timestamp_in_claim"})
+        self.assertEqual({row["video_id"] for row in result["findings"]}, {"first", "second"})
+
+    def test_shortlist_consolidates_repeat_events_and_labels_long_sources(self):
+        from backend.project_discovery import rank_shortlist
+
+        def candidate(index, duration, text):
+            return dict(id=str(index), video_id="source", start=index*US, end=(index+duration)*US,
+                        kind="episode_events", answer=text,
+                        evidence=[dict(id=str(index), time=index*US, kind="frame")])
+
+        pool = [candidate(10, 24, "A driver crashes and dies on the mountain road."),
+                candidate(150, 25, "Another death follows a collision at the bridge."),
+                candidate(260, 30, "Floodwater reveals a collapsed sluice gate."),
+                candidate(400, 190, "A crew activates a replacement pump and reroutes the water."),
+                candidate(600, 10, "A collision occurs at 405.5s.") | {"kind": "verified_event"}]
+        ranked, considered = rank_shortlist(pool, {"source": 650*US}, 5)
+        self.assertEqual(considered, 4)
+        self.assertEqual(len(ranked), 3)
+        self.assertIn("sluice gate", " ".join(item["title"] for item in ranked[:2]))
+        self.assertTrue(ranked[-1]["requires_selection"])
+        self.assertIn("shorter cut", ranked[-1]["angle"])
+
+    def test_recap_considers_the_full_pool_and_overview_keeps_claims_separate(self):
+        from backend.project_search import indexed_results
+
+        result = self.ask("Find three moments worth including in a gameplay recap.")
+        self.assertFalse(result["findings"])
+        distribution = result["ranking"]["shortlist_distribution"]["first"]
+        self.assertGreater(sum(count > 0 for count in distribution), 1)
+        self.assertGreater(result["ranking"]["considered"], 3)
+        self.assertGreaterEqual(result["editorial_review"]["unreviewed"], 3)
+        shorts = self.ask("Give me five interesting YouTube Shorts ideas from this footage, with timestamps and reasons.",
+                          ids=None)
+        self.assertFalse(shorts["findings"])
+        self.assertGreaterEqual(shorts["editorial_review"]["unreviewed"], 5)
+        self.assertEqual(set(shorts["ranking"]["pool_distribution"]), {"first", "second"})
+        self.engine.consent("first", ["frames", "context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        self.editorial_response = True
+        cloud = self.ask("Find three moments worth including in a gameplay recap.", speech=False, cloud=True)
+        self.assertEqual(cloud["claims"], [])
+        self.assertEqual(cloud["editorial_review"]["selected"], len(cloud["findings"]))
+        for finding in cloud["findings"]:
+            self.assertEqual(finding["editorial_status"], "in_cut_semantically_reviewed")
+            self.assertEqual(finding["hook_kind"], "editorial_copy")
+            self.assertEqual(finding["angle"], "")
+            self.assertTrue(finding["evidence"])
+            cut = finding["recommended_clip"]
+            self.assertTrue(all(cut["start"] <= segment["start"] < segment["end"] <= cut["end"]
+                                for segment in finding["segments"]))
+        ending = self.ask("What happened toward the end?")
+        self.assertTrue(all(1440*US <= row["start"] < row["end"] <= 1800*US for row in ending["findings"]))
+        rows = indexed_results(self.store, self.store.source("first"), {
+            "verdict": "indexed", "cache_mode": "structured_overview", "answer": "Entire recording overview",
+            "citations": [{"id": "first-0"}, {"id": "first-1750"}],
+        }, False)
+        self.assertEqual({row["start"] for row in rows}, {0, 1750*US})
+        self.assertTrue(all("Entire recording overview" not in row["answer"] for row in rows))

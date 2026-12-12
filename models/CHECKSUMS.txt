@@ -1,0 +1,29 @@
+# AskYourFootage model checksums
+#
+# Weights and cache snapshots are not committed. These identifiers and SHA-256
+# values let an installation verify copied or downloaded assets.
+#
+# CLIP ViT-B/32 vision and text are resolved by fastembed from the Hugging Face
+# cache layout under models/clip. MiniLM is resolved by backend.semantic.
+
+clip-vision repository: Qdrant/clip-ViT-B-32-vision
+clip-vision snapshot:   e0c24ed0fa57fa3e4f97f30de74c51d944036ace
+clip-vision model.onnx: 351686194 bytes  c68d3d9a200ddd2a8c8a5510b576d4c94d1ae383bf8b36dd8c084f94e1fb4d63
+
+clip-text repository:   Qdrant/clip-ViT-B-32-text
+clip-text snapshot:     48ca1db27cb4063eb311ec2aa7f087a808112876
+clip-text model.onnx:   254102519 bytes  4dbe762b11e36488304471e439cde89da053ad7acaddbf9e096745d142ec8d8b
+
+minilm repository:      Qdrant/all-MiniLM-L6-v2-onnx
+minilm snapshot:        d13954661f83248295ba75c1ed411eef3b7b936e
+minilm model.onnx:      90387630 bytes   bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5
+
+# Optional external Faster Whisper Small snapshot used by the migrated catalogs.
+# The original path and file mtimes are intentionally preserved for audio and
+# context version compatibility. Fresh installs can download to models/whisper.
+whisper repository:     Systran/faster-whisper-small
+whisper snapshot:       536b0662742c02347bc0e980a01041f333bce120
+whisper config.json:    2370 bytes      b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828
+whisper model.bin:      483546902 bytes 3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671
+whisper tokenizer.json: 2203239 bytes   fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab
+whisper vocabulary.txt: 459861 bytes    34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913

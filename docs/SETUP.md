@@ -1,0 +1,154 @@
+# Setup
+
+## Prerequisites
+
+| Requirement | Validated version | Notes |
+|---|---|---|
+| Windows x64 | Windows 10/11 | Current production target |
+| Python | 3.14.0 x64 | `py -3.14` must be available |
+| Node.js / npm | Node 26.13.1 / npm 11.20.0 | Vite 7 requires Node 20.19+ or 22.12+ |
+| FFmpeg / FFprobe | 9.1 full build | Must be on `PATH` |
+| NVIDIA driver | 610.47 (optional) | For NVDEC / CUDA Whisper; CPU is supported |
+| Disk | ~4 GB for venv, node_modules, frontend and model cache | Media and catalogs additional |
+
+## Automated setup
+
+```powershell
+Set-Location <path-to-askyourfootage>
+.\Setup.ps1
+```
+
+The script is idempotent:
+
+1. Creates `.venv` with `py -3.14 -m venv` (no `--system-site-packages`).
+2. Installs `requirements.txt` and, unless `-SkipMcp`, `requirements-mcp.txt`.
+3. Runs `pip check`.
+4. Verifies `ffmpeg` and `ffprobe` and reports the GPU probe.
+5. Creates `runtime/` and `models/` subdirectories.
+6. Runs `npm ci --cache runtime/cache/npm` and `npm run build` in `frontend/`.
+
+Options:
+
+- `-DownloadModels` — download CLIP ViT-B/32 vision/text, MiniLM and Faster
+  Whisper Small into `models/`.
+- `-Cuda` — install optional NVIDIA Python libraries.
+- `-SkipMcp` — do not install the MCP SDK.
+- `-SkipFrontend` — skip npm install/build.
+
+For an exact reproduction of the validated environment, `requirements.lock`
+contains the full resolved set produced by `pip freeze`. The regular manifests
+remain the supported installation path; the lock is an audit and rollback aid.
+
+## Model assets
+
+Weights are never committed. The migrated catalog validation used:
+
+- `models/clip/models--Qdrant--clip-ViT-B-32-vision` (snapshot
+  `e0c24ed0fa57fa3e4f97f30de74c51d944036ace`)
+- `models/clip/models--Qdrant--clip-ViT-B-32-text` (snapshot
+  `48ca1db27cb4063eb311ec2aa7f087a808112876`)
+- `models/clip/models--Qdrant--all-MiniLM-L6-v2-onnx` (snapshot
+  `d13954661f83248295ba75c1ed411eef3b7b936e`)
+- Faster Whisper Small, retained at the approved external snapshot
+  `%USERPROFILE%\.cache\huggingface\hub\models--Systran--faster-whisper-small\snapshots\536b0662742c02347bc0e980a01041f333bce120`
+  for existing-catalog context compatibility.
+
+Fresh installations can run:
+
+```powershell
+.\Setup.ps1 -DownloadModels
+# or
+.\.venv\Scripts\python.exe scripts\download_models.py --all
+```
+
+For an existing catalog, changing the Whisper path or file mtimes changes
+`audio_version` and may re-key semantic context. Keep the external path stable
+or accept that trade-off after reviewing the catalog.
+
+`models/CHECKSUMS.txt` records required identifiers and SHA-256 values. Optional
+llama.cpp assets live under `models/llama/` or any configured local path.
+
+## Catalogs
+
+The migration includes two verified canonical catalogs:
+
+- `runtime/workspaces/series.sqlite3` — Minecraft Day 7 + Day 8, 2 sources,
+  337 observations, 2,746 transcripts.
+- `runtime/workspaces/roundtable.sqlite3` — Roundtable, 1 source, 118
+  observations, 1,039 transcripts, 5 conversations / 10 turns.
+
+Both were copied with SQLite's online backup API from read-only source
+connections and passed `PRAGMA quick_check` and `foreign_key_check` with source
+IDs and fingerprints unchanged. The catalogs still reference the original media
+at absolute paths; access is read-only. Media relocation is a separate future
+procedure.
+
+A fresh install with no catalog creates
+`runtime/workspaces/library.sqlite3` on first start. It does not open an old
+benchmark catalog by default.
+
+## Configuration
+
+The backend reads process environment variables; it does not auto-load `.env`.
+Use PowerShell, a process manager, or the launchers. Copy names from
+[.env.example](../.env.example); never commit values.
+
+Common profiles:
+
+**CPU local retrieval / playback**
+
+```powershell
+$env:VIDEO_DECODE_BACKEND = 'cpu'
+$env:VIDEO_CLIP_DEVICE = 'cpu'
+$env:VIDEO_AUDIO_DEVICE = 'cpu'
+$env:VIDEO_GPU_SCHEDULE = 'sequential'
+$env:VIDEO_CLOUD_ENABLED = '0'
+```
+
+**Cloud reasoning (explicit opt-in)**
+
+Set `VIDEO_CLOUD_ENABLED=1`, provide `DEEPSEEK_API_KEY` in the environment or a
+local `.env` read by `scripts/deepseek.ps1`, and record per-workspace consent in
+the application. No consent or secret is created automatically. The provider
+and model identity strings must remain unchanged for existing grants.
+
+**Optional local llama.cpp**
+
+Place the runtime and GGUF files under `models/llama/` or set
+`VIDEO_LLAMA_SERVER`, `VIDEO_LLAMA_MODEL`, `VIDEO_LLAMA_MMPROJ`. Start
+`scripts/model.ps1` before the backend. This is not required for CPU or cloud
+operation.
+
+## Verification
+
+```powershell
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -B -c "import backend.app, backend.mcp_server; print('imports ok')"
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
+```
+
+Start:
+
+```powershell
+.\Start.ps1
+# or
+.\Start.ps1 -Port 8014 -Catalog series
+```
+
+Then open `http://127.0.0.1:8000/` or run
+`GET /api/system/capabilities`. `models.whisper_snapshot` and
+`models.clip_cache_directory` must both be `true` for speech and visual search.
+
+## Troubleshooting
+
+- **`The isolated environment is missing`** — run `.\Setup.ps1`.
+- **`FFmpeg and FFprobe must be available`** — install a full build, e.g.
+  `winget install --id Gyan.FFmpeg -e`, then open a new shell.
+- **Visual search has no CLIP cache** — download or copy the three required
+  snapshots under `models/clip`, or set `VIDEO_CLIP_CACHE`.
+- **Speech disabled** — set `VIDEO_WHISPER_DIR` to a snapshot containing
+  `model.bin`, `config.json` and `tokenizer.json`.
+- **`workspace is already served`** — one backend per database; use another
+  catalog or stop the other instance.
+- **Frontend 404** — run `npm run build` in `frontend/`; the backend serves
+  `frontend/dist` only when `index.html` exists.

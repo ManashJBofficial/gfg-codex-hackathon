@@ -1,0 +1,35 @@
+{
+  "controls": ["plan-059", "plan-064", "plan-070", "plan-094"],
+  "paraphrases": [
+    {
+      "id": "target-scope",
+      "query": "From this recording, pick four kennel-training highlights whose combined running time is no more than two minutes.",
+      "context": {"scope": "current"},
+      "expected": {"intent": "editorial", "scope": "current", "modality": "any", "count": 4, "timing": {}},
+      "requirements": {"timing": {"total_max": 120, "total_mode": "strict"}},
+      "category": "scope", "suite": "targeted"
+    },
+    {
+      "id": "target-duration",
+      "query": "I need two short woodworking clips. Cap any individual clip at 12 seconds and keep the combined cut to 20 seconds or less.",
+      "context": {"scope": "current"},
+      "expected": {"intent": "editorial", "scope": "current", "modality": "any", "count": 2, "timing": {"each_max": 12, "total_max": 20}},
+      "category": "duration", "suite": "targeted"
+    },
+    {
+      "id": "target-range",
+      "query": "Choose one continuous excerpt of the kayak lesson that runs from three to seven minutes in length.",
+      "context": {"scope": "current"},
+      "expected": {"intent": "editorial", "scope": "current", "modality": "any", "count": 1, "timing": {"each_min": 180, "each_max": 420}},
+      "category": "duration", "suite": "targeted"
+    },
+    {
+      "id": "target-anchor",
+      "query": "After the misaligned slide you just cited, did the presenter ever return to it and correct the alignment?",
+      "context": {"scope": "current", "anchor": "The alignment problem appears in the preceding cited slide."},
+      "expected": {"intent": "follow_up", "scope": "anchor", "modality": "any", "count": null, "timing": {}},
+      "requirements": {"reference": 1},
+      "category": "anchor", "suite": "targeted"
+    }
+  ]
+}

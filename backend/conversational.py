@@ -1,0 +1,3142 @@
+"""Bounded planning and grounded synthesis over saved project knowledge."""
+from contextlib import ExitStack
+from dataclasses import replace
+import json
+import os
+from pathlib import Path
+import re
+from time import perf_counter
+
+import numpy as np
+
+from .config import ConfigurationError, US, encode, key
+from .conversation_context import (BROAD, PROGRESSION, SIGNIFICANT, SPEECH, conversation_records,
+                                   conversation_reply, coverage_reply, coverage_rows, original_dialogue,
+                                   saved_context, whole_records)
+from .conversation_relevance import (AUDIO_ONLY, REACTIONS, global_stories, reaction_records, relevant,
+                                     question_topics, requested_count, select_stories, story_records, visual_reaction_query)
+from .conversation_knowledge import KNOWLEDGE_VERSION, editorial_selection, knowledge_context, playback_segments, row_identity, with_phase
+from .deadline import Budget
+from .evidence import evidence_record
+from .evidence_plan import Operation, QueryPlan, project_comparison
+from .clip_duration import parse_clip_duration, window_rows
+from .intent import requested_clock, requested_clocks
+from .project_discovery import discovery_pool, distribution, rank_shortlist, saved_event_rows
+from .grounded_evidence import episode_rows, inspect_claim, normalized_claim, salient_words
+from .project_facts import words
+from .project_search import search_project
+from .production_planning import (Execution, episode_selection, global_event_request, individual_window,
+                                  local_execution, normalize_plan_scope, project_execution, request_plan)
+from .reasoner import BudgetExhausted, InvalidModelOutput, ModelError, ProviderAccountUnavailable, RateLimited, array_of, choice, conforms, object_schema, short_text
+from .reasoner_errors import QueryStopped
+from .telemetry import Profile, stage
+
+
+TOOLS = ("temporal", "search", "speech", "overview", "progression", "relationships", "discovery")
+PARTS = ("none", "beginning", "middle", "ending", "before", "after", "clock")
+ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}
+INTEGER = {"type": "integer"}
+REQUEST = object_schema(dict(tool=choice(TOOLS), query=short_text(300), part=choice(PARTS),
+                             seconds=INTEGER, span_seconds=INTEGER, video=INTEGER))
+PLAN = object_schema(dict(requests=array_of(REQUEST, 2)))
+LANE_TERMS = object_schema(dict(queries=array_of(short_text(100), 2)))
+DRAFT = object_schema(dict(claims=array_of({}), uncertainty=short_text(500), more=array_of(REQUEST, 1)))
+REVIEW = object_schema(dict(verdicts=array_of({})))
+VERDICTS = {"supported", "unsupported", "incorrect_attribution", "incorrect_time",
+            "unqualified_inference", "unsupported_editorial", "off_topic", "non_answer"}
+SPEECH_PACKET_GAP = re.compile(
+    r"\b(?:supplied|provided|retrieved|indexed|available) (?:transcript |speech )?"
+    r"(?:passages|excerpts|evidence|context)\s+(?:(?:do|does|did) not|cannot|"
+    r"is insufficient to|are insufficient to)\s+(?:include|establish|answer|show|say|mention|contain|confirm)\b",
+    re.I,
+)
+FOLLOWUP = re.compile(r"\b(?:that|previous|earlier discussion|it|they|them)\b", re.I)
+CREATOR = re.compile(r"\b(?:shorts?|(?:short|editorial|visual) clips?|(?:\d+|two|three|four)[ -]clips?|"
+                     r"video ideas?|content ideas?|interesting moments?|moments? worth|highlights?|viral)\b", re.I)
+MOMENT_REQUEST = re.compile(r"^\s*(?:find|show|pick|select|suggest|give)\b.{0,45}\b(?:moments?|scenes?)\b", re.I)
+THEMATIC_MOMENTS = re.compile(r"\b(?:moments?|examples?|excerpts?)\s+(?:for|to inform)\s+"
+                             r"(?:a |the )?(?:discussion|conversation|analysis)\s+(?:about|on|of)\s+(.+)", re.I)
+CLIP_ENDINGS = re.compile(r"\b(?:closing|endings?|(?:recordings?|sessions?|videos?)\s+(?:close|end))\b", re.I)
+RELATION_FILLER = set("they them trying try goal goals finish finished completed complete accomplish "
+                      "accomplished accomplishes objective objectives earlier plans later eventually happen "
+                      "unfinished remained remain change changed throughout recording portion status our the main "
+                      "progress progressed progression unresolved resolved primary major key outcome outcomes "
+                      "requirements requirement actions action summarize broad video project list explain important "
+                      "partially success successful overall overview session identify describe state".split())
+OBJECTIVE_QUESTION = re.compile(r"\b(?:objectives?|accomplish\w*|finish\w*|complet\w*|goals?|plans?)\b", re.I)
+COMPARISON = re.compile(r"\b(?:compar\w+|contrast\w+|between (?:the )?(?:two|both)|"
+                        r"each (?:recording|session|video)|(?:other|next) recording|continu\w+ from|"
+                        r"which (?:recording|session|video).{1,180}\band which)\b", re.I)
+RECORDING_ORDINAL = re.compile(r"\b(first|second|third|fourth|fifth)\s+(?:video|recording|session|clip)\b", re.I)
+UNRESOLVED_SUBJECT = re.compile(
+    r"\b(?:did|does|has|had|can|could|would|was|were)\s+(?:she|he|they|it)\s+"
+    r"(?:(?:ever|eventually|actually|finally|really)\s+)*(?:succeed\w*|fail\w*|manag\w*|finish\w*|complet\w*|achiev\w*)\b",
+    re.I,
+)
+PERIOD = re.compile(r"\b(?P<part>first|initial|last|final|opening|beginning|ending|closing|middle)"
+                    r"(?:\s+(?P<count>\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|"
+                    r"eleven|twelve|fifteen|twenty|thirty|few|couple)\s+(?P<unit>seconds?|minutes?|hours?))?\b", re.I)
+COUNTS = {word: n for n, word in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve".split())} | dict(
+        fifteen=15, twenty=20, thirty=30, few=3, couple=2)
+
+
+def temporal_pair(query, video):
+    if not re.search(r"\b(?:chang\w*|compar\w*|contrast\w*|differ\w*|versus|vs\.?)\b", query, re.I):
+        return []
+    clocks = requested_clocks(query)
+    if len(clocks) >= 2:
+        return [dict(tool="temporal", part="clock", seconds=clock//US, span_seconds=0,
+                     video=video, query=query) for clock in clocks[:2]]
+    plan = {}
+    for match in PERIOD.finditer(query):
+        word = match["part"].lower()
+        if word in {"first", "last", "initial", "final"} and not match["count"] and not re.match(r"\s+(?:seconds?|minutes?|hours?)\b", query[match.end():],re.I):
+            continue
+        part = ("beginning" if word in {"first", "initial", "opening", "beginning"} else
+                "middle" if word == "middle" else "ending")
+        amount = match["count"]
+        seconds = int(COUNTS.get(amount.lower(), 0) * unit(match["unit"])) if amount and not amount[0].isdigit() else (
+            int(float(amount) * unit(match["unit"])) if amount else (unit(trailing[1]) if (trailing := re.match(r"\s+(seconds?|minutes?|hours?)\b", query[match.end():],re.I)) else 120))
+        plan[part] = dict(tool="temporal", part=part, seconds=0, span_seconds=seconds, video=video, query=query)
+    return list(plan.values())[:2] if len(plan) >= 2 else []
+
+
+def visual_comparands(query):
+    query = query.strip().rstrip(".?!")
+    paired = re.search(r"\bwhich (?:recording|session|video) (?:has|contains|shows|includes)\s+"
+                       r"(.+?),?\s+and which (?:(?:recording|session|video) )?"
+                       r"(?:has|contains|shows|includes)\s+(.+?)\??$", query, re.I)
+    if paired:
+        return [paired[1].rstrip(", "), paired[2].rstrip("? ")]
+    separate = re.search(r"^\s*(?:find|show(?: me)?|locate)\s+(.+?)\s+in one (?:recording|session|video)"
+                         r"\s*(?:,|and)\s*(?:and\s+)?(.+?)\s+in the other(?:\s+(?:recording|session|video))?\s*\??$",
+                         query, re.I)
+    if separate:
+        return [separate[1], separate[2]]
+    repeated = re.search(r"^\s*(?:find|show me|locate)\s+(.+?)\s+in each (?:recording|session|video)\b",
+                         query, re.I)
+    return [repeated[1]] if repeated else []
+
+
+def comparison_missing(query, sources, rows):
+    if not rows or not COMPARISON.search(query):
+        return False
+    cross_recording = len(sources) > 1 or re.search(r"\b(?:recordings|sessions|videos|other recording|next recording)\b",
+                                                   query, re.I)
+    if not cross_recording:
+        return False
+    supported = {row["video_id"] for row in rows if row["video_id"] in sources and row.get("evidence")}
+    required = max(2, len(sources)) if re.search(r"\beach (?:recording|session|video)\b", query, re.I) else 2
+    return len(supported) < required
+
+
+def location_qualifiers(query):
+    groups = (("underground", r"underground|subterranean|caves?|caverns?|tunnels?"),
+              ("underwater", r"underwater|submerged|beneath the (?:water|surface)|seabed|ocean floor"),
+              ("outdoors", r"outdoors?|outside|open air|open sky"),
+              ("indoors", r"indoors?|interiors?|inside (?:a|the) (?:room|building|house)"))
+    return [re.compile(r"\b(?:" + alternatives + r")\b", re.I) for cue, alternatives in groups
+            if re.search(r"\b" + cue + r"\b", query, re.I)]
+
+
+def local_plan(query, focus=None):
+    text = query.casefold()
+    ordinals = set(RECORDING_ORDINAL.findall(text))
+    video = ORDINALS[next(iter(ordinals))] if len(ordinals) == 1 and not COMPARISON.search(query) else 0
+    # A combined-runtime episode request is a plan, never a single clip duration.
+    if re.search(r"\b(?:episode|chapter|long[- ]form|documentary|montage)\b", text) and (
+            re.search(r"\b(?:combined|total|overall)\b.{0,24}\b(?:duration|runtime|length|minutes?)\b", text)
+            or re.search(r"\b\d+\s*(?:-|to)?\s*(?:minute|min)s?\b.{0,36}\bepisode\b", text)):
+        return [dict(tool="episode_plan", part="none", seconds=0, span_seconds=0, video=video, query=query)]
+    overview = BROAD.search(text) or re.search(
+        r"\b(?:guide to (?:the )?(?:range|topics)|what kind of (?:session|recording|video)|"
+        r"broad stages of (?:this|the)|introduce (?:this|the) .{0,45}collection|how (?:is|was) it presented)\b",text)
+    topic = re.search(r"\b(?:about|regarding|concerning)\s+(.+)", text)
+    speech_topic = bool(SPEECH.search(text) and topic
+                        and not re.search(r"\b(?:entire|whole|overall|throughout|across all)\b", text))
+    broad = ("progression" if PROGRESSION.search(text) else
+             "speech" if speech_topic else
+             "overview" if overview else
+             "speech" if SPEECH.search(text) and (SIGNIFICANT.search(text) or not OBJECTIVE_QUESTION.search(text))
+             else "overview" if BROAD.search(text)
+             else None)
+    if not focus and (UNRESOLVED_SUBJECT.search(text) or
+                      re.search(r"\b(?:(?:finish|complet\w*|accomplish|resolve) (?:it|that|this)|"
+                                r"was (?:that|the) (?:goal|objective) achieved|which one turned out|when did that happen)\b", text)):
+        return [dict(tool="clarify", part="none", seconds=0, span_seconds=0, video=video, query=query)]
+    if focus and focus.get("prior_query") and re.search(r"\bsimilar\b.*\b(?:other|earlier|later) recording",text):
+        return [dict(tool="cross_comparison", part="none", seconds=0, span_seconds=0, video=0,
+                     query=query, targets=[focus["prior_query"]])]
+    if focus and UNRESOLVED_SUBJECT.search(text):
+        return [dict(tool="relationships", part="none", seconds=0, span_seconds=0, video=video, query=query)]
+    if REACTIONS.search(text) and (AUDIO_ONLY.search(text) or
+            re.search(r"\b(?:sounds?|audio|audibly|off.camera)\b",text)):
+        return [dict(tool="acoustic_event", part="none", seconds=0, span_seconds=0, video=video, query=query)]
+    if not focus and requested_clock(query) is None and global_event_request(query):
+        return [dict(tool="events", part="none", seconds=0, span_seconds=0, video=video, query=query)]
+    if (requested_clock(query) is None and (not overview or MOMENT_REQUEST.search(text)) and
+            (CREATOR.search(text) or
+             ((MOMENT_REQUEST.search(text) or re.search(r"\bscenes?\b.{0,50}\bcontrast\s+between\b", text))
+              and not visual_comparands(query) and not project_comparison(query)))
+            and not (global_stories(text) or visual_reaction_query(text))):
+        return [dict(tool="discovery", part="none", seconds=0, span_seconds=0, video=video, query=query)]
+    if pair := temporal_pair(query, video):
+        return pair
+    if targets := visual_comparands(query):
+        return [dict(tool="visual_comparison", part="none", seconds=0, span_seconds=0, video=0,
+                     query=query, targets=targets)]
+    if cross := project_comparison(query):
+        _,targets = cross
+        return [dict(tool="cross_comparison", part="none", seconds=0, span_seconds=0, video=0,
+                     query=query, targets=targets)]
+    if (len(ordinals) != 1 and re.search(r"\b(?:both|two|each|across)\s+(?:the\s+)?(?:recordings?|videos?|sessions?)\b", text)
+            and re.search(r"\b(?:appear|appears|contain|contains|show|shows|same|shared|locations?|places?|"
+                          r"structures?|buildings?|landmarks?|compare|contrast|differences?|changed?)\b", text)
+            and not (re.search(r"\b(?:say|says|said|mention|discuss|talk|conversation|speech)\b", text)
+                     and not re.search(r"\b(?:visibl\w+|visual|on.screen|looks? like)\b", text))):
+        return [dict(tool="visual_comparison", part="none", seconds=0, span_seconds=0, video=0,
+                     query=query, targets=[query])]
+    if parse_clip_duration(query) is not None and requested_clock(query) is None:
+        return [dict(tool="discovery", part="none", seconds=0, span_seconds=0, video=video, query=query)]
+    if not focus and re.search(r"\bwhy\b.*\b(?:attempt|try|fail\w*|work\w*)\b", text) and re.search(
+        r"\b(?:first|initial|earlier|chang\w*|instead|second)\b", text
+    ):
+        return [dict(tool="causal", part="none", seconds=0, span_seconds=0, video=video, query=query)]
+    if (not focus and not CREATOR.search(text) and requested_clock(query) is None
+            and (global_stories(text) or visual_reaction_query(text))):
+        tool = "stories" if global_stories(text) else "reactions"
+        return [dict(tool=tool, part="none", seconds=0, span_seconds=0, video=video, query=query)]
+    late = bool(re.search(r"\b(?:at|near|towards?) the end\b|\blate in\b", text))
+    if (broad and not focus and requested_clock(query) is None and (overview or not CREATOR.search(text))
+            and not late):
+        return [dict(tool=broad, part="none", seconds=0, span_seconds=0, video=video, query=query)]
+    duration = re.search(r"\b(?:last|final|first|initial)\s+"
+                         r"(?:(a|an|one|few|couple|\d+(?:\.\d+)?)\s+)?(seconds?|minutes?|hours?|secs?|mins?)\b",
+                         text)
+    span = 0
+    if duration:
+        amount = duration[1]
+        quantity = {"few": 3, "couple": 2, "a": 1, "an": 1, "one": 1}.get(amount)
+        if quantity is None and amount:
+            quantity = float(amount)
+        span = int((quantity if quantity is not None else 1) * unit(duration[2]))
+    clock = requested_clock(query)
+    if clock is None and not duration:
+        number = re.search(r"\b(?:around|near|at|about)\s+(\d+(?:\.\d+)?)\s*(seconds?|minutes?|hours?)\b", text)
+        if number:
+            clock = round(float(number[1]) * unit(number[2]) * US)
+    part = "none"
+    if clock is not None:
+        part = "clock"
+    elif focus and re.search(r"\b(before|after|next|previous)\b", text) and "discussion" not in text:
+        part = "before" if re.search(r"\b(before|previous)\b", text) else "after"
+    elif re.search(r"\b(?:last|final|first|initial)\s+(?:part|portion|section|bit|few|couple|minutes?|seconds?|\d+)", text):
+        part = "ending" if re.search(r"\b(last|final)\b", text) else "beginning"
+    elif late or re.search(r"\b(?:ending|(?:at|near|towards?|by) the end|(?:recording|video|clip)\s+ends?)\b", text):
+        part = "ending"
+    elif re.search(r"\b(?:beginning|opening|at the start|(?:recording|video|clip)\s+(?:start|begin)s?)\b", text):
+        part = "beginning"
+    elif re.search(r"\b(?:middle|halfway|midpoint)\b", text):
+        part = "middle"
+    tools = ["search"]
+    if CREATOR.search(text) and part == "none":
+        tools = ["discovery"]
+    elif part != "none":
+        tools = ["temporal"]
+    elif OBJECTIVE_QUESTION.search(text):
+        tools = ["relationships"]
+    elif re.search(r"\b(overall|throughout|summari[sz]e|overview|across both|across all|entire recording)\b", text):
+        tools = ["overview"]
+    elif (SPEECH.search(text) or re.search(r"\bequipment\b", text)
+          or re.search(r"^\s*(?:where|when|find|show me)\b[^?]{0,100}\b(?:said|says?|mentions?|explains?|recalls?|asks?|describes?)\b", text)):
+        tools = ["speech"]
+    return [dict(tool=tool, part=part, seconds=round((clock or 0) / US), span_seconds=span,
+                 video=video, query=query) for tool in tools]
+
+
+def unit(name):
+    return {"s": 1, "m": 60, "h": 3600}[name[0]]
+
+
+def clock_direction(query):
+    if re.search(r"\b(?:before|precedes?|prior to|leading up to)\b", query, re.I):
+        return -1
+    return int(bool(re.search(r"\b(?:after|follows?|following|afterwards?|next)\b", query, re.I)))
+
+
+def source_range(command, source, focus):
+    duration = source["duration"]
+    part = command["part"]
+    span = min(duration, command["span_seconds"] * US) if command["span_seconds"] > 0 else max(1, duration // 5)
+    if part == "beginning":
+        return 0, span
+    if part == "ending":
+        return duration - span, duration
+    if part == "middle":
+        left = (duration - span) // 2
+        return left, left + span
+    if part == "clock":
+        at = command["seconds"] * US
+        if 0 <= at < duration:
+            direction = clock_direction(command["query"])
+            if direction > 0:
+                return max(0, at - 2*US), min(duration, at + 40*US)
+            if direction < 0:
+                return max(0, at - 40*US), min(duration, at + 2*US)
+            return max(0, at - 15*US), min(duration, at + 15*US)
+    if focus and focus["video_id"] == source["id"]:
+        if part == "after":
+            return focus["end"], min(duration, focus["end"] + span)
+        if part == "before":
+            return max(0, focus["start"] - span), focus["start"]
+    return None
+
+
+def local_clock_frames(store, source, plan):
+    """Return exact stored frame anchors as candidates when visual verification is unavailable."""
+    sid = source["id"]
+    candidates = []
+    with store.connect() as db:
+        for command in plan:
+            at = command["seconds"]*US
+            frame = db.execute("""SELECT id,time FROM frame WHERE source=? AND time BETWEEN ? AND ?
+                ORDER BY ABS(time-?),time LIMIT 1""",(sid,at-US,at+US,at)).fetchone()
+            if frame:
+                t = frame["time"]
+                candidates.append(dict(id=frame["id"],video_id=sid,kind="frame_candidate",
+                    start=max(0,t-250_000),end=min(source["duration"],t+300_000),
+                    answer=f"Indexed frame near {at/US:.0f}s.",
+                    evidence=[dict(id=frame["id"],kind="frame",time=t)]))
+    return candidates
+
+
+def even(rows, count):
+    if len(rows) <= count:
+        return rows
+    return [rows[i*(len(rows)-1)//(count-1)] for i in range(count)]
+
+
+def temporal_records(store, source, bounds, speech, *, slice_words=False, detail_query=None, nearby_speech=False):
+    start, end = bounds
+    sid = source["id"]
+    result = []
+    with store.connect() as db:
+        observations = db.execute("""SELECT id,start,end,body FROM observation WHERE source=?
+            AND context_key=? AND start<? AND end>? ORDER BY start,id""",
+            (sid, source["context_version"] or "", end, start)).fetchall()
+        bundle = (store.multimodal(sid, source["context_version"]) or {}) if speech else {}
+        structured = list(episode_rows(db, source, bundle.get("episodes", []), speech, bounds))
+        groups = {}
+        for row in structured:
+            groups.setdefault((row["episode_start"], row["kind"]), row)
+        result.extend(groups.values())
+        for row in even(observations, 6):
+            body = json.loads(row["body"])
+            if not speech and body.get("used_transcript"):
+                continue
+            description = body.get("progression") or ". ".join(body.get("events", [])[:2]) or body.get("environment")
+            if description:
+                result.append(dict(id=row["id"], video_id=sid, start=row["start"], end=row["end"],
+                                   kind="ai_observation", answer=description,
+                                   evidence=[ref for ref in body.get("evidence", [])
+                                             if ref.get("kind") != "frame" or start <= ref.get("time", -1) < end],
+                                   uncertainty=body.get("uncertainty", "")))
+        if speech:
+            transcripts = db.execute("""SELECT id,start,end,text,track,details FROM transcript WHERE source=?
+                AND start<? AND end>? ORDER BY start,id""", (sid, end, start)).fetchall()
+            if detail_query:
+                from .audio_index import speech_findings
+
+                ranked = {item["id"]:index for index,item in enumerate(
+                    speech_findings(db,sid,detail_query,limit=12,bounds=bounds))}
+                selected = sorted((row for row in transcripts if row["id"] in ranked),
+                                  key=lambda row:ranked[row["id"]])[:5]
+            else:
+                selected = even(transcripts, 16 if nearby_speech else 5)
+            for row in selected:
+                entry = dict(id=row["id"], video_id=sid, start=row["start"], end=row["end"],
+                             kind="transcript", answer=row["text"], evidence=[{"id":row["id"], "kind":"transcript"}])
+                if row["start"] < start or row["end"] > end:
+                    if not slice_words:
+                        continue
+                    words = [word for word in json.loads(row["details"] or "{}").get("words", [])
+                             if start <= word["start"] < word["end"] <= end]
+                    if not words:
+                        continue
+                    entry.update(start=words[0]["start"], end=words[-1]["end"],
+                                 answer="".join(word["text"] for word in words).strip(),
+                                 original_span=[row["start"], row["end"]])
+                if detail_query:
+                    entry["primary_rank"] = ranked[row["id"]]
+                result.append(entry)
+    return result
+
+
+def playable_rows(store, rows, sources, speech):
+    result = []
+    with store.connect() as db:
+        for row in rows:
+            sid = row["video_id"]
+            if sid not in sources or not 0 <= row["start"] < row["end"] <= sources[sid]["duration"]:
+                continue
+            if row["kind"] == "ai_observation" and not db.execute(
+                "SELECT 1 FROM observation WHERE id=? AND source=? AND context_key=?",
+                (row["id"], sid, sources[sid]["context_version"] or ""),
+            ).fetchone():
+                continue
+            refs = []
+            for locator in row.get("evidence", []):
+                ref = evidence_record(db, sid, locator.get("id"), kind=locator.get("kind"))
+                in_span = ref and ((row["start"] <= ref["time"] < row["end"]) if ref["kind"] == "frame"
+                                   else row["start"] <= ref["start"] < ref["end"] <= row["end"]
+                                   or row.get("original_span") == [ref["start"],ref["end"]]
+                                   and ref["start"] <= row["start"] < row["end"] <= ref["end"])
+                if in_span and (speech or ref["kind"] != "transcript"):
+                    refs.append(ref)
+            if refs and row.get("answer"):
+                result.append(row | {"evidence": refs})
+    return result
+
+
+def investigation_rows(response, sid):
+    """Adapt supported source-level visual findings, retaining their uncertainty and exact evidence."""
+    if response.get("source") != sid:
+        return []
+    result = []
+    for clip in response.get("clips", []):
+        if (clip.get("verdict") != "supported" or clip.get("basis") not in {"visible_state", "visible_change"}
+                or not clip.get("answer") or not clip.get("evidence")):
+            continue
+        refs = clip["evidence"]
+        if any(ref.get("kind") != "frame" or not ref.get("id") or not isinstance(ref.get("time"), int)
+               or not clip["start"] <= ref["time"] < clip["end"] for ref in refs):
+            continue
+        result.append(dict(id=key("investigation-finding", sid, clip["start"], clip["end"],
+                                  [ref["id"] for ref in refs]), video_id=sid,
+                           start=clip["start"], end=clip["end"], kind="sampled_frame_observation",
+                           answer=clip["answer"], evidence=refs, uncertainty=clip.get("uncertainty", "")))
+    return result
+
+
+def execution_bounds(execution, source, focus):
+    timing = execution.timing
+    lo, hi = 0, source["duration"]
+    if absolute := timing.get("range"):
+        lo, hi = max(lo, absolute[0]*US), min(hi, absolute[1]*US)
+    if relative := timing.get("relative"):
+        position, span = relative
+        bounds = source_range(dict(part=position, span_seconds=span or 0), source, focus)
+        if bounds is None:
+            return 0, 0
+        lo, hi = max(lo, bounds[0]), min(hi, bounds[1])
+    return lo, hi
+
+
+def structured_records(engine, project, sources, execution, query, speech, focus, cancelled, budget,
+                       *, occurrence_requirements=()):
+    if not execution or execution.disposition != "plan":
+        return [], []
+    if execution.tool == "episode_plan":
+        spec = individual_window(execution)
+        if spec is None or spec.error:
+            return [], []
+        # A visual evidence requirement does not make a continuous speech-backed
+        # episode impossible. The review still labels the modality of each cut.
+        if not speech:
+            return [], []
+        rows = []
+        for sid, source in sources.items():
+            budget.check()
+            overview = engine.store.overview(sid, source["context_version"]) or {}
+            combined = engine.store.multimodal(sid, source["context_version"]) or {}
+            boundaries = sorted({item[field] for item in combined.get("episodes", []) + overview.get("chapters", [])
+                                 for field in ("start", "end") if isinstance(item.get(field), int)})
+            rows.extend(window_rows(engine.store, {sid: source}, spec, query, budget,
+                                    limit=min(200, max(80, 12*(execution.count or 1))), allow_overlap=True,
+                                    episode_boundaries={sid: boundaries}))
+        return rows, []
+    if execution.tool == "events":
+        with engine.store.connect() as db:
+            pool = [row for sid in sources for row in saved_event_rows(db, sid, speech)]
+        pool.extend(row for row in discovery_pool(engine.store, list(sources.values()), speech)
+                    if row["kind"] not in {"screen_text", "semantic_chapter"})
+        if "visual" in execution.required:
+            # A visual discovery request must not be filled with transcript-only windows.
+            pool = [row for row in pool
+                    if any(ref.get("kind") == "frame" for ref in row.get("evidence", []))]
+        lanes = [{**row, "editorial": False, "ranking": None} for row in pool]
+        return rank_shortlist(lanes, {sid: source["duration"] for sid, source in sources.items()},
+                              min(40, max(20, 4*(execution.count or 5))), query, events=True)[0], []
+    if execution.tool == "occurrences":
+        if execution.required == ("speech",):
+            from .audio_index import speech_findings
+
+            rows = []
+            with engine.store.connect() as db:
+                for sid, source in sources.items():
+                    budget.check()
+                    bounds = execution_bounds(execution, source, focus)
+                    if bounds[0] < bounds[1]:
+                        rows.extend(row | {"video_id": sid, "occurrence_indexed_speech": True}
+                                    for row in speech_findings(db, sid, occurrence_predicate(query), limit=20, bounds=bounds)
+                                    if row["match"] == "direct")
+            return rows, []
+        if "speech" in execution.required:
+            return [], []
+        return visual_occurrence_rows(engine, sources, query, cancelled, budget, execution=execution,
+                                      focus=focus, required=occurrence_requirements)
+    # The anchor establishes an indexed interval, not exact event boundaries or causation.
+    anchor = focus if focus and focus["video_id"] in sources and focus.get("evidence") else None
+    if not anchor:
+        match = search_project(engine, project, "selected", list(sources), query, speech, cancelled,
+                               allow_visual_suggestions=False, deadline=budget.until)
+        terms = question_topics(query, prefer_subjects=True)
+        candidates = [row for row in match["findings"] if relevant(row, terms)
+                      and ("visual" not in execution.required or
+                           any(ref["kind"] == "frame" for ref in row.get("evidence", [])))]
+        anchor = next(iter(candidates), None)
+    if not anchor:
+        return [], []
+    sid, start, end = anchor["video_id"], anchor["start"], anchor["end"]
+    span = 30*US
+    rows, ranges = [], []
+    for phase, left, right in (("Before", max(0, start-span), start),
+                               ("During", start, end),
+                               ("After", end, min(sources[sid]["duration"], end+span))):
+        if left >= right:
+            continue
+        budget.check()
+        bounds = dict(video_id=sid, start=left, end=right)
+        ranges.append(bounds)
+        lane = temporal_records(engine.store, sources[sid], (left, right), speech)
+        if phase == "During" and anchor.get("kind") and anchor.get("answer"):
+            lane.insert(0, anchor)
+        lane = [row for row in lane if left <= row["start"] < row["end"] <= right]
+        for row in lane[:4]:
+            rows.append(row | {"sequence_phase": phase, "region": bounds})
+    return rows, ranges
+
+
+def occurrence_predicate(query):
+    """Remove the search preamble without dropping actors, actions or logic."""
+    return re.sub(r"^\s*(?:find|show|list|give|locate|search for)\b.*?\bwhere\b\s*", "",
+                  query, count=1, flags=re.I).strip() or query
+
+
+def visual_occurrence_rows(engine, sources, query, cancelled, budget, *, execution, focus, required):
+    """CLIP-rank the predicate and verify it in a bounded pool of original frames."""
+    from .reaction_verification import verify_occurrence_frames
+
+    rows, ranges = [], []
+    if not required:
+        return rows, ranges
+    encoder = engine.encoder
+    query_vector = encoder.text([occurrence_predicate(query)])[0]
+    candidates = []
+    with engine.store.connect() as db:
+        for sid, source in sources.items():
+            budget.check()
+            if source.get("encoder") != encoder.identity:
+                continue
+            lo, hi = execution_bounds(execution, source, focus)
+            if lo >= hi:
+                continue
+            frames = db.execute("""SELECT f.time,e.vector,e.dtype
+                                   FROM frame f JOIN embedding e ON f.image=e.image AND e.model=?
+                                   WHERE f.source=? AND f.flags&1<>0 AND f.time>=? AND f.time<? ORDER BY f.time""",
+                                (source["encoder"], sid, lo, hi)).fetchall()
+            if not frames:
+                continue
+            matrix = np.stack([np.frombuffer(row["vector"], dtype=np.float16 if row["dtype"] == "f16"
+                                            else np.float32).astype(np.float32) for row in frames])
+            scores = matrix @ query_vector
+            chosen = []
+            for index in np.argsort(-scores):
+                at = frames[int(index)]["time"]
+                if any(abs(at - previous) < 15*US for previous in chosen):
+                    continue
+                candidates.append((len(chosen), -float(scores[index]), sid, max(lo, at-4*US), min(hi, at+4*US)))
+                chosen.append(at)
+                if len(chosen) == 2:
+                    break
+    for _, score, sid, start, end in sorted(candidates)[:8]:
+        if cancelled.is_set() or not budget.remaining():
+            break
+        try:
+            row = verify_occurrence_frames(engine.store, engine.reasoner, sources[sid], start, end, query, budget,
+                                           required=required)
+        except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError):
+            continue
+        ranges.append(dict(video_id=sid, start=start, end=end, score=round(-score, 4)))
+        if row:
+            rows.append(row)
+    return rows, ranges
+
+
+def event_context_rows(store, sources, events, speech, *, seconds=30*US):
+    """Return bounded before/during/after evidence for each selected event."""
+    result = []
+    for number, event in enumerate(events, 1):
+        source = sources.get(event["video_id"])
+        if source is None:
+            continue
+        start, end = event["start"], event["end"]
+        spans = (("Before", max(0, start-seconds), start),
+                 ("During", start, end),
+                 ("After", end, min(source["duration"], end+seconds)))
+        for phase, left, right in spans:
+            if left >= right:
+                continue
+            lane = [row for row in temporal_records(store, source, (left, right), speech)
+                    if left <= row["start"] < row["end"] <= right]
+            if phase == "During":
+                lane.insert(0, event)
+            seen = set()
+            for row in lane:
+                identity = row_identity(row)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                result.append(row | {"event_index": number, "sequence_phase": phase,
+                                     "region": dict(video_id=source["id"], start=left, end=right)})
+                if len(seen) >= 4:
+                    break
+    return result
+
+
+def event_context_reply(rows):
+    groups = {}
+    for row in rows:
+        phases = groups.setdefault(row["event_index"], {})
+        phases.setdefault(row["sequence_phase"], []).append(row["answer"])
+    parts = []
+    for number in sorted(groups):
+        parts.append(f"**Event {number}**")
+        for phase in ("Before", "During", "After"):
+            texts = groups[number].get(phase)
+            if texts:
+                parts.append(f"{phase}: " + " / ".join(texts[:3]))
+    return "\n\n".join(parts)
+
+
+def review_events(engine, sources, rows, query, speech, temporal, desired, invoke, budget, focus, execution,
+                  *, previous=(), visual_limit=2, batches=None):
+    """Review indexed candidates and their phase evidence before publishing a timeline."""
+    from .reaction_verification import predicate_requirements, verify_occurrence_frames
+
+    candidates = rows[:10]
+    if not candidates:
+        return [], 0
+    packet, lanes = {}, {}
+    for index, event in enumerate(candidates, 1):
+        if not budget.remaining():
+            break
+        if any(row["video_id"] == event["video_id"] and row["sequence_phase"] == "During"
+               and row["start"] < event["end"] and event["start"] < row["end"] for row in previous):
+            continue
+        alias = f"C{index}"
+        around = event_context_rows(engine.store, sources, [event], speech) if temporal else [
+            event | {"sequence_phase": "During"}]
+        around = playable_rows(engine.store, around, sources, speech)
+        lane, seen = {}, set()
+        lo, hi = execution_bounds(execution, sources[event["video_id"]], focus)
+        for row in around:
+            phase = row["sequence_phase"]
+            refs = {ref["id"] for ref in row["evidence"]}
+            if not lo <= row["start"] < row["end"] <= hi or not refs or refs <= seen:
+                continue
+            seen.update(refs)
+            lane[f"E{len(lane)+1}"] = row
+        if not any(row["sequence_phase"] == "During" for row in lane.values()):
+            continue
+        candidate_packet = {name: dict(phase=row["sequence_phase"], start=row["start"], end=row["end"],
+                                    text=row["answer"][:400], provenance=sorted({ref["kind"] for ref in row["evidence"]}))
+                         for name, row in lane.items()}
+        if len(encode(packet | {alias: candidate_packet}).encode("utf-8")) + 2400 > engine.settings.conversation_context_bytes:
+            continue
+        lanes[alias] = event, lane
+        packet[alias] = candidate_packet
+    if not lanes:
+        return [], 0
+    if batches is not None:
+        batches.append([dict(source_id=event["video_id"], candidate_id=event["id"],
+                             start=event["start"], end=event["end"]) for event, _ in lanes.values()])
+    section = object_schema(dict(phase=choice(["Before", "During", "After"]), description=short_text(360),
+                                  refs=array_of(short_text(8), 4)))
+    schema = object_schema(dict(events=array_of(object_schema(dict(
+        id=choice(list(lanes)), state=choice(["supported", "unresolved_visual", "irrelevant"]),
+        phases=array_of(section, 3))), len(lanes))))
+    event_criteria = ("Assess each candidate against the specific requested event predicate. "
+                      "Reject an activity or change that does not establish that predicate. ")
+    if not temporal and global_event_request(query):
+        event_criteria = ("Rank candidates by relevance to the request. Require evidence for any requested "
+                          "actor, action or other restriction. Prefer distinct developments, consequential "
+                          "decisions, discoveries or setbacks. Explain what changed or why it mattered when "
+                          "the supplied evidence supports it. Speech can establish a stated decision. "
+                          "Omit isolated chatter and repeated descriptions. ")
+    result = invoke(
+        event_criteria + "Speech cannot prove a visual act. Use "
+        "unresolved_visual for plausible actions or outcomes that the index does not establish. Only include "
+        "evidenced phase summaries that explain the event; omit unrelated dialogue and repetitive observations. "
+        "Use the supplied phase aliases from the same candidate, and include a During phase for supported events. "
+        "Treat the supplied intervals as approximate. Preserve meaningful action, decision and outcome. "
+        "If evidence is weak return fewer events. Request: " + encode(query) + " Indexed candidates: " + encode(packet),
+        schema, 1450, "event_context_review")
+    selected, accepted, inspected = [], 0, 0
+    required = None
+    by_id = {}
+    for item in result["events"]:
+        alias = item["id"]
+        by_id[alias] = item if alias not in by_id else None
+    for alias, item in by_id.items():
+        if accepted >= desired or not budget.remaining():
+            break
+        if not item or alias not in lanes or item["state"] == "irrelevant":
+            continue
+        event, lane = lanes[alias]
+        if any(row["video_id"] == event["video_id"] and row["sequence_phase"] == "During"
+               and row["start"] < event["end"] and event["start"] < row["end"] for row in selected):
+            continue
+        phases = []
+        if item["state"] == "unresolved_visual":
+            frame_times = [ref["time"] for ref in event["evidence"] if ref["kind"] == "frame"]
+            if inspected >= visual_limit or not frame_times or budget.remaining() < 5:
+                continue
+            inspected += 1
+            at = frame_times[len(frame_times)//2]
+            try:
+                if required is None:
+                    required = predicate_requirements(query, invoke)
+                if not required:
+                    continue
+                match = verify_occurrence_frames(engine.store, engine.reasoner, sources[event["video_id"]],
+                                                 max(event["start"], at-4*US), min(event["end"], at+4*US),
+                                                 query, budget, required=required)
+            except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError):
+                continue
+            if not match or not match["occurrence_verified"]:
+                continue
+            phases.append(match | {"sequence_phase": "During"})
+        used_phases = {row["sequence_phase"] for row in phases}
+        for phase in item["phases"]:
+            name, refs = phase["phase"], phase["refs"]
+            if (name in used_phases or not refs or not phase["description"].strip()
+                    or any(ref not in lane or lane[ref]["sequence_phase"] != name for ref in refs)):
+                continue
+            support = [lane[ref] for ref in dict.fromkeys(refs)]
+            evidence = {ref["id"]: ref for row in support for ref in row["evidence"]}
+            if (name == "During" and "visual" in execution.required
+                    and not any(ref["kind"] == "frame" for ref in evidence.values())):
+                continue
+            reported = name == "During" and all(ref["kind"] == "transcript" for ref in evidence.values())
+            phases.append(dict(id=key("event-phase", event["id"], name, list(evidence)),
+                               video_id=event["video_id"], start=min(row["start"] for row in support),
+                               end=max(row["end"] for row in support), kind="reviewed_event_context",
+                               answer=("Speech report: " if reported else "") + phase["description"],
+                               evidence=list(evidence.values()), citations=support,
+                               event_basis="reported_speech" if reported else "indexed_context",
+                               sequence_phase=name))
+            used_phases.add(name)
+        if ("During" in used_phases and ("speech" not in execution.required or any(
+                ref["kind"] == "transcript" for row in phases for ref in row["evidence"]))):
+            accepted += 1
+            selected.extend(row | {"event_index": accepted} for row in phases)
+    return selected, accepted
+
+
+def tool_records(engine, project, command, sources, speech, focus, cancelled, budget):
+    budget.check()
+    videos = list(sources)
+    ordinal = command["video"]
+    if ordinal and not 1 <= ordinal <= len(videos):
+        return [], []
+    if ordinal:
+        videos = [videos[ordinal-1]]
+    execution = command.get("execution")
+    if execution:
+        videos = [sid for sid in videos if sid in execution.source_ids]
+    tool, query = command["tool"], command["query"]
+    if tool == "occurrences" and not command.get("verify_occurrences") and (
+            not execution or execution.required != ("speech",)):
+        return [], []
+    if tool in {"episode_plan", "events", "occurrences", "sequence"}:
+        return structured_records(engine, project, {sid: sources[sid] for sid in videos},
+                                  execution, query, speech, focus, cancelled, budget,
+                                  occurrence_requirements=command.get("occurrence_requirements", ()))
+    if tool == "temporal":
+        if not ordinal and focus and command["part"] in {"before", "after"}:
+            videos = [focus["video_id"]] if focus["video_id"] in videos else []
+        rows, ranges = [], []
+        for sid in videos[:8]:
+            budget.check()
+            bounds = source_range(command, sources[sid], focus)
+            if bounds and bounds[0] < bounds[1]:
+                ranges.append(dict(video_id=sid, start=bounds[0], end=bounds[1]))
+                scoped_detail = speech and command["part"] != "clock" and SPEECH.search(query) and not command.get("slice_words")
+                nearby_speech = speech and command["part"] == "clock" and bool(clock_direction(query))
+                rows.extend(temporal_records(engine.store, sources[sid], bounds, speech,
+                                             slice_words=bool(command.get("slice_words")),
+                                             detail_query=query if scoped_detail else None,
+                                             nearby_speech=nearby_speech))
+        return rows, ranges
+    if tool in {"clarify","acoustic_event"}:
+        return [], []
+    if tool == "cross_comparison":
+        return cross_records(engine, project, sources, videos, command, speech, cancelled, budget, focus), []
+    if tool == "visual_comparison":
+        rows = []
+        targets = command["targets"]
+        generic = (len(targets) == 1 and
+                   targets[0].strip().rstrip("?.!").casefold() == query.strip().rstrip("?.!").casefold())
+        if generic:
+            # "What locations or structures appear in both recordings?" has no single
+            # named target; rank visible candidates per source instead of searching
+            # the whole question as if it were an object name.
+            pool = playable_rows(engine.store,
+                                 discovery_pool(engine.store, [sources[sid] for sid in videos], speech),
+                                 sources, speech)
+            rank_query = query
+            qualifiers = location_qualifiers(query)
+            if not qualifiers and re.search(r"\b(?:locations?|places?|structures?|buildings?|landmarks?|"
+                         r"environments?|settings?)\b", query, re.I):
+                # Give generic architectural comparison requests a usable visual
+                # vocabulary without assuming a particular recording's content.
+                rank_query += " wooden stone structure building platform tower room chamber bridge"
+            for sid in videos[:8]:
+                budget.check()
+                visible = [row for row in pool
+                           if row["video_id"] == sid and any(ref["kind"] == "frame" for ref in row["evidence"])
+                           and all(cue.search(row["answer"]) for cue in qualifiers)]
+                # Add a small concept lane so generic architectural comparisons are not
+                # decided only by the query's abstract wording.
+                concepts = []
+                for concept in (() if qualifiers else ("wooden", "stone", "tower", "bridge", "platform", "room", "chamber")):
+                    matches = [row for row in visible
+                               if 0 < row["end"] - row["start"] <= 180_000_000
+                               and concept in (row["answer"] + " " + row.get("support_text", "")).casefold()]
+                    if matches:
+                        best = max(matches, key=lambda row: (
+                            (row["answer"] + " " + row.get("support_text", "")).casefold().count(concept),
+                            -row["start"]))
+                        if all(best["id"] != old["id"] for old in concepts):
+                            concepts.append(best)
+                ranked, _ = rank_shortlist(visible, {sid: sources[sid]["duration"]}, 4, rank_query)
+                rows.extend(row | {"comparison_target": targets[0]} for row in concepts[:3] + ranked)
+            return rows, []
+        for target in targets:
+            for sid in videos[:8]:
+                budget.check()
+                result = search_project(engine, project, "selected", [sid], "Find " + target, False, cancelled,
+                                        allow_visual_suggestions=False, deadline=budget.until)
+                rows.extend(row | {"comparison_target": target} for row in result["findings"][:3]
+                            if any(ref["kind"] == "frame" for ref in row.get("evidence", [])))
+        return rows, []
+    if tool in {"stories", "reactions"}:
+        rows = []
+        for sid in videos:
+            budget.check()
+            if tool == "stories" and speech:
+                rows.extend(story_records(engine.store, sources[sid], query))
+            elif tool == "reactions":
+                rows.extend(reaction_records(engine.store, sources[sid], query, speech))
+        return rows, []
+    if tool == "speech":
+        rows = []
+        if speech:
+            for sid in videos:
+                budget.check()
+                rows.extend(conversation_records(engine.store, sources[sid], query,
+                    semantic_quota=2 if command.get("semantic_speech") else 0))
+        return rows, []
+    if tool == "causal":
+        rows = []
+        for sid in videos:
+            source = sources[sid]
+            if source["duration"] <= 180*US:
+                rows.extend(temporal_records(engine.store, source, (0, source["duration"]), speech))
+            else:
+                rows.extend(conversation_records(engine.store, source, query) if speech else [])
+        return rows, []
+    if tool == "discovery":
+        durations = {sid: sources[sid]["duration"] for sid in videos}
+        user_query = command.get("user_query", query)
+        spec = command.get("clip_spec") if execution else parse_clip_duration(user_query)
+        if spec is not None:
+            # Explicit-length speech-backed requests use native continuous windows.
+            # Do not quietly substitute short clips or invent visual-only highlights.
+            if not speech or re.search(r"\b(?:visual(?:ly)?|visible|silent|without speech)\b", user_query, re.I):
+                return [], []
+            rows = window_rows(engine.store, {sid:sources[sid] for sid in videos}, spec, user_query, budget)
+            if rows:
+                rows[0]["ranking"] = dict(considered=len(rows), requested=spec.count,
+                    pool_distribution=distribution(rows, durations), shortlist_distribution=distribution(rows, durations))
+            return rows, []
+        if CREATOR.search(user_query) and CLIP_ENDINGS.search(user_query):
+            pool = terminal_records(engine.store, {sid: sources[sid] for sid in videos}, False)
+            pool = playable_rows(engine.store, pool, sources, False)
+            rows = [row | {"editorial": True} for row in pool]
+            considered = len(pool)
+        else:
+            pool = playable_rows(engine.store, discovery_pool(engine.store, [sources[sid] for sid in videos], speech),
+                                 sources, speech)
+            contrast = re.search(r"\bcontrast\s+between\s+(.+?)\s+and\s+([^?.]+)", user_query, re.I)
+            if contrast:
+                if re.search(r"\bscenes?\b", user_query, re.I):
+                    pool = [row for row in pool if any(ref["kind"] == "frame" for ref in row["evidence"])]
+                with stage("candidate_ranking"):
+                    left, left_count = rank_shortlist(pool, durations, 6, contrast[1])
+                    right, right_count = rank_shortlist(pool, durations, 6, contrast[2])
+                rows = [row for i in range(max(len(left), len(right))) for lane in (left, right) for row in lane[i:i+1]]
+                considered = max(left_count, right_count)
+            else:
+                with stage("candidate_ranking"):
+                    rows, considered = rank_shortlist(pool, durations, 12, user_query)
+        single = re.search(r"^\s*(?:please\s+)?(?:suggest|pick|recommend|find|give|select|propose|choose)"
+                           r"(?:\s+me)?\s+(?:a|one)\s+(?:[\w-]+\s+){0,4}(?:clip|highlight|moment)\b",
+                           user_query, re.I)
+        requested = (execution.count or execution.count_min or (min(3, execution.count_max) if execution.count_max else 0)
+                     if execution else 0) or (1 if single else requested_count(user_query))
+        if rows:
+            rows[0]["ranking"] = dict(considered=considered, requested=requested,
+                pool_distribution=distribution(pool, durations), shortlist_distribution=distribution(rows, durations))
+        return rows, []
+    if tool == "relationships":
+        return objective_records(engine, project, sources, videos, query, speech, focus, budget), []
+    if tool in {"overview", "progression"}:
+        rows = []
+        for sid in videos:
+            budget.check()
+            rows.extend(whole_records(engine.store, sources[sid], speech))
+        return rows, []
+    match = search_project(engine, project, "selected", videos, query, speech, cancelled,
+                           allow_visual_suggestions=False, deadline=budget.until)
+    return match["findings"], []
+
+
+def passage_terms(text):
+    terms = set()
+    for word in salient_words(text):
+        stem = re.sub(r"s$", "", word) if len(word) == 4 else word
+        terms.add(stem[:-1] if len(stem) >= 4 and stem[-1] == stem[-2] else stem)
+    return terms
+
+
+def reciprocal_action(text, terms):
+    """Find the same candidate action attributed to both sides of a spoken exchange."""
+    first, second = set(), set()
+    for match in re.finditer(r"\b(i|we|you)\s+(?:(?:will|can|would|should|then|now)\s+)?([a-z]+)\b",
+                             text, re.I):
+        (second if match[1].lower() == "you" else first).update(passage_terms(match[2]))
+    return bool(first & second & terms)
+
+
+def cross_records(engine, project, sources, videos, command, speech, cancelled, budget, focus=None):
+    from .audio_index import speech_findings
+    from .source_units import utterance_units
+
+    targets = command["targets"]
+    region = project_comparison(command["query"])
+    ending = region and region[0] == "ending"
+    shared_speech = speech and any(SPEECH.search(text) for text in [command["query"],*targets])
+    rows = []
+    if focus and focus["video_id"] in videos and focus.get("prior_query") in targets:
+        index=videos.index(focus["video_id"])
+        if re.search(r"\bearlier recording",command["query"],re.I):
+            videos=videos[:index]
+        elif re.search(r"\blater recording",command["query"],re.I):
+            videos=videos[index+1:]
+        else:
+            videos=[sid for sid in videos if sid!=focus["video_id"]]
+        with engine.store.connect() as db:
+            for evidence in focus.get("evidence",[]):
+                ref=evidence_record(db,focus["video_id"],evidence["id"],kind=evidence["kind"])
+                if ref and ref["kind"]=="transcript" and speech:
+                    rows.append(dict(id=ref["id"],video_id=focus["video_id"],kind="transcript",
+                                     start=ref["start"],end=ref["end"],answer=ref["text"],evidence=[ref],
+                                     comparison_target=targets[0]))
+    for sid in videos[:8]:
+        budget.check()
+        for target in targets:
+            budget.check()
+            lookup = command.get("lookup", target)
+            spoken = shared_speech
+            if region and region[0] == "causal":
+                ordinal = RECORDING_ORDINAL.search(target)
+                if ordinal and ORDINALS[ordinal[1].lower()] != list(sources).index(sid) + 1:
+                    continue
+                speech_cue = re.search(r"\b(?:mentioned|discussed|said|talked about)\b", target, re.I)
+                spoken = speech and bool(speech_cue)
+                if speech_cue and not command.get("lookup"):
+                    lookup = target[:speech_cue.start()].strip()
+            expanded_terms = set()
+            reciprocal = False
+            if ending:
+                candidates = terminal_records(engine.store,{sid:sources[sid]},False)[:2]
+            elif spoken:
+                terms = question_topics(lookup, prefer_subjects=True)
+                expanded_terms = passage_terms(lookup) if command.get("lookup") else set()
+                reciprocal = bool(re.search(r"\b(?:alternat\w*|take turns|taking turns|each other|switch\w*)\b",
+                                            target, re.I))
+                with engine.store.connect() as db:
+                    native = speech_findings(db, sid, lookup, limit=12)
+                    candidates = [row | {"video_id": sid} for row in native]
+                    if expanded_terms:
+                        candidates += [
+                            row for row in utterance_units(db, sid)
+                            if expanded_terms & passage_terms(row["answer"])
+                        ]
+                        candidates.sort(key=lambda row: (
+                            -int(reciprocal and reciprocal_action(row["answer"], expanded_terms)),
+                            -len(expanded_terms & passage_terms(row["answer"])),
+                            -sum(len(passage_terms(ref["text"]) & expanded_terms) for ref in row["evidence"]),
+                            row["kind"] != "source_utterances"))
+            else:
+                relationship = region and region[0] in {"causal", "identity"}
+                result = search_project(engine,project,"selected",[sid],lookup,False,cancelled,
+                                        allow_visual_suggestions=relationship,deadline=budget.until)
+                candidates = result["findings"][:5]
+            terms = question_topics(lookup, prefer_subjects=True)
+            candidates = [row for row in candidates if ending or relevant(row,terms,spoken=spoken) or
+                          (spoken and command.get("lookup") and passage_terms(command["lookup"]) & passage_terms(row["answer"]))]
+            if not candidates and not ending and not spoken and relationship:
+                candidates = result["suggestions"][:2]
+            if candidates:
+                title = target
+                rows.extend(row | {"comparison_target": title, "comparison_subject":target,
+                                   "comparison_score":len(terms & salient_words(row["answer"])),
+                                   "comparison_reciprocal": bool(reciprocal and expanded_terms and
+                                       reciprocal_action(row["answer"], expanded_terms))}
+                            for row in candidates[:2])
+    return rows
+
+
+def objective_records(engine, project, sources, videos, query, speech, focus, budget):
+    from .project_knowledge import relationships, section
+
+    engine.project_knowledge.refresh(project, include_speech=speech, seconds=min(1.5, budget.remaining()))
+    terms = objective_terms(query, focus)
+    requested = tuple("word:" + word for word in sorted(terms)[:12])
+    records = []
+    with engine.store.connect() as db:
+        active_focus = {k: focus[k] for k in ("video_id", "start", "end")} if focus else None
+        links = relationships(db, project, include_speech=speech, videos=videos, limit=6, focus=active_focus,
+                              requested=requested if not focus else (), kinds=("fulfillment", "preparation"))
+        for link in links:
+            for item in (link["left"], link["right"]):
+                records.append(dict(item, answer=item["text"], status=link["state"],
+                                    uncertainty=link["uncertainty"]))
+        goals = []
+        for sid in videos:
+            budget.check()
+            source = sources[sid]
+            bundle = engine.store.multimodal(sid, source["context_version"]) or {}
+            candidates = list(episode_rows(db, source, bundle.get("episodes", []), speech))
+            if not terms and not focus and candidates:
+                goals.extend(row | {"status": "spoken_plan"} if row["kind"] == "episode_objectives" else row
+                             for row in candidates)
+                continue
+            scoped_goals = [row for row in candidates if row["kind"] == "episode_objectives"
+                            and (not terms or words(row["answer"]) & terms)]
+            for goal in even(scoped_goals, 6):
+                goals.append(goal | {"status": "unconfirmed"})
+                anchor = salient_words(goal["answer"]) - {"want", "need", "plan", "intend", "obtain"}
+                related = [row for row in candidates if row["kind"] in {"episode_activity", "episode_outcomes",
+                            "episode_events"} and row["end"] > goal["start"]
+                            and len(salient_words(row["answer"]) & anchor) >= min(2, len(anchor)) and anchor]
+                if related:
+                    candidate = max(related, key=lambda row: (
+                        row["kind"] == "episode_outcomes", len(salient_words(row["answer"]) & anchor), -row["start"]))
+                    status = ("in_progress" if candidate["kind"] in {"episode_activity", "episode_events"}
+                              else "related_evidence")
+                    goals.append(candidate | {"status": status})
+        if not goals:
+            intentions = section(db, project, ["objective", "requirement"], speech, limit=5,
+                                 requested=requested, videos=videos)
+            goals = [dict(item, answer=item["text"], kind="episode_objectives", status="unconfirmed")
+                     for item in intentions]
+    linked_text = {row["answer"].casefold() for row in records if row.get("status") == "supported"}
+    if not terms and not focus:
+        return records + goals
+    return records[:8] + [row for row in goals if row["answer"].casefold() not in linked_text][:10]
+
+
+def objective_terms(query, focus=None):
+    target = words(focus.get("text", "") if focus else query) - RELATION_FILLER
+    return {word for word in target if len(word) > 2}
+
+
+def compact_scope(store, project, sources, rows, speech, tool, query, max_bytes):
+    from .project_knowledge import relationships
+
+    with store.connect() as db:
+        relationships_in_scope = relationships(db, project, include_speech=speech, videos=list(sources),
+                                             limit=20, kinds=("fulfillment", "preparation", "continuation"))
+    identities = {}
+    for row in rows:
+        identities.setdefault((row["video_id"], normalized_claim(row["answer"])), {})[row_identity(row)] = row
+    rows = list(rows)
+    links = []
+    for link in relationships_in_scope:
+        endpoints = []
+        for side in ("left", "right"):
+            item = link[side]
+            identity = (item["video_id"], normalized_claim(item["text"]))
+            history = identities.get(identity, {})
+            matching = [k for k, row in history.items()
+                        if row["start"] < item["end"] and row["end"] > item["start"]]
+            if len(matching) == 1:
+                endpoints.append(matching[0])
+                continue
+            projected = playable_rows(store, [item | {"answer": item["text"]}], sources, speech)
+            if projected:
+                row = with_phase(projected[0], sources[item["video_id"]])
+                rows.append(row)
+                key_value = row_identity(row)
+                identities.setdefault(identity, {})[key_value] = row
+                endpoints.append(key_value)
+        if len(endpoints) == 2:
+            links.append((*endpoints, link["kind"], link["state"]))
+    return knowledge_context(store, sources, rows, speech, query, max_bytes,
+                             editorial=tool == "discovery", links=links)
+
+
+def targeted_neighbors(store, sources, rows, query, speech, budget):
+    """Expand strong local matches into nearby indexed evidence with the same topic."""
+    terms = salient_words(query)
+    additions, seen = [], {row_identity(row) for row in rows}
+    for anchor in rows[:3]:
+        if not budget.remaining():
+            break
+        topic = terms & salient_words(anchor["answer"])
+        if not topic:
+            continue
+        source = sources[anchor["video_id"]]
+        bounds = (max(0, anchor["start"] - 30*US), min(source["duration"], anchor["end"] + 30*US))
+        local = temporal_records(store, source, bounds, speech)
+        matching = [row for row in playable_rows(store, local, sources, speech)
+                    if len(topic & salient_words(row["answer"])) >= min(2, len(topic))]
+        for row in matching:
+            identity = row_identity(row)
+            if identity not in seen:
+                seen.add(identity)
+                additions.append(row)
+                if len(additions) >= 6:
+                    return additions
+    return additions
+
+
+def answer_limits(compact, editorial, query=""):
+    if compact and re.search(r"\b(?:short|brief|concise|quick)\s+(?:guide|overview|summary|recap)\b", query, re.I):
+        return 4, 620
+    return (12, 2200) if editorial else (24, 3600) if compact else (12, 1550)
+
+
+def progression_overview(query, sources, tool):
+    return len(sources) > 1 and (tool == "progression" or bool(re.search(
+        r"\b(?:progress(?:ion|ed|es)?|chang(?:e|es|ed|ing)|evolv\w*|develop\w*|transition\w*)\b",
+        query, re.I) and re.search(
+        r"\b(?:between|from .{1,40} to|across|the next|each|separately)\b", query, re.I)))
+
+
+def overview_comparison_covered(claims, aliases, sources):
+    groups = [{aliases[ref]["video_id"] for ref in claim["refs"]} for claim in claims]
+    order = tuple(sources)
+    return (all({sid} in groups for sid in order)
+            and all(any({left, right} <= group for group in groups) for left, right in zip(order, order[1:])))
+
+
+def progression_reply(sources, primary):
+    tracks = {sid: [row for row in primary if row["video_id"] == sid] for sid in sources}
+    paragraphs = [f"## {Path(source['path']).name}\n\n" +
+                  " ".join(row["answer"].rstrip(".") + "." for row in tracks[sid])
+                  for sid, source in sources.items() if tracks[sid]]
+    transitions = []
+    for left, right in zip(sources, list(sources)[1:]):
+        ending = next((row for row in tracks[left] if row["phase"] == "Ending"), None)
+        beginning = next((row for row in tracks[right] if row["phase"] == "Beginning"), None)
+        if ending and beginning:
+            transitions.append(f"Late in {Path(sources[left]['path']).name}: {ending['answer']}\n"
+                               f"Early in {Path(sources[right]['path']).name}: {beginning['answer']}")
+    paragraphs.append("## Progression between recordings\n\n" +
+                      ("\n\n".join(transitions) + "\n\nThe indexed intervals establish order. Any direct continuation is uncertain."
+                       if transitions else "The index does not establish the transition between recordings."))
+    return "\n\n".join(paragraphs)
+
+
+def format_claims(claims, aliases, *, story=False, objectives=False, group_by_source=None,
+                  progression_sections=False):
+    sections = {}
+    for claim in claims:
+        kind = claim["type"]
+        citations = "[" + ", ".join(ref[1:] for ref in claim["refs"]) + "]"
+        if kind == "editorial":
+            parts = [f"## {claim['title']}", claim["text"] + " " + citations]
+            if claim.get("hook"):
+                parts.append("Suggested hook · " + claim["hook"])
+            parts.extend(("Why it works · " + claim["why"], "Suggested angle · " + claim["angle"]))
+            sections.setdefault("", []).append("\n\n".join(parts))
+            continue
+        refs = [aliases[ref] for ref in claim["refs"]]
+        heading = ""
+        if group_by_source:
+            sids = list(dict.fromkeys(row["video_id"] for row in refs))
+            heading = ("Progression between recordings" if progression_sections and len(sids) > 1 else
+                       " / ".join(Path(group_by_source[sid]["path"]).name for sid in sids))
+        elif story:
+            ordered = sorted(refs, key=lambda row: row["start"] + row["end"])
+            heading = ordered[len(ordered) // 2].get("phase", "")
+        elif objectives:
+            kinds = {row["kind"] for row in refs}
+            if kinds & {"outcome", "episode_outcomes"}:
+                heading = "Outcomes and open questions"
+            elif kinds & {"episode_objectives", "objective", "requirement"}:
+                heading = "Goals and requirements"
+            else:
+                heading = "Progress"
+        prefix = "Inference — " if kind == "inference" else ""
+        sections.setdefault(heading, []).append(prefix + claim["text"] + " " + citations)
+
+    if progression_sections and group_by_source:
+        headings = tuple(Path(source["path"]).name for source in group_by_source.values()) + (
+            "Progression between recordings",)
+    elif group_by_source:
+        headings = tuple(sections)
+    elif story:
+        headings = ("Beginning", "Middle", "Ending", "")
+    elif objectives:
+        headings = ("Goals and requirements", "Progress", "Outcomes and open questions", "")
+    else:
+        headings = tuple(sections)
+    blocks = []
+    for heading in headings:
+        sentences = sections.get(heading, [])
+        if not sentences:
+            continue
+        if heading:
+            blocks.append("## " + heading)
+        if claims[0]["type"] == "editorial":
+            blocks.extend(sentences)
+        else:
+            blocks.extend(" ".join(sentences[i:i+3]) for i in range(0, len(sentences), 3))
+    return "\n\n".join(blocks)
+
+
+def missing_closing_evidence(rows, cited):
+    """Keep the indexed ending visible when generated claims miss the last episode."""
+    groups = {}
+    for row in rows:
+        if row["kind"] in {"episode_activity", "episode_events", "episode_outcomes", "ai_observation"}:
+            groups.setdefault(row["video_id"], []).append(row)
+    missing = []
+    for sid, candidates in groups.items():
+        terminal = next((row for row in candidates if row.get("terminal")), None)
+        if terminal is not None:
+            if not any(ref["video_id"] == sid and ref["id"] == terminal["id"] for ref in cited):
+                missing.append(terminal)
+            continue
+        episodes = [row for row in candidates if "episode_start" in row]
+        if episodes:
+            final_starts = sorted({row["episode_start"] for row in episodes})[-2:]
+            endings = [max((row for row in episodes if row["episode_start"] == start),
+                           key=lambda row: (row["kind"] == "episode_activity", row["end"])) for start in final_starts]
+        else:
+            endings = [max(candidates, key=lambda row: row["end"])]
+        for ending in endings:
+            if not any(ref["video_id"] == sid and (
+                row_identity(ref) == row_identity(ending)
+                or (ref.get("episode_start") == ending.get("episode_start") and ref["end"] >= ending["end"]
+                    and ref["kind"] in {"episode_activity", "episode_events", "episode_outcomes", "ai_observation"})
+            ) for ref in cited):
+                missing.append(ending)
+    return missing
+
+
+def terminal_records(store, sources, include_speech):
+    from .grounded_evidence import observation_answer
+
+    result=[]
+    with store.connect() as db:
+        for sid,source in sources.items():
+            row=db.execute("""SELECT id,start,end,body FROM observation WHERE source=? AND context_key=?
+                AND end=? ORDER BY start DESC LIMIT 1""",
+                (sid,source["context_version"] or "",source["duration"])).fetchone()
+            if row is None:
+                continue
+            body=json.loads(row["body"])
+            if not include_speech and body.get("used_transcript"):
+                continue
+            result.append(dict(id=row["id"], video_id=sid,start=row["start"],end=row["end"],
+                kind="ai_observation",answer=observation_answer(body),terminal=True,phase="Ending",
+                evidence=body.get("evidence",[])))
+    return result
+
+
+def broad_objective_reply(rows, sources):
+    ordered = [row for row in rows if row["kind"] in {"objective", "requirement", "outcome",
+               "episode_objectives", "episode_outcomes"}]
+    groups = {}
+    for row in ordered:
+        phase = with_phase(row, sources[row["video_id"]])["phase"]
+        group = groups.setdefault((row["video_id"], phase), {})
+        group.setdefault("outcome" if row["kind"] in {"outcome", "episode_outcomes"} else "goal", row)
+    lines, selected = [], []
+    for (sid, phase), group in groups.items():
+        label = f"{Path(sources[sid]['path']).name} · {phase}" if len(sources) > 1 else phase
+        facts = []
+        for kind, row in group.items():
+            prefix = "Stated goal" if kind == "goal" else "Recorded outcome"
+            facts.append(f"{prefix} — {row['answer'].rstrip('.')}.")
+            selected.append(row)
+        lines.append(label + " · " + " ".join(facts))
+    if not selected:
+        return local_reply(rows, [], sources)
+    return "\n".join(lines), selected
+
+
+def local_reply(records, ranges, sources):
+    if not records:
+        return ("The selected interval has no playable indexed evidence." if ranges else
+                "The available index does not establish an answer to this question."), []
+    if records[0].get("editorial"):
+        return "Short-form ideas drawn from the cited footage.", records
+    selected = records[:4]
+    if ranges:
+        groups = {}
+        for row in records:
+            if row.get("episode"):
+                group = groups.setdefault((row["video_id"], row["episode_start"]), {})
+                group.setdefault(row["kind"], row)
+        if groups:
+            paragraphs, selected = [], []
+            for group in even(list(groups.values()), 4):
+                activity = group.get("episode_activity") or group.get("episode_events") or group.get("episode_outcomes")
+                speech = group.get("episode_discussion") or group.get("episode_objectives")
+                pieces = []
+                if activity:
+                    pieces.append(activity["answer"].strip().rstrip(".") + ".")
+                    selected.append(activity)
+                if speech:
+                    label = "Discussed plan" if speech["kind"] == "episode_objectives" else "Discussion"
+                    pieces.append(label + " — " + speech["answer"].strip().rstrip(".") + ".")
+                    selected.append(speech)
+                if pieces:
+                    title = next(iter(group.values()))["episode"].strip().rstrip(".")
+                    paragraphs.append((title + ". " if title else "") + " ".join(pieces))
+            if paragraphs:
+                return chr(10).join(paragraphs), selected
+        visual = [item for item in records if item["kind"] in {
+            "episode_activity", "episode_events", "episode_outcomes", "ai_observation"}]
+        talk = [item for item in records if item["kind"] in {"episode_discussion", "transcript"}]
+        selected = even(visual, 4) + talk[:1] if len(visual) > 1 else (visual + talk)[:5] or selected
+        selected.sort(key=lambda item: (list(sources).index(item["video_id"]), item["start"]))
+    text = []
+    multiple = len({item["video_id"] for item in selected}) > 1
+    if any(item.get("status") == "supported" for item in records):
+        text.append("The index links a stated plan to a later observed outcome.")
+    if any(item.get("status") in {"candidate", "unresolved", "unconfirmed", "in_progress"} for item in records):
+        text.append("Other stated goals have no confirmed outcome in the cited record."
+                    if any(item.get("status") == "supported" for item in records)
+                    else "The indexed evidence leaves completion unresolved.")
+        if not ranges:
+            confirmed = [item for item in records if item.get("status") == "supported"][:3]
+            remaining = [item for item in records if item.get("status") in {"unconfirmed", "related_evidence",
+                                                                           "candidate", "unresolved", "in_progress"}][:4]
+            selected = confirmed + remaining
+    for item in selected:
+        value = item["answer"].strip().rstrip(".")[:600]
+        if item.get("status") == "in_progress":
+            value = "Work in progress — " + value
+        elif item["kind"] in {"episode_discussion", "transcript"}:
+            value = f"The speech record says “{value}”"
+        if multiple:
+            value = Path(sources[item["video_id"]]["path"]).name + " records " + value
+        if value and value + "." not in text:
+            text.append(value + ".")
+    return " ".join(text), selected
+
+
+def provider_failure(error, cancelled, phase):
+    detail = str(error)
+    if isinstance(error, ProviderAccountUnavailable):
+        return dict(phase=phase, reason="http_402", status=402, detail=detail)
+    if isinstance(error, ConfigurationError):
+        code = "authorization"
+    elif isinstance(error, RateLimited):
+        code = "rate_limit"
+    elif isinstance(error, BudgetExhausted):
+        code = "budget_exhausted"
+    elif isinstance(error, QueryStopped):
+        code = "cancelled" if cancelled.is_set() else "deadline"
+    elif "timed out" in detail:
+        code = "provider_timeout"
+    elif isinstance(error, InvalidModelOutput):
+        if "token limit" in detail:
+            code = "output_limit"
+        elif ".refs" in detail or "every claim" in detail or "citation" in detail:
+            code = "citation_validation"
+        else:
+            code = "malformed_output"
+    elif match := re.search(r"\bHTTP (\d{3})\b", detail):
+        code = "http_" + match[1]
+    else:
+        code = "provider_transport"
+    return dict(phase=phase, reason=code, detail=detail)
+
+
+def navigation_context(store, sources, speech):
+    navigation = []
+    excerpt_length = min(3500, 6500 // max(1, len(sources)))
+    for index, (sid, source) in enumerate(sources.items(), 1):
+        summary = store.overview(sid, source["context_version"]) or {}
+        if speech:
+            bundle = store.multimodal(sid, source["context_version"]) or {}
+            if bundle.get("overview"):
+                summary = dict(overview=bundle["overview"])
+        if text := summary.get("overview"):
+            navigation.append(dict(video=index, summary=text[:excerpt_length]))
+    return navigation
+
+
+def answer_prompt(query, packet, navigation, ranking, correction="", *, broad=False):
+    return (
+        "Answer the user's actual question directly. Explain relationships supported by the evidence. "
+        "Return JSON {\"claims\":[{\"type\":\"fact\",\"text\":\"...\",\"refs\":[\"E1\"]}],"
+        "\"uncertainty\":\"\",\"more\":[]}. For reasonable inferences use type inference, qualified "
+        "wording and at least two independent references. Keep uncertain motives separate from spoken aims. "
+        "Link each paraphrase to supporting evidence, include each source and phase for whole-scope questions, "
+        "and treat navigation summaries as uncitable context. Use transcript references for what was said. "
+        "For a focused question omit facts that do not answer it, even when those facts are true. "
+        "Use more only if the packet cannot answer the question. Do not print timestamps in claim text. "
+        "Refer to recordings by the supplied source filename, not as Video 1 or Video 2. "
+        "Times in the packet are seconds; never print microsecond integers. "
+        + ("Explain meaningful narrative phases and relationships. For objectives distinguish spoken plans, "
+           "requirements, observed progress, supported outcomes and unresolved goals. "
+           "The support excerpts use S identifiers for context. Cite only E identifiers. " if broad else "")
+        + (f"For up to {ranking['requested']} distinct shorts use type editorial with all necessary supporting references. "
+           "Use separate title, factual text, hook, why, and angle fields. A hook may ask a question or "
+           "quote speech. Every factual assertion in the hook requires evidence. Avoid unsupported superlatives. "
+            "Prefer an idea that works as a single continuous cut. Additional citations can support the idea. "
+           if ranking else "")
+        + ("When possible quote exact evidence wording with its single ID. Correction: " + correction
+           if correction else "")
+        + " Question: " + encode(query)
+        + " Navigation: " + encode(navigation)
+        + " Evidence: " + encode(packet))
+
+
+def normalize_draft(value):
+    if not isinstance(value, dict) or not isinstance(value.get("claims"), list):
+        return value
+    more = value.get("more")
+    return dict(claims=value["claims"], uncertainty="",
+                more=more if conforms(more, DRAFT["properties"]["more"]) else [])
+
+
+def claim_groups(claim, aliases):
+    return {(row["video_id"], row.get("phase"), row.get("episode_start"))
+            for row in (aliases[ref] for ref in claim["refs"])}
+
+
+def prioritize_claims(claims, aliases, limit, query):
+    if len(claims) <= limit:
+        return set(claims)
+    remaining = dict(claims)
+    covered, selected = set(), set()
+    terms = salient_words(query)
+    while remaining and len(selected) < limit:
+        def score(index):
+            claim = remaining[index]
+            diversity = len(claim_groups(claim, aliases) - covered)
+            relevance = len(terms & salient_words(claim["text"]))
+            return diversity, relevance, -index
+        index = max(remaining, key=score)
+        covered.update(claim_groups(remaining.pop(index), aliases))
+        selected.add(index)
+    return selected
+
+
+def editorial_support(claim, aliases):
+    """Offer nearby evidence to the reviewer, which must justify a corrected reference set."""
+    if claim["type"] != "editorial" or len(claim["refs"]) != 1:
+        return []
+    anchor = aliases[claim["refs"][0]]
+    if "episode_start" not in anchor:
+        return []
+    needed = salient_words(claim["text"]) - salient_words(anchor["answer"])
+    choices = []
+    for alias, row in aliases.items():
+        if alias in claim["refs"] or not row.get("editorial") or row["video_id"] != anchor["video_id"]:
+            continue
+        shared = needed & salient_words(row["answer"])
+        if row.get("episode_start") == anchor["episode_start"] and shared:
+            choices.append((alias, len(shared), row["start"]))
+    return [ref for ref, _, _ in sorted(choices, key=lambda item: (-item[1], item[2], item[0]))[:3]]
+
+
+def review_claims(draft, aliases, packet, invoke, step, ranking, *, claim_budget=24, query="",
+                  max_review_bytes=135_000, allow_review=None, targeted_speech=False):
+    allow_review = step == 0 if allow_review is None else allow_review
+    accepted, pending, diagnostics = {}, {}, []
+    for index, item in enumerate(draft["claims"], 1):
+        claim, reason = inspect_claim(item, aliases, editorial=bool(ranking))
+        if (targeted_speech and claim and reason != "supported_extract"
+                and SPEECH_PACKET_GAP.search(claim["text"])):
+            diagnostics.append(dict(claim=index, reason="non_answer"))
+        elif reason == "supported_extract" and not (targeted_speech and any(
+                aliases[ref].get("semantic_speech_candidate") for ref in claim["refs"])):
+            accepted[index] = claim
+        elif claim:
+            pending[index] = claim
+        else:
+            diagnostics.append(dict(claim=index, reason=reason))
+    presentable = prioritize_claims(accepted | pending, aliases, claim_budget, query)
+    for index in (accepted.keys() | pending.keys()) - presentable:
+        accepted.pop(index, None)
+        pending.pop(index, None)
+        diagnostics.append(dict(claim=index, reason="answer_budget_excluded"))
+    failure = None
+    if pending and allow_review:
+        alternatives = {index: editorial_support(claim, aliases) for index, claim in pending.items()}
+        ref_ids = {ref for index, claim in pending.items() for ref in claim["refs"] + alternatives[index]}
+        evidence = {}
+        numbers = {sid: index for index, sid in enumerate(dict.fromkeys(
+            row["video_id"] for row in aliases.values()), 1)}
+        for ref in sorted(ref_ids):
+            row = aliases[ref]
+            evidence[ref] = dict(text=row["answer"], source_context=row.get("support_text", ""), kind=row["kind"],
+                                 video=packet.get(ref, {}).get("video", numbers[row["video_id"]]),
+                                 start_us=row["start"], end_us=row["end"])
+            if row.get("support_units"):
+                evidence[ref].pop("source_context")
+                evidence[ref]["support"] = [[part["kind"], part["start"], part["end"], part["text"]]
+                                            for part in row["support_units"]]
+        def review_data(indices):
+            subset = {index: pending[index] | {"optional_refs": alternatives[index]} for index in sorted(indices)}
+            cited = {ref for claim in subset.values() for ref in claim["refs"] + claim["optional_refs"]}
+            return encode(subset), encode({ref: evidence[ref] for ref in sorted(cited)})
+        reviewable = set(pending)
+        draft_text, evidence_text = review_data(reviewable)
+        while reviewable and len((draft_text + evidence_text).encode("utf-8")) > max_review_bytes - 2048:
+            reviewable = prioritize_claims(pending, aliases, len(reviewable) - 1, query)
+            draft_text, evidence_text = review_data(reviewable)
+        for index in pending.keys() - reviewable:
+            diagnostics.append(dict(claim=index, reason="review_budget_unreviewed"))
+        pending = {index: claim for index, claim in pending.items() if index in reviewable}
+    if pending and allow_review:
+        try:
+            review = invoke(
+                "Independently check draft claims against their listed evidence. Return JSON "
+                '{"verdicts":[{"claim":1,"status":"supported"}]}. Use each draft number exactly once. '
+                "Accept faithful paraphrases and multi-record synthesis. Check the named people, speaker attribution, "
+                "temporal order, modality, negation and whether outcomes follow. Visual descriptions are observations "
+                "and transcripts are statements. Do not turn a criticism, reported habit, hypothetical, "
+                "or negated suggestion into an instruction or agreed plan. "
+                "An inference must be tentative and supported by several records. "
+                "For editorial ideas check all factual statements, including factual assertions in title or reason. "
+                "Every factual assertion in a hook requires evidence. If the hook alone is unsupported but the "
+                "idea and its other fields are supported, return supported with omit_hook:true. "
+                "Pure questions and editing directions are editorial. "
+                "Reject claims unrelated to the user's question even if true. Use off_topic for that case. "
+                "Use non_answer for a statement that the supplied excerpts do not answer the question, "
+                "including when that statement adds a tangential fact. A cited speaker's own denial can answer a question. "
+                "Question: " + encode(query) + ". "
+                "If a claim is supported only with the listed optional alternatives, return supported with refs "
+                "containing all original citations and only the necessary alternatives. Otherwise omit refs. "
+                "Do not approve a shared topic without evidence of the facts. Allowed statuses: supported, "
+                "unsupported, incorrect_attribution, incorrect_time, unqualified_inference, unsupported_editorial, off_topic, non_answer. "
+                "Draft: " + draft_text + " Evidence: " + evidence_text,
+                REVIEW, max(550, 36*len(pending) + 180), "conversation_claim_review")
+            decisions = {}
+            for entry in review["verdicts"]:
+                if not isinstance(entry, dict) or type(entry.get("claim")) is not int:
+                    continue
+                index = entry["claim"]
+                status = entry.get("status")
+                if index in pending and isinstance(status, str) and status in VERDICTS:
+                    decisions[index] = entry if index not in decisions else {"status": "duplicate_review"}
+            for index, claim in pending.items():
+                decision = decisions.get(index, {})
+                reason = decision.get("status", "review_missing")
+                if reason == "supported":
+                    refs = decision.get("refs", claim["refs"])
+                    if (not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs)
+                            or not set(claim["refs"]) <= set(refs) <= set(claim["refs"] + alternatives[index])):
+                        diagnostics.append(dict(claim=index, reason="invalid_repaired_refs"))
+                        continue
+                    edited = claim | {"refs": refs}
+                    if ranking and decision.get("omit_hook") is True:
+                        edited["hook"] = ""
+                        diagnostics.append(dict(claim=index, reason="unsupported_hook_omitted", state="retained"))
+                    updated, invalid = inspect_claim(edited, aliases, editorial=bool(ranking))
+                    if not updated:
+                        diagnostics.append(dict(claim=index, reason=invalid))
+                        continue
+                    accepted[index] = updated
+                    if set(updated["refs"]) != set(claim["refs"]):
+                        diagnostics.append(dict(claim=index, reason="reference_repaired", state="retained"))
+                else:
+                    diagnostics.append(dict(claim=index, reason=reason))
+        except (ModelError, ConfigurationError, QueryStopped) as error:
+            failure = error
+    if pending and (not allow_review or failure):
+        diagnostics.extend(dict(claim=index, reason="review_unavailable" if failure else "review_pass_used")
+                           for index in pending)
+    selected, seen = {}, set()
+    for index, claim in sorted(accepted.items()):
+        identity = (claim["type"], normalized_claim(claim["text"]), frozenset(claim["refs"]))
+        if identity in seen:
+            diagnostics.append(dict(claim=index, reason="duplicate_claim"))
+            continue
+        seen.add(identity)
+        selected[index] = claim
+    if ranking:
+        kept = prioritize_claims(selected, aliases, ranking["requested"], query)
+        for index in selected.keys() - kept:
+            diagnostics.append(dict(claim=index, reason="editorial_selection_budget"))
+        selected = {index: claim for index, claim in selected.items() if index in kept}
+    return list(selected.values()), sorted(diagnostics, key=lambda item: item["claim"]), failure
+
+
+def cloud_blocker(engine, sources, speech):
+    if engine.settings.provider != "deepseek" or not engine.settings.api_key:
+        return "provider_configuration"
+    if not engine.settings.cloud_enabled:
+        return "local_mode"
+    if not sources:
+        return "scope_limit"
+    try:
+        for source in sources.values():
+            engine.reasoner.authorize(source, {"context", "transcripts"} if speech else {"context"})
+    except ConfigurationError:
+        return "authorization"
+    return None
+
+
+def revisions(engine, project, ids):
+    return [(row["source"], row["position"], row["recorded_on"], row["explicitly_ordered"],
+             engine.store.source(row["source"])["revision"]) for row in engine.projects.members(project, ids)]
+
+
+def initial_planning(query, focus, speech):
+    plan = local_plan(query, focus)
+    tool = plan[0]["tool"]
+    visual_location = tool == "search" and bool(re.match(r"\s*(?:where|when|find|locate|show me)\b", query, re.I))
+    speech_requested = bool(re.search(r"\b(?:say|says|said|mention|discuss|talk|spoken|quote|explain)\b", query, re.I))
+    if ((visual_location and not speech_requested)
+            or (tool == "discovery" and re.search(r"\b(?:visually|visual clip)\b", query, re.I))):
+        speech = False
+    return plan, tool, len(plan) == 2 and tool == "temporal", visual_location, speech
+
+
+def needs_comparison_sources(query, tool, source_count):
+    return source_count < 2 and (tool in {"cross_comparison", "visual_comparison"} or bool(
+        re.search(r"\b(?:both|across two)\s+(?:of the\s+)?(?:recordings|videos|sessions|clips)\b", query, re.I)))
+
+
+def apply_visual_only(query, speech):
+    return speech and not re.search(
+        r"\b(?:visual only|without (?:the )?(?:audio|speech|transcripts?))\b",
+        query, re.I)
+
+
+def provider_plan(offline_plan, tool, visual_location, compare_regions, sources, make_plan,
+                  query, focus, speech, use_cloud_speech, invoke):
+    """Historical Phase 1 comparison arm. Production uses request_plan."""
+    if (tool not in {"search", "temporal", "speech"} or visual_location or compare_regions
+            or offline_plan[0]["part"] == "clock"):
+        return offline_plan
+    intent = invoke("Plan up to two local retrieval requests. Tools: temporal (part and source seconds), "
+        "search (keywords), speech (transcript terms), overview (whole recording), relationships "
+        "(plans and outcomes), discovery (editorial candidates). Video 0 means all, otherwise use "
+        "1-based displayed recording order. Part none and zero numbers for unused fields. Question: "
+        + encode(query) + " Recording durations in seconds: "
+        + encode([s["duration"]//US for s in sources.values()])
+        + " Prior cited interval and brief evidence, if relevant: "
+        + encode(dict(start_us=focus["start"], end_us=focus["end"],
+                      video=list(sources).index(focus["video_id"])+1,
+                      evidence=focus.get("text", "")[:280])
+                 if focus and focus["video_id"] in sources and
+                 (use_cloud_speech or all(ref.get("kind") != "transcript" for ref in focus.get("evidence", [])))
+                 else None),
+        PLAN, 360, "conversation_plan")
+    requests = [op.command() for op in make_plan(intent["requests"]).operations
+                if op.tool in TOOLS and (speech or op.tool != "speech")
+                and (not offline_plan[0]["video"] or op.video == offline_plan[0]["video"])]
+    return requests if requests and tool == "search" else offline_plan
+
+
+def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=None, persist=True, observe_packet=None,
+             observe_validation=None, require_ready=False, observe_retrieval=None):
+    evaluation_trace = None
+    if os.getenv("VIDEO_ACCEPTANCE_TRACE") == "1":
+        evaluation_trace = {"retrieval": [], "provider_prompts": []}
+        previous_observer = observe_retrieval
+
+        def observe_retrieval(stage, rows):
+            evaluation_trace["retrieval"].append({"stage": stage, "rows": list(rows)})
+            if previous_observer is not None:
+                previous_observer(stage, rows)
+
+    started = perf_counter()
+    budget = Budget(started + engine.settings.query_seconds, cancelled)
+    # Parse an explicit cut length, but do not let it choose the retrieval operation
+    # before temporal, comparison and sequence intent has been resolved.
+    parsed_clip = parse_clip_duration(query)
+    clip_spec = None
+    speech_requested = apply_visual_only(query, speech)
+    plan, tool, compare_regions, visual_location, speech = initial_planning(query, focus, speech_requested)
+    names = []
+
+    def named_support(rows):
+        context = " ".join(normalized_claim(row["answer"] + " " + row.get("support_text", "")) for row in rows)
+        return all(f" {name} " in f" {context} " for name in names)
+    profile = Profile()
+    ranges, attempts, failures = [], 0, []
+    mode, notice = "local", ""
+    reaction_trace = None
+    editorial_review = None
+    editorial_complete = False
+    events_found = 0
+    event_candidate_batches = []
+    from .answer_snapshot import original_stats, scope_snapshot, validator
+
+    with ExitStack() as stack, profile.use():
+        snapshot = stack.enter_context(engine.store.connect())
+        snapshot.execute("BEGIN")
+        starting_scope = scope_snapshot(snapshot, project, ids)  # Pin the database read view.
+        sources = {}
+        for member in engine.projects.members(project, ids):
+            sid = member["source"]
+            stack.enter_context(engine.reading(sid))
+            sources[sid] = engine.store.source(sid)
+        if require_ready:
+            from .conversations import TurnChanged
+            from .readiness import require_conversation
+
+            require_conversation(engine, sources)
+            with engine.store.connect() as db:
+                if scope_snapshot(db, project, ids) != starting_scope:
+                    raise TurnChanged("The selected recording scope changed before answering.")
+        make_plan = lambda requests: QueryPlan.build(requests, sources, query, names, focus, speech, requested_count(query))
+        version = revisions(engine, project, ids)
+        assets = original_stats(snapshot, sources)
+
+        def check_result(rows, whole_ids, used_cloud, focus_record=None):
+            checked = list(rows) + [cite for row in rows for cite in row.get("citations", [])]
+            if focus_record and focus_record.get("evidence"):
+                checked.append(focus_record)
+            sampled = [row for row in checked if row["kind"] in {"sampled_frame_observation", "reaction_candidate"}
+                       or row.get("reaction_grounding")]
+
+            def still_authorized():
+                if cloud_blocker(engine, sources, use_cloud_speech) is not None:
+                    return False
+                if sampled:
+                    try:
+                        for sid in {row["video_id"] for row in sampled}:
+                            types = {"context", "frames"}
+                            if any(ref["kind"] == "transcript" for row in sampled if row["video_id"] == sid
+                                   for ref in row["evidence"]):
+                                types.add("transcripts")
+                            engine.reasoner.authorize(sources[sid], types)
+                    except ConfigurationError:
+                        return False
+                    return True
+                return True
+
+            auth = still_authorized if used_cloud else None
+            validate = validator(snapshot, project, ids, checked, whole_ids, speech, auth, assets)
+            with engine.store.connect() as db:
+                db.execute("BEGIN")
+                validate(db)
+            if observe_validation is not None:
+                observe_validation(validate)
+            return validate
+        with engine.store.connect() as db:
+            has_speech_context = speech_requested and any(db.execute("""SELECT
+                EXISTS(SELECT 1 FROM transcript WHERE source=?) OR
+                EXISTS(SELECT 1 FROM multimodal WHERE source=? AND context_key=?) OR
+                EXISTS(SELECT 1 FROM observation WHERE source=? AND context_key=?
+                       AND json_extract(body,'$.used_transcript')=1)""",
+                (sid, sid, source["context_version"], sid, source["context_version"] or "")).fetchone()[0]
+                for sid, source in sources.items())
+        speech = apply_visual_only(query, speech)
+        use_cloud_speech = has_speech_context and speech
+        blocker = cloud_blocker(engine, sources, use_cloud_speech) if cloud else None
+        if cloud and blocker is None and engine.reasoner.account_blocked():
+            blocker = "http_402"
+            cloud = False
+        available = cloud and blocker is None
+        if blocker:
+            notice = "Cloud reasoning is unavailable for this scope. The answer uses the local index."
+            failures.append(dict(phase="preflight", reason=blocker, detail="Provider request was skipped before transmission."))
+        cache_key = key(KNOWLEDGE_VERSION, "workspace-answers-structured-recovery-v5", query, focus, speech_requested, speech, ids, version,
+                        engine.settings.conversation_context_bytes,
+                        [(sid, s["fingerprint"], s["context_version"]) for sid, s in sources.items()],
+                        engine.settings.model_scope if available else "local", engine.settings.query_thinking)
+        if persist:
+            with engine.store.connect() as db:
+                cached = db.execute("SELECT body FROM conversational_cache WHERE project=? AND key=?",
+                                    (project, cache_key)).fetchone()
+            if cached and revisions(engine, project, ids) == version and not cancelled.is_set():
+                value = json.loads(cached[0])
+                current = playable_rows(engine.store, value["findings"], sources, speech)
+                nested = [citation for row in current for citation in row.get("citations", [])]
+                if (len(current) == len(value["findings"])
+                        and len(playable_rows(engine.store, nested, sources, speech)) == len(nested)):
+                    check_result(current, list(sources) if "overview" in value.get("tools", []) else [],
+                                 value.get("mode") == "deepseek", focus)
+                    return value | dict(findings=current, cached=True,
+                                        notice=" ".join(dict.fromkeys(filter(None, (value.get("notice"), notice)))),
+                                        attempts=0, failures=failures,
+                                        elapsed_seconds=round(perf_counter()-started, 3), provider_usage=Profile().metrics())
+
+        review_started = False
+        editorial_repair_started = False
+        synthesis_packets = []
+
+        def invoke(prompt, schema, tokens, kind):
+            nonlocal attempts, review_started
+            if evaluation_trace is not None:
+                evaluation_trace["provider_prompts"].append({"kind": kind, "text": prompt})
+            # Leave local retrieval time even when the remote planner is slow.
+            plan_only = kind in {"conversation_plan", "predicate_requirements"}
+            call_budget = (Budget(perf_counter() + min(5, budget.remaining()/2), cancelled) if plan_only else budget)
+            if kind == "conversation_answer" and not review_started:
+                reserve = min(4, budget.remaining()/3)
+                call_budget = Budget(budget.until-reserve, cancelled)
+            normalize = {"conversation_answer": normalize_draft, "conversation_plan": normalize_plan_scope}.get(kind)
+            with call_budget.use():
+                if kind == "conversation_claim_review":
+                    review_started = True
+                attempts += 1
+                source, *rest = sources.values()
+                value = engine.reasoner.infer(source, prompt, schema, transcript=use_cloud_speech and not plan_only, limit=tokens,
+                                             kind=kind, additional_sources=rest,
+                                             normalize=normalize)
+                if evaluation_trace is not None:
+                    evaluation_trace["provider_prompts"][-1]["structured_output"] = value
+                budget.check()
+                return value
+
+        def repair_editorial_review(prompt, schema, tokens):
+            nonlocal editorial_repair_started
+            if editorial_repair_started or cancelled.is_set() or budget.remaining() < 4:
+                return None
+            editorial_repair_started = True
+            try:
+                return invoke(prompt, schema, tokens, "editorial_containment_repair")
+            except (ModelError, ConfigurationError, QueryStopped) as error:
+                failures.append(provider_failure(error, cancelled, "editorial_containment_repair"))
+                return None
+
+        execution = local_execution(query, tool, sources, focus)
+        if execution is None and tool == "episode_plan":
+            execution = Execution("episode_plan", "episode_plan", tuple(sources), verification="episode")
+        # Keep exact clock and paired-region routes. Structured planning can also improve
+        # a visual lookup; it must not replace an explicit local source window.
+        structured_candidate = (not compare_regions and plan[0]["part"] != "clock"
+                                and tool not in {"stories", "reactions", "acoustic_event"}
+                                and (execution is not None or tool in {"discovery", "cross_comparison",
+                                    "visual_comparison", "progression", "search"}))
+        if available and structured_candidate and sources and not cancelled.is_set() and budget.remaining():
+            try:
+                proposal = request_plan(query, sources, focus, invoke)
+                projected = project_execution(proposal, execution, sources, focus, plan[0]["video"])
+                if projected:
+                    execution = projected
+            except (ModelError, ConfigurationError, QueryStopped, ValueError) as error:
+                failures.append(provider_failure(error, cancelled, "planning"))
+                notice = "Structured planning was unavailable. Using the local plan."
+        if execution:
+            original = plan[0]
+            if execution.origin == "local" and original["video"]:
+                chosen = tuple(sources)[original["video"]-1:original["video"]]
+                execution = replace(execution, source_ids=chosen,
+                                    disposition=execution.disposition if chosen else "scope_conflict")
+            # Execution only sees the authorized selected subset. Ordinals are now relative to that subset.
+            if execution.source_ids:
+                sources = {sid: sources[sid] for sid in execution.source_ids}
+            tool = execution.tool if execution.disposition == "plan" else "clarify"
+            timing = execution.timing
+            relative = timing.get("relative")
+            speech = speech_requested
+            if "speech" in execution.required and not speech and tool != "acoustic_event":
+                tool = "clarify"
+                notice = "This request needs speech evidence, which is excluded from the current request."
+            if "speech" in execution.excluded or ("visual" in execution.required and "speech" not in execution.required
+                    and tool in {"search", "visual_comparison", "occurrences"}):
+                speech = False
+            use_cloud_speech = has_speech_context and speech
+            if available and (effective_blocker := cloud_blocker(engine, sources, use_cloud_speech)):
+                available = False
+                failures.append(dict(phase="preflight", reason=effective_blocker,
+                                     detail="Provider synthesis was skipped for the resolved source and evidence scope."))
+            part, seconds, span = "none", 0, 0
+            if tool in {"search", "overview", "speech"} and ("at" in timing or relative):
+                if "at" in timing:
+                    tool, part, seconds = "temporal", "clock", timing["at"]
+                elif relative[0] in {"beginning", "ending", "before", "after"}:
+                    tool, part, span = "temporal", relative[0], relative[1] or 0
+            targets = []
+            if tool in {"cross_comparison", "visual_comparison"}:
+                targets = list(execution.targets) or (original.get("targets") if original["tool"] == tool else None) or [query]
+            plan = [dict(tool=tool, query=query, part=part, seconds=seconds, span_seconds=span, video=0, targets=targets)]
+            visual_location = tool == "search" and "visual" in execution.required and "speech" not in execution.required
+            clip_spec = None
+            if tool == "discovery":
+                if relative and (relative[0] in {"before", "after"} or relative[1] is None) or (
+                        parsed_clip and (parsed_clip.region_part or parsed_clip.region_start_us is not None
+                                         or parsed_clip.anchor_us is not None)):
+                    # Keep explicit cut boundaries unless the structured path can enforce them.
+                    clip_spec = parsed_clip
+                else:
+                    clip_spec = individual_window(execution) or parsed_clip
+            elif tool == "episode_plan":
+                clip_spec = None
+        elif tool == "discovery":
+            clip_spec = parsed_clip
+        needs_more_sources = needs_comparison_sources(query, plan[0]["tool"], len(sources))
+        if needs_more_sources:
+            plan = [dict(tool="clarify", query=query, part="none", seconds=0, span_seconds=0, video=0)]
+        tool = plan[0]["tool"]
+        compare_regions = len(plan) == 2 and tool == "temporal"
+        focus_terms = question_topics(query, prefer_subjects=tool in {"search", "temporal", "occurrences"})
+        if tool in {"search", "occurrences"}:
+            names = [normalized_claim(term) for term in re.findall(
+                r"\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})+\b", query)]
+        used_tools, raw = [], []
+        visual_description = bool(re.search(
+            r"\b(?:describe|visible|visibly|see|setting|wearing|seated|appearance|look like|looks like|"
+            r"around the base|surroundings)\b", query, re.I))
+        thematic = THEMATIC_MOMENTS.search(query) if tool == "discovery" and not CREATOR.search(query) and clip_spec is None else None
+        occurrence_requirements = ()
+        if available and tool == "occurrences" and "speech" not in execution.required:
+            from .reaction_verification import predicate_requirements
+
+            try:
+                occurrence_requirements = predicate_requirements(query, invoke)
+            except (ConfigurationError, ModelError, QueryStopped) as error:
+                failures.append(provider_failure(error, cancelled, "predicate_requirements"))
+
+        scope_limited = execution and (execution.timing.get("range") or execution.timing.get("relative"))
+
+        def collect(commands):
+            nonlocal attempts
+            for command in commands:
+                operation = Operation.parse(command,len(sources))
+                if operation is None:
+                    continue
+                before = len(profile.calls)
+                with stage("local_retrieval"):
+                    rows, chosen = tool_records(engine, project, operation.command() | {"slice_words": compare_regions, "user_query": query,
+                                                "execution": execution, "clip_spec": clip_spec, "verify_occurrences": available,
+                                                "semantic_speech": available and use_cloud_speech and not scope_limited,
+                                                "occurrence_requirements": occurrence_requirements},
+                                                sources, speech, focus, cancelled, budget)
+                if operation.tool == "occurrences":
+                    attempts += sum(call["kind"].startswith("visual_occurrence_") for call in profile.calls[before:])
+                if execution and (execution.timing.get("range") or execution.timing.get("relative")):
+                    def in_bounds(row):
+                        lo, hi = execution_bounds(execution, sources[row["video_id"]], focus)
+                        return lo <= row["start"] < row["end"] <= hi
+                    rows = [row for row in rows if in_bounds(row)]
+                    chosen = [interval for interval in chosen if in_bounds(interval)]
+                raw.extend(rows)
+                ranges.extend(interval for interval in chosen if interval not in ranges)
+                used_tools.append(command["tool"])
+        try:
+            collect(plan[:2])
+        except QueryStopped:
+            notice = "The query deadline left some evidence unread."
+        if thematic and available and use_cloud_speech and not (execution and execution.timing) and budget.remaining() > 5:
+            try:
+                variants = invoke(
+                    "Suggest two short, distinct phrases for finding real examples of the requested theme "
+                    "in native transcript text. Each should describe a behavior or point of view, not just "
+                    "repeat the abstract topic. Do not invent quotes, events or timestamps. Theme: "
+                    + encode(thematic[1]), LANE_TERMS, 100, "conversation_plan")
+                for lookup in dict.fromkeys(variants["queries"]):
+                    command = plan[0] | {"user_query": "Find excerpts about " + lookup}
+                    with stage("local_retrieval"):
+                        matches, _ = tool_records(engine, project, command, sources, speech, focus, cancelled, budget)
+                    raw.extend(matches[:4])
+            except (ModelError, ConfigurationError, QueryStopped) as error:
+                failures.append(provider_failure(error, cancelled, "thematic_expansion"))
+        rows = playable_rows(engine.store, list({(row["video_id"], row["id"], row["kind"], row.get("answer")): row
+                                                for row in raw}.values()), sources, speech)
+        typed_plan = make_plan(plan)
+        if execution:
+            typed_plan = replace(typed_plan, count=execution.count or typed_plan.count,
+                                 verification=execution.verification or typed_plan.verification,
+                                 clip_duration=clip_spec)
+        if observe_retrieval is not None:
+            observe_retrieval("retrieved", rows)
+        text_targets = [row for row in rows if row["kind"] == "screen_text" and row.get("requested_text")]
+        visible_text = bool(re.search(r"\b(?:on.screen|place name|location title|label|caption|sign|subtitle)s?\b",
+                                      query, re.I))
+        clock_regions = tool == "temporal" and plan[0]["part"] == "clock"
+        clock_description = bool(re.search(
+            r"\b(?:visible|looks? like|on.screen|label|legible|tooltip|inscription|caption|expressions?|colou?r|shown|what is on|"
+            r"what (?:(?:can|do) )?(?:i|we|you) see|what .{1,35} fills)\b", query, re.I))
+        if compare_regions:
+            pairs = []
+            spoken_comparison = bool(re.search(r"\b(?:discuss\w*|conversation|speech|talk\w*)\b", query, re.I))
+            for region in ranges:
+                start, end, sid = region["start"], region["end"], region["video_id"]
+                lane = [row for row in rows if row["video_id"] == sid and start <= row["start"] < row["end"] <= end
+                        and (not spoken_comparison or any(ref["kind"] == "transcript" for ref in row["evidence"]))]
+                themed = [row for row in lane if row["kind"] == "episode_discussion"]
+                rest = [row for row in lane if row not in themed]
+                if clock_regions and clock_description:
+                    lane = [row for row in lane if any(ref["kind"] == "frame" for ref in row["evidence"])]
+                    themed = []
+                    rest = lane
+                choices = even(themed, 6) + even(rest, 5)
+                pairs.append([row | {"region": region} for row in choices])
+            rows = [row for lane in pairs for row in lane]
+        elif ranges and tool not in {"sequence", "occurrences"}:
+            episode_groups = {}
+            for row in rows:
+                if "episode_start" in row:
+                    episode_groups.setdefault((row["video_id"], row["episode_start"]), []).append(row)
+            episode_candidates = []
+            priorities = {"episode_activity": 0, "episode_discussion": 1, "episode_outcomes": 2,
+                          "episode_objectives": 3, "episode_events": 4}
+            for group in even(list(episode_groups.values()), 5):
+                episode_candidates.extend(sorted(group, key=lambda row: priorities.get(row["kind"], 9))[:3])
+            primary = sorted((row for row in rows if "primary_rank" in row),key=lambda row:row["primary_rank"])
+            supplement = [row for row in rows if "episode_start" not in row and "primary_rank" not in row]
+            remaining = 18-len(primary[:6])
+            episodes = episode_candidates[:min(14,remaining-4)]
+            rows = primary[:6] + episodes + even(supplement, remaining-len(episodes))
+        primary_dialogue = []
+        retry_speech_anchors = []
+        targeted_speech = tool == "speech" and (not SIGNIFICANT.search(query)
+                            or bool(re.search(r"\b(?:about|regarding|concerning)\b", query, re.I)))
+        if targeted_speech:
+            native_anchors = [row for row in rows if row["kind"] == "transcript"]
+            direct_anchors = [row for row in native_anchors if row.get("match") != "related"]
+            semantic_anchors = [row for row in native_anchors if row.get("match") == "related"]
+            rows = [row for row in rows if relevant(row, focus_terms, spoken=True)]
+            if available and use_cloud_speech and native_anchors and not scope_limited:
+                first = (direct_anchors[:1] + semantic_anchors[:1] if direct_anchors and semantic_anchors
+                         else native_anchors[:2])
+                retry_speech_anchors = [row for row in semantic_anchors + direct_anchors if row not in first]
+                primary_dialogue = playable_rows(engine.store, original_dialogue(
+                    engine.store, sources, first, query, per_passage=7 if semantic_anchors else None),
+                    sources, speech)[:14]
+            if rows and not scope_limited and re.search(r"\b(?:strategy|technique|advice|instructions?|method|(?:what|how) .*suggest)\b",
+                                  query, re.I):
+                rows = original_dialogue(engine.store, sources, rows, query) or rows
+        clock_visual = clock_regions and clock_description
+        if clock_visual:
+            rows = [row for row in rows if any(ref["kind"] == "frame" for ref in row["evidence"])]
+        if tool == "temporal" and not compare_regions and not clock_visual and focus_terms and not focus:
+            scoped_speech = [row for row in rows if row["kind"] == "transcript"]
+            rows = [row for row in rows if relevant(row, focus_terms) or (
+                "primary_rank" in row and re.search(r"\bwarn\w*\b",query,re.I)
+                and re.search(r"\b(?:do not|don.t|never|watch out|be careful)\b",row["answer"],re.I)
+                and bool(focus_terms & salient_words(row["answer"])))]
+            direct = [row for row in rows if "primary_rank" in row]
+            if direct:
+                rows = sorted(direct,key=lambda row:row["primary_rank"])
+            if available and clock_regions and clock_direction(query) and scoped_speech:
+                native_ids = {row_identity(row) for row in scoped_speech}
+                rows = scoped_speech + [row for row in rows if row_identity(row) not in native_ids]
+        full_scope = tool in {"overview", "progression"} and not scope_limited
+        broad_objectives = tool == "relationships" and not scope_limited and not focus and not objective_terms(query)
+        speech_focus = tool == "speech"
+        ordinal = plan[0]["video"]
+        overview_sources = sources if not ordinal else dict(list(sources.items())[ordinal-1:ordinal])
+        compare_progression = full_scope and progression_overview(query, overview_sources, tool)
+        progression_complete = False
+        if full_scope:
+            terminal = playable_rows(engine.store,terminal_records(engine.store,overview_sources,speech),sources,speech)
+            rows = terminal + [row for row in rows if all(row_identity(row)!=row_identity(last) for last in terminal)]
+        else:
+            terminal = []
+        if tool == "search" and used_tools == ["search"] and rows and not (execution and execution.timing):
+            rows += targeted_neighbors(engine.store, sources, rows, query, speech, budget)
+        if (available and tool == "search" and "speech" in used_tools and speech and not visual_location
+                and not (execution and execution.timing)):
+            anchors = [row for row in rows if row["kind"] == "transcript"]
+            if anchors:
+                native = original_dialogue(engine.store, sources, anchors[:1], query)[:12]
+                native_keys = {row_identity(row) for row in native}
+                rows = native + [row for row in rows if row_identity(row) not in native_keys]
+        full_rows = rows
+        required_coverage = set()
+        visual_investigation = visual_location or (tool == "reactions" and not AUDIO_ONLY.search(query)
+                                                   and len(overview_sources) == 1)
+        if tool == "acoustic_event":
+            answer, selected = "The current index cannot verify this sound event from the audio.", []
+            notice = "Acoustic-event verification is unavailable. Transcript mentions do not establish audible events."
+            rows = []
+        elif tool == "clarify":
+            answer = ("The requested source is outside the selected scope." if execution and execution.disposition == "scope_conflict" else
+                      "The requested count, durations or time bounds conflict." if execution and execution.disposition == "infeasible" else
+                      notice if execution and "excluded from the current request" in notice else
+                      "Select at least two recordings for this request." if needs_more_sources else
+                      "Which options should I compare, and what would make one better for you?"
+                      if re.search(r"\b(?:better|best|worse|prefer)\b", query, re.I) else
+                      "Who do you mean, and what were they trying to do?" if UNRESOLVED_SUBJECT.search(query) else
+                      "Which activity or goal are you asking about?")
+            selected = []
+        elif tool == "sequence":
+            selected = rows
+            answer = "\n\n".join(
+                "## " + phase + "\n\n" + "\n".join(row["answer"] for row in selected
+                                                    if row["sequence_phase"] == phase)
+                for phase in ("Before", "During", "After") if any(row["sequence_phase"] == phase for row in selected))
+            if not selected:
+                answer = "I could not anchor the requested sequence to indexed evidence. Specify a moment or time range."
+            notice = "The headings describe the order of indexed intervals. Exact event boundaries and causation remain unverified."
+            rows = []
+        elif tool == "occurrences":
+            spoken = execution.required == ("speech",)
+            matching = [row for row in rows if row.get("occurrence_verified") or row.get("occurrence_indexed_speech")]
+            distinct = {}
+            for item in matching:
+                interval = item["video_id"], item["start"], item["end"]
+                distinct.setdefault(interval, item)
+            selected = sorted(distinct.values(), key=lambda row: (list(sources).index(row["video_id"]), row["start"]))
+            if selected:
+                if not spoken:
+                    mode = "deepseek"
+                lines = []
+                for row in selected:
+                    source = sources[row["video_id"]]
+                    seconds = row["start"] / US
+                    stamp = (f"{int(seconds // 60)}:{seconds % 60:04.1f}"
+                             if seconds >= 60 else f"{seconds:.1f}s")
+                    lines.append(f"**{Path(source['path']).name} · {stamp}** · {row['answer']}")
+                answer = ("Indexed speech matches:" if spoken else "Confirmed visual occurrences in the bounded search:")
+                answer += "\n\n" + "\n\n".join(lines)
+            else:
+                answer = ("No matching speech excerpt was found." if spoken else
+                          "No matching visual occurrence was confirmed in the bounded candidate search.")
+            partial = [row for row in rows if row.get("occurrence_verified") is False][:2]
+            if partial:
+                mode = "deepseek"
+                answer += "\n\nPartial visual observations:\n" + "\n".join(
+                    row["answer"] + " Outstanding requirements: "
+                    + ", ".join(f"{name} ({state})" for name, state in row["predicate_requirements"].items()
+                                if state != "supported")
+                    + "." for row in partial)
+                selected.extend(partial)
+            if spoken:
+                notice = "Transcript search is bounded and may miss additional occurrences."
+            elif "speech" in execution.required:
+                notice = "Joint speech and visual occurrence verification is unavailable."
+            else:
+                notice = (f"Original-frame verification considered {len(ranges)} shortlisted intervals. "
+                          "Other intervals may contain additional occurrences."
+                          if available else "Original-frame verification is unavailable in the selected scope.")
+            rows = []
+        elif tool == "events":
+            desired = min(20, execution.count or execution.count_min or min(5, execution.count_max or 5))
+            if "visual" in execution.required:
+                rows = [row for row in rows if any(ref["kind"] == "frame" for ref in row["evidence"])]
+            if "speech" in execution.required and ("visual" not in execution.required or not execution.temporal_context):
+                rows = [row for row in rows if any(ref["kind"] == "transcript" for ref in row["evidence"])]
+            selected = []
+            if available and rows:
+                before = len(profile.calls)
+                try:
+                    selected, events_found = review_events(engine, sources, rows[:10], query, speech,
+                        execution.temporal_context, desired, invoke, budget, focus, execution,
+                        batches=event_candidate_batches)
+                    if (execution.temporal_context and (execution.count or execution.count_min)
+                            and events_found < desired and len(rows) > 10 and budget.remaining() >= 5):
+                        more, count = review_events(engine, sources, rows[10:18], query, speech,
+                            True, desired-events_found, invoke, budget, focus, execution,
+                            previous=selected, visual_limit=0, batches=event_candidate_batches)
+                        selected.extend(row | {"event_index": row["event_index"]+events_found} for row in more)
+                        events_found += count
+                    if selected:
+                        mode = "deepseek"
+                except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError) as error:
+                    failures.append(provider_failure(error, cancelled, "event_context_review"))
+                    if selected:
+                        mode = "deepseek"
+                attempts += sum(call["kind"].startswith("visual_occurrence_") for call in profile.calls[before:])
+            elif not available:
+                selected = [row | {"kind": "indexed_event_candidate"} for row in rows
+                            if row["kind"] == "verified_event" and focus_terms and relevant(row, focus_terms)][:desired]
+            if mode == "deepseek":
+                if execution.temporal_context:
+                    anchors = sorted((row for row in selected if row["sequence_phase"] == "During"),
+                                     key=lambda row: (list(sources).index(row["video_id"]), row["start"]))
+                    numbering = {row["event_index"]: i for i, row in enumerate(anchors, 1)}
+                    selected = [row | {"event_index": numbering[row["event_index"]]} for row in selected]
+                answer = (event_context_reply(selected) if execution.temporal_context else
+                          "\n\n".join(row["answer"] for row in selected if row["sequence_phase"] == "During"))
+                notice = f"The reviewed shortlist supports {events_found} of {desired} requested events."
+                if execution.temporal_context:
+                    notice += " Indexed phase boundaries are approximate."
+            elif selected:
+                answer = "Related indexed candidates:\n\n" + "\n\n".join(row["answer"] for row in selected)
+                notice = "Matching the requested event and surrounding context still requires review."
+            else:
+                answer = "The available evidence did not establish an event satisfying this request."
+            rows = []
+        elif tool == "episode_plan":
+            from .editorial_concepts import concept_rows, duration_batches, final_clips, review_counts
+
+            selected = []
+            prepared, concepts, rejected = [], [], []
+            episode_diagnostics = dict(generated=len(raw), playable=len(rows), feasible=0,
+                                       prepared=0, admitted=0, shortfall=None)
+            answer = "No episode meeting the requested count and runtime was established from the available evidence."
+            count = execution.count
+            if not count or not 1 <= count <= 20:
+                answer = "Specify a supported episode count of 1–20 cuts."
+                episode_diagnostics["shortfall"] = "unsupported_count"
+            elif not any(k.startswith("total_") for k in execution.timing):
+                answer = "Specify the combined runtime as a number or range."
+                episode_diagnostics["shortfall"] = "combined_runtime_unspecified"
+            elif not rows:
+                episode_diagnostics["shortfall"] = ("speech_evidence_excluded" if not speech else
+                    "no_playable_candidates" if raw else "no_native_candidates")
+            elif rows:
+                try:
+                    candidates = episode_selection(rows, execution, sources, budget)
+                    episode_diagnostics["feasible"] = len(candidates)
+                    if candidates:
+                        prepared = editorial_selection(candidates, count, engine.store)
+                    episode_diagnostics["prepared"] = len(prepared)
+                    if available and prepared:
+                        for batch, packet in duration_batches(engine.store, prepared, use_cloud_speech,
+                                                              engine.settings.conversation_context_bytes, max_batch=5):
+                            budget.check()
+                            episode_diagnostics["admitted"] += len(batch)
+                            ideas, skipped = concept_rows(engine.store, batch, query, len(batch), use_cloud_speech,
+                                                          invoke, packet=packet, episode=True,
+                                                          repair_review=repair_editorial_review)
+                            concepts.extend(ideas)
+                            rejected.extend(item["cut"] for item in skipped if item.get("state") != "unreviewed")
+                except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError) as error:
+                    failures.append(provider_failure(error, cancelled, "episode_review"))
+                    episode_diagnostics["shortfall"] = failures[-1]["reason"]
+                selected, total, editorial_complete = final_clips(
+                    concepts, sources, count, rejected=rejected,
+                    execution=execution, spec=individual_window(execution),
+                    bounds=lambda source: execution_bounds(execution, source, focus))
+                editorial_review = review_counts(prepared, concepts, rejected, selected)
+                if not editorial_complete and not episode_diagnostics["shortfall"]:
+                    episode_diagnostics["shortfall"] = (
+                        "no_feasible_sequence" if not candidates else "no_reviewable_cuts" if not prepared else
+                        "provider_unavailable" if not available else
+                        "review_packet_did_not_fit" if not episode_diagnostics["admitted"] else
+                        "reviewed_sequence_incomplete")
+                if selected:
+                    status = f"{'Episode' if editorial_complete else 'Partial episode'} outline ({len(selected)}/{count} reviewed cuts)"
+                    mode = "deepseek"
+                    answer = f"{status} · {total/US/60:.2f} minutes.\n\n" + "\n\n".join(
+                        f"**{i}. {row['title']}** · {row['answer']}"
+                        + (f"\n\nSuggested hook · {row['hook']}\n\nWhy it works · {row['why']}"
+                           if row.get("hook") or row.get("why") else "")
+                        for i, row in enumerate(selected, 1))
+                notice = ("The bounded search uses continuous speech-backed cuts. Check audiovisual continuity in playback."
+                          if editorial_complete else "The reviewed cuts do not establish a complete episode meeting all constraints.")
+            if episode_diagnostics["shortfall"]:
+                notice = " ".join(filter(None, (notice, "Episode shortfall: " +
+                    episode_diagnostics["shortfall"].replace("_", " ") + ".")))
+            editorial_review = (editorial_review or review_counts(prepared, concepts, rejected, selected)) | {
+                "sequence": episode_diagnostics}
+            rows = []
+        elif compare_regions and clock_visual and available and len(overview_sources) == 1:
+            from .reaction_verification import describe_clock_frame
+
+            source = next(iter(overview_sources.values()))
+            selected = []
+            for point in plan:
+                try:
+                    sample = describe_clock_frame(engine.store, engine.reasoner, source, point["seconds"]*US,
+                                                  query, budget, single_slot=True)
+                except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError) as error:
+                    failures.append(provider_failure(error, cancelled, "visual_verification"))
+                    sample = None
+                if sample:
+                    attempts += 1
+                    selected.append(sample)
+            answer = "\n\n".join(f"{row['start']/US:.1f}s · {row['answer']}" for row in selected)
+            if selected:
+                mode, rows = "deepseek", []
+                notice = "AI readings of the cited original frames."
+            else:
+                selected = local_clock_frames(engine.store, source, plan)
+                answer = ("The cited frames are available for review." if selected else
+                          "No indexed frame was found at the requested time.")
+        elif clock_visual and not available and len(overview_sources) == 1:
+            selected = local_clock_frames(engine.store, next(iter(overview_sources.values())), plan)
+            answer = ("The cited frames are available for review." if selected else
+                      "No indexed frame was found at the requested time.")
+            rows = []
+        elif compare_regions:
+            selected = [row for lane in pairs for row in lane[:2]]
+            answer = ("\n\n".join(f"**{row['region']['start']/US:.0f}–{row['region']['end']/US:.0f}s** · {row['answer']}"
+                                  for row in selected) if selected else
+                      "There is no usable evidence in the requested time ranges.")
+        elif (available and (visual_location or (visual_description and ranges))
+              and not text_targets and budget.remaining() > 5
+              and (not ranges or visual_description)
+              and (not rows or len(overview_sources) > 1)
+              and (not (execution and execution.timing) or bool(ranges)
+                   or bool(focus and execution.timing.get("range")))):
+            # Reuse source-level visual investigation; no mutation of the project snapshot.
+            typed_plan = replace(typed_plan, verification="original_frame")
+            selected = []
+            answer = "The available index does not establish an answer to this question."
+            calls_before = len(profile.calls)
+            try:
+                inspected = 0
+                lanes = sorted(overview_sources.items(), key=lambda pair: not any(
+                    row["video_id"] == pair[0] for row in rows))
+                for sid, source in lanes[:3]:
+                    if budget.remaining() < 4:
+                        break
+                    try:
+                        engine.reasoner.authorize(source, {"context", "frames"})
+                        window = budget.remaining()/max(1, min(3, len(lanes))-inspected)
+                        with stage("visual_investigation_recovery"), Budget(perf_counter()+window, cancelled).use():
+                            bound = next((item for item in ranges if item["video_id"] == sid), None)
+                            control = ((focus["start"], focus["end"])
+                                       if focus and sid == focus["video_id"]
+                                       else (bound["start"], bound["end"]) if bound else None)
+                            response = engine.ask(sid, query, control=control, persist=False, transcripts=False,
+                                                  cancelled=cancelled, investigate_visual=True, reason_over_text=False,
+                                                  expected_fingerprint=source["fingerprint"])
+                    except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError) as error:
+                        failures.append(provider_failure(error, cancelled, "visual_investigation_recovery"))
+                        continue
+                    finally:
+                        inspected += 1
+                    candidates = investigation_rows(response, sid)
+                    selected.extend(row for row in playable_rows(engine.store, candidates, overview_sources, False)
+                                    if len(row["evidence"]) == next(len(c["evidence"]) for c in candidates if c["id"] == row["id"]))
+                    if observe_retrieval is not None:
+                        observe_retrieval("visual_investigation_recovery", candidates)
+                if selected:
+                    # Name the recording and source time. A visual locator that omits
+                    # provenance is not a usable answer even when the frame reading is correct.
+                    unique = {}
+                    for row in selected:
+                        unique.setdefault((row["video_id"], row["start"], row["end"]), row)
+                    selected = list(unique.values())[:8]
+                    lines = []
+                    for row in selected:
+                        source = sources.get(row["video_id"]) or engine.store.source(row["video_id"])
+                        seconds = row["start"] / US
+                        stamp = (f"{int(seconds // 60)}:{seconds % 60:04.1f}"
+                                 if seconds >= 60 else f"{seconds:.1f}s")
+                        lines.append(f"**{Path(source['path']).name} · {stamp}** · {row['answer']}")
+                    named = {row["video_id"] for row in selected}
+                    prefix = (f"Found in {len(named)} recordings:\n\n" if len(named) > 1 else "")
+                    answer = prefix + "\n\n".join(lines)
+                    mode = "deepseek"
+                    notice = "AI inspection of cited sampled frames. Event boundaries and uninspected intervals remain open."
+                    notice += " " + " ".join(dict.fromkeys(row["uncertainty"] for row in selected if row.get("uncertainty")))
+                else:
+                    indexed = [row for row in rows if relevant(row, focus_terms) and named_support([row])
+                               and any(ref["kind"] == "frame" for ref in row["evidence"])]
+                    answer, selected = local_reply(indexed, [], sources)
+                    notice = "Original-frame checks did not establish the subject. Any returned findings are indexed candidates."
+                if len(overview_sources) > 1:
+                    notice += " Original-frame inspection was bounded within the selected recordings."
+            except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError) as error:
+                failures.append(provider_failure(error, cancelled, "visual_investigation_recovery"))
+            finally:
+                attempts += len(profile.calls) - calls_before
+            rows = []
+        elif text_targets and visible_text and tool == "search":
+            from .reaction_verification import check_comparison_landmark
+
+            label = text_targets[0]["requested_text"]
+            selected = [row for row in text_targets if row["requested_text"] == label][:2]
+            match = None
+            if available:
+                try:
+                    match = check_comparison_landmark(engine.store, engine.reasoner, sources,
+                        [row | {"comparison_target": query} for row in selected], query, label, budget, label_only=True)
+                except (ConfigurationError, ModelError, QueryStopped) as error:
+                    failures.append(provider_failure(error, cancelled, "visual_verification"))
+            if match:
+                attempts += 1
+                reading = match["reading"]
+                concise = f"The cited frame shows “{reading}”."
+                match = match | {"answer": concise}
+                answer, selected, mode = concise, [match], "deepseek"
+                notice = "AI reading of the cited original frame."
+            else:
+                answer = selected[0]["answer"] + " Confirm the label in the cited frame."
+            rows = []
+        elif clock_visual and available and len(overview_sources)==1:
+            from .reaction_verification import describe_clock_frame
+
+            try:
+                match = describe_clock_frame(engine.store,engine.reasoner,next(iter(overview_sources.values())),
+                                             plan[0]["seconds"]*US,query,budget)
+            except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError) as error:
+                match = None
+                failures.append(dict(phase="visual_verification",reason="inspection_unavailable",detail=str(error)))
+            if match:
+                attempts += 1
+                answer, selected, mode = match["answer"], [match], "deepseek"
+                notice = "AI reading of one original frame near the requested time."
+                rows = []
+            else:
+                selected = local_clock_frames(engine.store, next(iter(overview_sources.values())), plan)
+                answer = ("The cited frame is available for review." if selected else
+                          "No indexed frame was found at the requested time.")
+                rows = []
+        elif tool == "visual_comparison" and available and len(plan[0]["targets"]) == 1 and re.search(
+            r"\b(?:angle|framing|framed|perspective|camera|same|shared|both recordings|visits?)\b", query, re.I):
+            from .reaction_verification import compare_original_frames
+
+            identity = bool(re.search(r"\b(?:same|shared|both recordings|visits?)\b", query, re.I)
+                            and not re.search(r"\b(?:camera angles?|framing|perspective)\b", query, re.I))
+            try:
+                result = compare_original_frames(engine.store,engine.reasoner,sources,rows,query,budget,
+                                                 identity=identity)
+            except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError) as error:
+                result = None
+                failures.append(dict(phase="visual_verification",reason="inspection_unavailable",detail=str(error)))
+            if result:
+                attempts += 1
+                answer, selected = result
+                mode, rows = "deepseek", []
+                notice = "AI comparison of one sampled original frame per cited recording."
+            elif identity and location_qualifiers(query):
+                answer, selected, rows = (
+                    "The sampled evidence did not establish a comparable view of the requested location in both recordings.",
+                    [], [])
+            else:
+                answer, selected = local_reply(rows, ranges, sources)
+        elif tool == "visual_comparison" and available and len(plan[0]["targets"])==2:
+            from .reaction_verification import check_comparison_landmark
+
+            for target in plan[0]["targets"]:
+                named = re.search(r"\b(?:at|near|called|named)\s+([A-Z][\w'-]+(?:\s+[A-Z][\w'-]+){1,3})\b", target)
+                already_evidenced = any(row["comparison_target"] == target for row in rows)
+                reserve = []
+                if not named and not already_evidenced and not scope_limited:
+                    named = re.search(r"\b([A-Z][\w'-]+(?:\s+(?:(?:of|the|and)\s+)?[A-Z][\w'-]+){1,3})\b", target)
+                    if named and budget.remaining() > 12:
+                        head = named[1].split()[0]
+                        candidates = search_project(engine, project, "selected", list(sources),
+                            f"Find a visible {head}", False, cancelled, allow_visual_suggestions=False,
+                            deadline=budget.until)
+                        reserve = [item | {"comparison_target": target} for item in candidates["findings"][:4]]
+                        if observe_retrieval is not None:
+                            observe_retrieval("named_visual_reserve", reserve)
+                if not named:
+                    continue
+                try:
+                    match=check_comparison_landmark(engine.store,engine.reasoner,sources,rows+reserve,
+                                                    target,named[1],budget, localized=bool(reserve))
+                except (ConfigurationError, ModelError, QueryStopped) as error:
+                    match=None
+                    failures.append(dict(phase="visual_verification",reason="inspection_unavailable",detail=str(error)))
+                if match:
+                    attempts+=1
+                    rows=[match]+[row for row in rows if row.get("comparison_target")!=target]
+                    companion = next((item for item in rows if item.get("comparison_target") != target
+                                      and item["video_id"] != match["video_id"]), None)
+                    if companion and companion["kind"] == "ai_observation" and budget.remaining() > 9:
+                        try:
+                            side = check_comparison_landmark(engine.store, engine.reasoner, sources,
+                                [companion], companion["comparison_target"], None, budget, localized=True)
+                            if side:
+                                attempts += 1
+                                rows = [match, side]
+                        except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError) as error:
+                            failures.append(provider_failure(error, cancelled, "visual_verification"))
+            answer, selected = local_reply(rows, ranges, sources)
+        elif tool == "visual_comparison":
+            selected = []
+            for sid in overview_sources:
+                selected.extend([row for row in rows if row["video_id"] == sid][:2])
+            answer = ("Indexed visual descriptions by recording:\n\n" + "\n\n".join(
+                f"Recording {list(overview_sources).index(row['video_id'])+1} · {row['answer']}" for row in selected)
+                if selected else "The available index did not establish the requested visual subjects.")
+            notice = "Resemblance alone does not establish a shared location or identity."
+        elif tool == "cross_comparison":
+            targets = plan[0]["targets"]
+            region = project_comparison(query)
+            if region and region[0] in {"causal", "identity"}:
+                from .reaction_verification import check_comparison_landmark
+
+                reserved = [row for row in rows if row["kind"] == "visual_suggestion"]
+                rows = [row for row in rows if row["kind"] != "visual_suggestion"]
+                if available:
+                    lanes = {}
+                    for row in reserved:
+                        lane = (row["video_id"], row["comparison_target"])
+                        if region[0] == "causal" and any(item["comparison_target"] == lane[1] for item in rows):
+                            continue
+                        lanes.setdefault(lane, []).append(row)
+                    for (sid, target), candidates in list(lanes.items())[:2]:
+                        if budget.remaining() < 5:
+                            break
+                        try:
+                            match = check_comparison_landmark(engine.store, engine.reasoner, {sid: sources[sid]},
+                                                              candidates, target, None, budget, localized=True)
+                        except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError) as error:
+                            failures.append(provider_failure(error, cancelled, "visual_verification"))
+                            continue
+                        if match:
+                            rows.append(match)
+                            attempts += 1
+            missing = [target for target in targets if not any(row["comparison_target"] == target for row in rows)]
+            if (available and speech and not scope_limited and len(targets) > 1 and len(missing) == 1
+                    and SPEECH.search(query) and budget.remaining() >= 5):
+                target = missing[0]
+                try:
+                    variants = invoke(
+                        "Write up to two short search phrases for finding speech about this target. "
+                        "Use everyday spoken wording. One phrase should be a transcript-style utterance someone "
+                        "might actually say while coordinating the action. Include concrete verbs. Use the other "
+                        "phrase for synonymous content words. Preserve the requested action and its relationship. "
+                        "A phrase about only one part of the target is too broad. Do not provide an answer, recording, "
+                        "or timestamp. "
+                        "Target: " + encode(target), LANE_TERMS, 100, "conversation_plan")
+                    expanded = []
+                    for lookup in dict.fromkeys(variants["queries"]):
+                        budget.check()
+                        expanded.extend(cross_records(engine, project, sources, list(sources),
+                            plan[0] | {"targets": [target], "lookup": lookup}, speech, cancelled, budget))
+                    if observe_retrieval is not None:
+                        observe_retrieval("lane_expansion", expanded)
+                    rows += playable_rows(engine.store, expanded, sources, speech)
+                except (ModelError, ConfigurationError, QueryStopped) as error:
+                    failures.append(provider_failure(error, cancelled, "lane_expansion"))
+            slots = {}
+            for row in rows:
+                slots.setdefault((row["video_id"],row["comparison_target"]),[]).append(row)
+            rows = []
+            for group in slots.values():
+                ranked = sorted(group, key=lambda row: not row.get("comparison_reciprocal", False))
+                unique = {}
+                for row in ranked:
+                    unique.setdefault(row_identity(row), row)
+                rows.extend(list(unique.values())[:2])
+            if len(plan[0]["targets"])>1:
+                picked={}
+                for row in rows:
+                    lane=row["comparison_target"]
+                    if lane not in picked or row.get("comparison_score",0)>picked[lane].get("comparison_score",0):
+                        picked[lane]=row
+                answer,selected=local_reply(list(picked.values()),ranges,sources)
+            else:
+                answer, selected = local_reply([group[0] for group in slots.values()], ranges, sources)
+            region = project_comparison(query)
+            if available and region and region[0]=="ending" and len({row["video_id"] for row in rows})>=2:
+                from .reaction_verification import compare_original_frames
+
+                try:
+                    compared = compare_original_frames(engine.store,engine.reasoner,sources,rows,query,budget)
+                except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError) as error:
+                    failures.append(provider_failure(error,cancelled,"visual_verification"))
+                    compared = None
+                if compared:
+                    answer, selected = compared
+                    attempts += 1
+                    mode, rows = "deepseek", []
+        elif clip_spec is not None and not rows:
+            selected = []
+            answer = (clip_spec.error or
+                      "No continuous speech-backed candidate satisfying the requested duration and scope was found. "
+                      "Explicit-length visual-only discovery is not supported by this path yet.")
+        elif thematic:
+            native = [row for row in rows if row["kind"] in {"source_utterances", "transcript"}]
+            rows = [row | {"editorial": False, "ranking": None} for row in native[:18]]
+            selected = []
+            answer = "The available excerpts do not establish examples that address this theme."
+        elif tool == "stories":
+            rows = select_stories(rows, sources, max(12, 3 * requested_count(query)))
+            selected = rows[:requested_count(query)]
+            answer = ("Potential stories from the indexed discussion:\n\n" +
+                      "\n\n".join(row["answer"] for row in selected) if selected
+                      else "The indexed discussion does not establish a distinct personal story.")
+        elif tool == "reactions":
+            distinct = []
+            for row in sorted(rows, key=lambda item: (item["kind"] != "verified_event",
+                                                       item["end"] - item["start"], item["start"])):
+                if not any(row["video_id"] == other["video_id"] and
+                           row["start"] < other["end"] and other["start"] < row["end"] for other in distinct):
+                    distinct.append(row)
+            rows = selected = distinct[:6]
+            if selected:
+                answer = "\n\n".join(("Verified visual evidence: " if row["kind"] == "verified_event"
+                                       else "Indexed visual suggestion: ") + row["answer"] for row in selected)
+                if any(row["kind"] != "verified_event" for row in selected):
+                    notice = "Review the cited footage to confirm the reaction and its timing."
+            else:
+                answer = "The available index does not establish this reaction."
+            reaction_trace = dict(provider=engine.settings.provider, model=engine.settings.reasoner_model,
+                                  indexed_candidates=len(distinct), explored_intervals=0, model_calls=0,
+                                  configuration=blocker or ("enabled" if available else "local_only"))
+            if available and len(overview_sources) == 1 and not AUDIO_ONLY.search(query):
+                from .reaction_verification import verify_reactions
+
+                try:
+                    found, errors, count = verify_reactions(engine.store, engine.reasoner,
+                        next(iter(overview_sources.values())), distinct, query, budget, include_speech=speech)
+                except ConfigurationError as error:
+                    found, errors, count = [], [str(error)], 0
+                for detail in errors:
+                    failures.append(dict(phase="visual_verification", reason="inspection_unavailable", detail=detail))
+                calls = sum(call["kind"] == "visible_reaction" for call in profile.calls)
+                attempts += calls
+                reaction_trace.update(explored_intervals=count, model_calls=calls, findings=len(found))
+                if found:
+                    selected, mode = found, "deepseek"
+                    answer = "\n\n".join(
+                        {"contextual_reaction":"Visible change during speech: ",
+                         "expression":"Visible expression: ","possible_reaction":"Possible reaction: "}
+                        [row["reaction_grounding"]]+row["answer"] for row in found)
+                    notice = "The result distinguishes visible behavior from synchronized speech context. Cause is unverified."
+                elif count:
+                    notice = f"Automatic original-frame inspection checked {count} indexed candidate intervals."
+        elif full_scope:
+            primary, extra = coverage_rows(rows, overview_sources)
+            required_coverage = {(row["video_id"], row["phase"]) for row in primary}
+            if compare_progression:
+                answer, selected = progression_reply(overview_sources, primary), primary
+            else:
+                answer, selected = coverage_reply(engine.store, overview_sources, rows, speech, tool == "progression")
+            rows = (primary + extra)[:24]
+        elif speech_focus:
+            answer, selected = conversation_reply(rows, bool(SIGNIFICANT.search(query)))
+            if primary_dialogue:
+                native_ids = {row_identity(row) for row in primary_dialogue}
+                rows = primary_dialogue + [row for row in rows if row_identity(row) not in native_ids][:6]
+            else:
+                rows = selected + [row for row in rows if row not in selected][:12]
+        elif broad_objectives:
+            answer, selected = broad_objective_reply(rows, sources)
+            rows = rows[:18]
+        else:
+            rows = rows[:18]
+            fallback = [row for row in rows if relevant(row, focus_terms) and named_support([row])] if tool == "search" else rows
+            if names and not named_support(rows):
+                rows = []
+            answer, selected = local_reply(fallback, ranges, sources)
+        if observe_retrieval is not None:
+            observe_retrieval("shortlist", rows)
+        ranking = next((row["ranking"] for row in rows if row.get("ranking")), None) if tool == "discovery" else None
+        if clip_spec is not None and rows and not ranking:
+            ranking = dict(considered=len(rows), requested=clip_spec.count)
+        compact = full_scope or broad_objectives
+        brief_guide = full_scope and len(overview_sources) == 1 and answer_limits(compact, ranking, query)[0] <= 6
+        compact_packet, knowledge_metrics = None, None
+        if compare_progression and not cancelled.is_set():
+            digest_limit = min(engine.settings.conversation_context_bytes, 12_000 + 3500*len(overview_sources))
+            compact_packet = knowledge_context(engine.store, overview_sources, primary + extra, use_cloud_speech,
+                                               query, digest_limit, overview_digest=True)
+            knowledge_metrics = compact_packet[3]
+        elif compact and overview_sources and not cancelled.is_set():
+            candidates = full_rows
+            if ranking:
+                candidates = [row | {"ranking_candidate": True} for row in rows] + playable_rows(
+                    engine.store, [row for source in overview_sources.values()
+                                   for row in whole_records(engine.store, source, speech)
+                                   if "episode_start" in row], sources, speech)
+            elif full_scope:
+                structured = {row["video_id"] for row in full_rows if "episode_start" in row}
+                candidates = [row for row in full_rows if row.get("terminal") or row["kind"] != "ai_observation"
+                              or row["video_id"] not in structured]
+            with engine.store.connect() as db:
+                events = [row for sid in overview_sources for row in saved_event_rows(db, sid, speech)]
+            candidates = candidates + playable_rows(engine.store, events, sources, speech)
+            candidates = [with_phase(row, sources[row["video_id"]]) for row in candidates]
+            with stage("compact_context_construction"):
+                compact_packet = compact_scope(engine.store, project, overview_sources, candidates, speech, tool, query,
+                                               engine.settings.conversation_context_bytes)
+            knowledge_metrics = compact_packet[3]
+            if knowledge_metrics["omitted_rows"] or knowledge_metrics["summaries_shortened"]:
+                budget_notice = "The context budget selected knowledge branches across the requested scope."
+                notice = " ".join(filter(None, (notice, budget_notice)))
+            if not compact_packet[0] or knowledge_metrics["over_budget"]:
+                available = False
+                notice = " ".join(filter(None, (notice, "No playable compact evidence fit the context budget.")))
+        uncertainty, claims, claim_diagnostics = "", [], []
+        if available and not ranking and tool != "reactions" and rows and budget.remaining() and not cancelled.is_set():
+            correction = ""
+            navigation = navigation_context(engine.store, overview_sources, use_cloud_speech) if full_scope and not compact_packet else []
+            claim_budget, output_tokens = answer_limits(compact, ranking, query)
+            if compare_progression:
+                claim_budget = min(24, 3*len(overview_sources)+1)
+                output_tokens = min(2800, 500+350*len(overview_sources))
+            for step in range(2):
+                try:
+                    aliases = {f"E{i}": row for i, row in enumerate(rows, 1)}
+                    packet = {alias: dict(video=list(sources).index(row["video_id"])+1,
+                                          source=Path(sources[row["video_id"]]["path"]).name,
+                                          start_s=round(row["start"]/US, 1), end_s=round(row["end"]/US, 1),
+                                          kind=row["kind"], status=row.get("status"),
+                                          phase=row.get("phase"), requested_region=row.get("region"),
+                                          comparison_target=row.get("comparison_target"),
+                                          text=row["answer"][:500],
+                                          uncertainty=row.get("uncertainty", "")[:280],
+                                          source_context=row.get("support_text", "")[:680],
+                                          provenance=[ref["kind"] for ref in row["evidence"]],
+                                          speech_tracks=sorted({ref.get("track") for ref in row["evidence"]
+                                                                if ref.get("kind") == "transcript"
+                                                                and ref.get("track") is not None}),
+                                          editorial=bool(row.get("editorial")), why=row.get("why", ""),
+                                          angle=row.get("angle", "")) for alias, row in aliases.items()}
+                    if compact_packet:
+                        aliases, packet, navigation, _ = compact_packet
+                    instruction = query
+                    if targeted_speech:
+                        instruction += (" Answer with what speakers actually said that addresses the question. "
+                                        "If no passage answers it, return no claims. Do not cite a shared topic "
+                                        "to support a statement about gaps in the supplied evidence.")
+                    if brief_guide:
+                        instruction += (" Give a concise guide of at most 100 words. Cover the major topic range "
+                                        "without listing incidental details. Prefer topic groups and short claims.")
+                    if tool in {"speech", "search", "causal"} and re.match(r"\s*why\b",query,re.I):
+                        instruction += (" Give the direct stated reason, using the original source wording where useful. "
+                                        "Exclude downstream steps, logistics, and other motivations outside the question.")
+                    if compare_regions:
+                        instruction += (" Compare the evidence from each requested region independently. "
+                                        "Use citations from both regions for a comparison. State the time ranges "
+                                        "and distinguish the actual subjects discussed in each.")
+                    if tool in {"visual_comparison","cross_comparison"}:
+                        instruction += (" Report which requested subject is evidenced in which recording."
+                                        " Distinguish indexed descriptions from verified original-frame observations."
+                                        " Cite a match only if it establishes the requested actions, objects or relationship "
+                                        "together in that recording. Avoid listing loosely related excerpts."
+                                        " If one target or one recording lacks support, say which could not be established.")
+                    if tool == "visual_comparison":
+                        instruction += (" Compare observations for each recording separately. Similar appearance "
+                                        "does not establish the same place, person or object.")
+                    if tool == "progression":
+                        instruction += (" Explain changes from each recording to the next, comparing a cited late or "
+                                        "overall state with a cited earlier state in the next recording. Use supplied "
+                                        "recording order. Mark continuations and causal links unconfirmed unless the "
+                                        "evidence establishes them. Do not just list activities.")
+                    if compare_progression:
+                        instruction += (" Provide a concise independently cited recap claim for each recording. "
+                                        "Then add explicit comparison claims with citations from both sides of each "
+                                        "transition. Distinguish changes in activity from an unproved continuation.")
+                    if tool == "events":
+                        instruction += (" Select distinct notable events, changes or decisions across the scope. "
+                                        "Explain what happened and why it matters to the request. A static backdrop "
+                                        "or coincident speech does not establish an event or explain an action.")
+                        if execution and execution.temporal_context:
+                            instruction += (" Organize each selected event into what happened immediately before, "
+                                            "during and after it. Use only the supplied indexed intervals and do not "
+                                            "claim causation or exact boundaries.")
+                    if (full_scope and len(overview_sources) > 1 and
+                            re.search(r"\b(?:separately|each recording|both recordings|per recording)\b", query, re.I)):
+                        instruction += (" Use one clearly labeled section per recording, then a short progression "
+                                        "that distinguishes what was observed from inference.")
+                    comparison = project_comparison(query) if tool == "cross_comparison" else None
+                    if comparison and comparison[0] in {"causal", "identity"}:
+                        instruction += (" Describe each supported subject separately. Distinguish evidence of the "
+                                        "subjects from evidence linking them. Shared appearance and temporal order "
+                                        "alone do not establish identity or causation. Explicitly state what remains unresolved.")
+                    if terminal:
+                        instruction += (" Distinguish late events from the absolute ending of a recording. "
+                                        "Only state how a recording ends when the citation reaches its final observation.")
+                    if tool == "stories":
+                        instruction += (f" Select at most {requested_count(query)} distinct anecdotes from across "
+                                        "the supplied timeline. Choose one claim per story. Prefer a specific "
+                                        "experience with a subject and what happened. Omit generic observations.")
+                    if thematic:
+                        instruction += (" Select up to three distinct examples by how directly they demonstrate "
+                                        "the requested theme. Explain how each relates. Cite the native utterances "
+                                        "that establish the behavior or point of view. Skip examples that stop "
+                                        "before the relevant point and do not write hooks or clip recommendations.")
+                    with stage("prompt_serialization"):
+                        prompt = answer_prompt(instruction, packet, navigation, ranking, correction, broad=compact)
+                    limit = engine.settings.conversation_context_bytes
+                    if not compact_packet and len(prompt.encode("utf-8")) > limit:
+                        aliases, packet, navigation, knowledge_metrics = knowledge_context(
+                            engine.store, sources, [with_phase(row, sources[row["video_id"]]) for row in rows],
+                            speech, query, limit, include_summaries=False)
+                        notice = " ".join(filter(None, (notice, "The context budget limited the targeted evidence.")))
+                        prompt = answer_prompt(instruction, packet, navigation, ranking, correction)
+                    if not aliases or len(prompt.encode("utf-8")) > limit:
+                        notice = " ".join(filter(None, (notice, "No provider packet fit the context budget.")))
+                        break
+                    if observe_retrieval is not None:
+                        observe_retrieval("packet", list(aliases.values()))
+                    if observe_packet is not None:
+                        observe_packet(prompt, packet, aliases, navigation, ranking, answer, selected)
+                    candidates = [dict(alias=alias, source_id=row["video_id"], candidate_id=row["id"],
+                                       evidence_ids=list(dict.fromkeys(ref["id"] for ref in row["evidence"])))
+                                  for alias, row in aliases.items()]
+                    previous = {(row["source_id"], row["candidate_id"]): row["evidence_ids"] for row in
+                                (synthesis_packets[-1]["candidates"] if synthesis_packets else [])}
+                    current = {(row["source_id"], row["candidate_id"]): row["evidence_ids"] for row in candidates}
+                    synthesis_packets.append(dict(attempt=step+1, candidates=candidates,
+                        response_received=False,
+                        added=sorted(current.keys()-previous.keys()), removed=sorted(previous.keys()-current.keys()),
+                        evidence_changed=sorted(key for key in current.keys() & previous.keys()
+                                                if set(current[key]) != set(previous[key]))))
+                    reply = invoke(prompt, DRAFT, output_tokens, "conversation_answer")
+                    synthesis_packets[-1]["response_received"] = True
+                    proposed = (Operation.parse(reply["more"][0], len(sources))
+                                if not reply["claims"] and reply["more"] and step == 0 and tool == "search" else None)
+                    if (proposed and proposed.tool == "search"
+                            and proposed.video in {0, plan[0]["video"]}
+                            and normalized_claim(proposed.query) != normalized_claim(plan[0]["query"])):
+                        # Expansion can vary search terms only. It inherits the resolved route and scope.
+                        collect([plan[0] | {"query": proposed.query}])
+                        fresh = playable_rows(engine.store, raw, sources, speech)
+                        rows = list({(item["video_id"], item["id"], item["kind"], item["answer"]): item
+                                     for item in fresh[-8:] + rows}.values())[:18]
+                        answer, selected = local_reply(
+                            [row for row in rows if relevant(row, focus_terms) and named_support([row])], ranges, sources)
+                        continue
+                    with stage("claim_review"):
+                        claims, rejected, review_error = review_claims(reply, aliases, packet, invoke, step, ranking,
+                                                                       claim_budget=claim_budget, query=query,
+                                                                       max_review_bytes=engine.settings.conversation_context_bytes,
+                                                                       targeted_speech=targeted_speech,
+                                                                       allow_review=not review_started)
+                    claim_diagnostics.extend(item | {"draft_attempt": step+1} for item in rejected)
+                    if terminal:
+                        endings = re.compile(r"\b(?:recording|video|session|clip)\s+(?:then\s+)?"
+                                             r"(?:ends?|finishes?|concludes?)\b|\b(?:last|final)\s+(?:frame|shot|screen)\b",re.I)
+                        terminal_ids={row["id"] for row in terminal}
+                        claims=[claim for claim in claims if not endings.search(claim["text"])
+                                or any(aliases[ref]["id"] in terminal_ids for ref in claim["refs"])]
+                    if review_error:
+                        failures.append(provider_failure(review_error, cancelled, "claim_review"))
+                    if tool == "cross_comparison":
+                        claims = [claim for claim in claims if claim["type"]!="inference" or
+                                  len({aliases[ref]["video_id"] for ref in claim["refs"]})>=2]
+                    if tool == "search" and focus_terms:
+                        supported = []
+                        for claim in claims:
+                            cited_rows = [aliases[ref] for ref in claim["refs"]]
+                            if (not visual_location or claim["type"] == "fact") and named_support(cited_rows) and any(
+                                    relevant(row, focus_terms) for row in cited_rows):
+                                supported.append(claim)
+                            else:
+                                claim_diagnostics.append(dict(reason="off_topic_claim"))
+                        claims = supported
+                    if tool in {"speech","search","causal"} and focus_terms and re.match(r"\s*why\b",query,re.I):
+                        focus_claims=[claim for claim in claims if focus_terms & salient_words(claim["text"])
+                                      and re.search(r"\b(?:because|reasons?|caus\w*|so that|need\w*|require\w*|"
+                                                    r"wrong|different|instead|therefore|to (?:avoid|prevent))\b",
+                                                    claim["text"],re.I)]
+                        if focus_claims:
+                            claims = [max(focus_claims, key=lambda claim: len(focus_terms &
+                                          salient_words(claim["text"].split(";")[0])))]
+                    indexed_stories = []
+                    if tool == "stories" and claims:
+                        story_claims = {}
+                        for claim in claims:
+                            anchor = aliases[claim["refs"][0]]
+                            identity = row_identity(anchor)
+                            story_claims.setdefault(identity, (anchor, claim))
+                        # Prefer validated anecdotes, with separately labeled saved candidates when needed.
+                        selected_stories = select_stories([
+                            row | {"story_score": row["story_score"] + 10}
+                            if row_identity(row) in story_claims else row for row in rows],
+                            sources, requested_count(query))
+                        claims = [story_claims[row_identity(row)][1] for row in selected_stories
+                                  if row_identity(row) in story_claims]
+                        indexed_stories = [row for row in selected_stories if row_identity(row) not in story_claims]
+                    if claims:
+                        labels = list(dict.fromkeys(ref for claim in claims for ref in claim["refs"]))
+                        grouped = (sources if full_scope and len(sources) > 1 and re.search(
+                            r"\b(?:separately|each recording|per recording)\b", query, re.I) else None)
+                        if compare_progression:
+                            grouped = overview_sources
+                        shown = format_claims(claims, aliases, story=full_scope and not brief_guide,
+                                              objectives=tool == "relationships",
+                                              group_by_source=grouped, progression_sections=compare_progression)
+                        refs = [aliases[ref] | {"label": ref[1:]} for ref in labels]
+                        covered = {(row["video_id"], row.get("phase")) for row in refs}
+                        if compare_progression:
+                            progression_complete = overview_comparison_covered(claims, aliases, overview_sources)
+                            if progression_complete:
+                                answer, selected = shown, refs
+                            else:
+                                answer += "\n\n## Additional grounded findings\n\n" + shown
+                                used = {row_identity(row) for row in refs}
+                                selected = refs + [row for row in selected if row_identity(row) not in used]
+                        elif full_scope and not brief_guide and not required_coverage <= covered:
+                            answer += "\n\n## Additional grounded findings\n\n" + shown
+                            existing = {(row["video_id"], row["id"], row["start"]) for row in refs}
+                            selected = refs + [row for row in selected
+                                               if (row["video_id"], row["id"], row["start"]) not in existing]
+                            notice = "The saved overview or timeline fills coverage gaps in the provider answer."
+                        else:
+                            answer, selected = shown, refs
+                        if indexed_stories:
+                            answer += "\n\n## Other indexed story candidates\n\n" + "\n\n".join(
+                                row["answer"] for row in indexed_stories)
+                            selected += indexed_stories
+                        if full_scope and not brief_guide and not compare_progression:
+                            closing = missing_closing_evidence(full_rows, refs)
+                            if closing:
+                                closing_text = []
+                                for row in closing:
+                                    prefix = Path(sources[row["video_id"]]["path"]).name + " · " if len(sources) > 1 else ""
+                                    closing_text.append(prefix + row["answer"])
+                                answer += "\n\n## Saved closing evidence\n\n" + "\n\n".join(closing_text)
+                                existing = {row_identity(row) for row in selected}
+                                selected = selected + [row for row in closing if row_identity(row) not in existing]
+                                notice = " ".join(filter(None, (notice, "Saved closing evidence fills a gap in the generated answer.")))
+                        # Provider uncertainty is free prose, so it cannot introduce an unreviewed claim.
+                        uncertainty, mode = "", "deepseek"
+                        if any(item["reason"] in {"review_missing", "review_unavailable", "review_pass_used", "duplicate_review",
+                                                 "review_budget_unreviewed"}
+                               for item in rejected):
+                            notice = " ".join(filter(None, (notice, "Some generated claims could not be verified.")))
+                        elif any(item.get("state") != "retained" for item in rejected) and not notice:
+                            notice = "Some generated claims were excluded. See claim diagnostics for the reasons."
+                        break
+                    failure = dict(phase="synthesis", reason="citation_validation",
+                                   detail=("The draft returned no claims." if not reply["claims"]
+                                           else "No generated claim satisfied evidence and review requirements."),
+                                   draft_attempt=step+1)
+                    failures.append(failure)
+                    # A second draft may use the one review pass if the first did not need it.
+                    if not review_error and step == 0 and attempts < 3 and budget.remaining() >= 1:
+                        correction = "Return only facts with a valid ID and exact text from that record."
+                        if targeted_speech and not scope_limited and use_cloud_speech:
+                            anchors = retry_speech_anchors or native_anchors or rows[:4]
+                            expanded = playable_rows(engine.store, original_dialogue(
+                                engine.store, sources, anchors, query,
+                                per_passage=5 if semantic_anchors else None), sources, speech)
+                            known = {row_identity(row) for row in rows}
+                            additions = [row for row in expanded if row_identity(row) not in known]
+                            rows = additions[:10] + rows[:14]
+                            correction = ("Use actual native passages to answer the question. Omit incomplete "
+                                          "clauses and lines that only mention the topic. Cite packet IDs.")
+                        continue
+                    notice = "DeepSeek fallback (citation_validation). Showing the grounded local answer."
+                    break
+                except (ModelError, ConfigurationError, QueryStopped) as error:
+                    failure = provider_failure(error, cancelled, "synthesis")
+                    failures.append(failure)
+                    if (step == 0 and failure["reason"] in {"malformed_output", "output_limit"}
+                            and budget.remaining() >= 1):
+                        if failure["reason"] == "output_limit" and compare_progression:
+                            compact_packet = knowledge_context(engine.store, overview_sources, primary, use_cloud_speech,
+                                query, digest_limit, include_summaries=False, overview_digest=True)
+                            knowledge_metrics = compact_packet[3]
+                            claim_budget = min(claim_budget, 2*len(overview_sources))
+                            output_tokens = min(3200, output_tokens+500)
+                            correction = ("Use one short recap per recording and one short cited comparison per "
+                                          "transition. Keep all requested sections and finish the JSON envelope.")
+                        else:
+                            correction = "Return exact, cited extracts in the requested JSON envelope."
+                        continue
+                    notice = "DeepSeek fallback (" + failure["reason"] + "). Showing the grounded local answer."
+                    break
+        if ranking:
+            from .editorial_concepts import (concept_rows, cut_identity, distinct_editorial, duration_batches,
+                                             editorial_count_notice, final_clips, review_counts)
+
+            requested = ranking["requested"]
+            from .project_discovery import diversify_discovery_rows
+            if clip_spec is None:
+                rows = diversify_discovery_rows(rows, {sid: source["duration"] for sid, source in sources.items()}, query)
+            preparation_limit = min(12, 3*requested + 2) if clip_spec is None else min(8, 2*requested + 2)
+            prepared = editorial_selection(rows, preparation_limit, engine.store)
+            if clip_spec is not None:
+                prepared = [row for row in prepared if (cut := row.get("recommended_clip"))
+                            and cut["video_id"] in sources and clip_spec.accepts(
+                                cut["start"],cut["end"],sources[cut["video_id"]]["duration"])]
+            # Duration windows are already non-overlapping. Do not discard whole
+            # discussions based on similarity of just their three anchor excerpts.
+            # Compare the reviewed concepts instead.
+            eligible = []
+            for row in prepared:
+                if clip_spec is not None or distinct_editorial(row, eligible):
+                    eligible.append(row)
+            visual_editorial = clip_spec is None and (CLIP_ENDINGS.search(query) or
+                            re.search(r"\b(?:visual(?:ly)?|visible|scenes?)\b", query, re.I))
+            concepts, rejected = [], []
+            frame_rejections = set()
+            if available and eligible and budget.remaining() and not cancelled.is_set():
+                try:
+                    if visual_editorial:
+                        from .reaction_verification import verify_editorial_frames
+
+                        # Continue into a second bounded wave if earlier cuts were rejected.
+                        for offset in range(0, min(len(eligible), 8), 4):
+                            if len(concepts) >= requested or budget.remaining() < 8:
+                                break
+                            before = len(profile.calls)
+                            try:
+                                verified = verify_editorial_frames(
+                                    engine.store, engine.reasoner, sources, eligible[offset:offset+4], query, budget,
+                                    observe_rejected=lambda row: frame_rejections.add(cut_identity(row)))
+                            finally:
+                                attempts += sum(call["kind"] == "editorial_visual_verification"
+                                                for call in profile.calls[before:])
+                            ideas, skipped = concept_rows(engine.store, verified, query,
+                                                         requested-len(concepts), False, invoke,
+                                                         repair_review=repair_editorial_review)
+                            rejected.extend(skipped)
+                            concepts.extend(ideas)
+                    elif clip_spec is not None:
+                        # Review several full packets in two model calls where they fit.
+                        # Never truncate a cut or mix references between cut IDs.
+                        for batch, packet in duration_batches(engine.store, eligible[:8], use_cloud_speech,
+                                                              engine.settings.conversation_context_bytes):
+                            if len(concepts) >= requested or budget.remaining() <= 1:
+                                break
+                            ideas, skipped = concept_rows(engine.store, batch, query, requested-len(concepts),
+                                use_cloud_speech, invoke, context_bytes=engine.settings.conversation_context_bytes,
+                                packet=packet, repair_review=repair_editorial_review)
+                            rejected.extend(skipped)
+                            concepts.extend(ideas)
+                    else:
+                        for offset in range(0, min(len(eligible), 12), 6):
+                            if len(concepts) >= requested or budget.remaining() < 4:
+                                break
+                            ideas, skipped = concept_rows(engine.store, eligible[offset:offset+6], query,
+                                                          requested-len(concepts), use_cloud_speech, invoke,
+                                                          repair_review=repair_editorial_review)
+                            rejected.extend(skipped)
+                            concepts.extend(ideas)
+                except (ModelError, ConfigurationError, QueryStopped, OSError, ValueError) as error:
+                    failures.append(provider_failure(error,cancelled,"editorial_review"))
+            claim_diagnostics.extend(rejected)
+            denied = frame_rejections | {item["cut"] for item in rejected if item.get("state") != "unreviewed"}
+            selected, _, editorial_complete = final_clips(
+                concepts, sources, requested, rejected=denied,
+                execution=execution, spec=clip_spec,
+                bounds=(lambda source: execution_bounds(execution, source, focus)) if execution else None)
+            editorial_review = review_counts(eligible, concepts, denied, selected)
+            if selected:
+                mode = "deepseek"
+                if clip_spec is not None:
+                    notice = "Duration and scope checked; editorial concepts reviewed against indexed speech. Audiovisual continuity still requires playback review."
+            else:
+                answer = "The available evidence does not establish a reviewed cut that meets this request."
+            if selected:
+                parts = []
+                for row in selected:
+                    text = "## " + (row.get("title") or "Indexed moment") + "\n\n" + row["answer"]
+                    if row.get("hook"):
+                        label = "Suggested hook (written)" if row.get("hook_kind") == "editorial_copy" else "Indexed excerpt"
+                        text += "\n\n" + label + " · " + row["hook"]
+                    if row.get("why"):
+                        text += "\n\nWhy it works · " + row["why"]
+                    if row.get("payoff"):
+                        text += "\n\nPayoff · " + row["payoff"]
+                    if row.get("angle"):
+                        text += "\n\nSuggested angle · " + row["angle"]
+                    parts.append(text)
+                answer = "\n\n".join(parts)
+            count_notice = editorial_count_notice(requested, len(selected), reviewed=True)
+            if count_notice:
+                notice = " ".join(filter(None, (notice, count_notice)))
+                answer = count_notice + "\n\n" + answer
+            ranking = ranking | {"returned": len(selected)}
+        cited = selected + ([aliases[ref] for claim in claims for ref in claim["refs"]] if claims else [])
+        validate = check_result(cited, list(overview_sources) if full_scope else [],
+                                attempts > 0 or mode == "deepseek", focus)
+        if ranking:
+            ranking = ranking | {"selected_distribution": distribution(
+                selected, {sid: source["duration"] for sid, source in sources.items()})}
+        outcome = "clarification_required" if tool == "clarify" else None
+        if compare_progression and selected and not progression_complete:
+            outcome = "partial"
+        if selected and (tool == "occurrences" or
+                         tool == "sequence" and {row["sequence_phase"] for row in selected} != {"Before", "During", "After"}
+                         or tool == "episode_plan" and not editorial_complete
+                         or tool == "events" and (mode != "deepseek" or events_found < desired
+                            or execution.temporal_context and any(
+                                {row["sequence_phase"] for row in selected if row["event_index"] == index}
+                                != {"Before", "During", "After"} for index in range(1, events_found+1)))):
+            outcome = "partial"
+        if targeted_speech and mode == "local" and any(item["phase"] == "synthesis" for item in failures):
+            if any(item["reason"] == "non_answer" for item in claim_diagnostics):
+                selected = []
+                answer = "The retrieved passages did not establish an answer to this question."
+                outcome = "insufficient_evidence"
+            elif selected:
+                answer = "Partial indexed context. The available excerpts did not establish a complete answer.\n\n" + answer
+                outcome = "partial"
+        elif targeted_speech and mode == "deepseek" and selected and synthesis_packets:
+            published_attempt = synthesis_packets[-1]["attempt"]
+            if any(item["reason"] == "non_answer" and item.get("draft_attempt") == published_attempt
+                   for item in claim_diagnostics):
+                outcome = "partial"
+        if ranking and selected and not editorial_complete:
+            outcome = "partial"
+        if clock_visual and selected and all(row["kind"] != "sampled_frame_observation" for row in selected):
+            outcome = "partial"
+        if selected and (all(row["kind"] == "screen_text" for row in selected) or
+                         tool == "visual_comparison" and any(row["kind"] == "screen_text" for row in selected)):
+            outcome = "partial"
+        if tool == "reactions" and selected and all(row["kind"] != "verified_event" for row in selected):
+            outcome = "partial"
+        if compare_regions and selected:
+            if not all(any(row["video_id"] == bounds["video_id"] and
+                           bounds["start"] <= row["start"] < row["end"] <= bounds["end"]
+                           for row in selected) for bounds in ranges):
+                outcome = "partial"
+                notice = " ".join(filter(None, (notice, "The cited evidence covers only part of the requested comparison.")))
+        compared_targets = {item.get("comparison_target") for item in selected}
+        missing_targets = tool == "visual_comparison" and selected and any(
+            target not in compared_targets for target in plan[0]["targets"])
+        selection_state = typed_plan.sufficiency(selected, limited=not budget.remaining())
+        if ranking and len(selected) < ranking["requested"]:
+            selection_state = "budget_exhausted" if not budget.remaining() else "insufficient"
+        if missing_targets or comparison_missing(query, sources, selected) or (
+                tool=="cross_comparison" and selected and selection_state=="insufficient"):
+
+            outcome = "partial"
+            limitation = "The available evidence does not cover all sides of the comparison."
+            notice = " ".join(filter(None, (notice, limitation)))
+            answer = limitation + "\n\n" + answer
+        payment_failures = [failure for failure in failures if failure["reason"] == "http_402"
+                            or "HTTP 402" in failure.get("detail", "")]
+        for failure in payment_failures:
+            failure.update(reason="http_402", status=402)
+        if payment_failures:
+            if not selected and outcome is None:
+                answer = "DeepSeek is unavailable because the provider reports insufficient account balance. The local index did not resolve this question."
+                outcome = "temporarily_unavailable"
+            notice = " ".join(filter(None, (notice, "DeepSeek account balance is unavailable for inference.")))
+        result = dict(query=query, answer=answer, findings=selected, ranges=ranges, uncertainty=uncertainty,
+                      mode=mode, notice=notice, cached=False, tools=used_tools, attempts=attempts,
+                      failures=failures, claim_diagnostics=claim_diagnostics, claims=[] if ranking else claims, ranking=ranking,
+                      knowledge_context=knowledge_metrics, visual_investigation=visual_investigation, outcome=outcome,
+                      editorial_review=editorial_review,
+                      evidence_plan=dict(tasks=[op.tool for op in typed_plan.operations],channels=typed_plan.channels,
+                                         modalities=typed_plan.modalities,verification=typed_plan.verification,
+                                         sufficiency=selection_state,
+                                         **({"execution": dict(objective=execution.objective, tool=tool, origin=execution.origin,
+                                                               source_ids=list(execution.source_ids), reach=execution.reach,
+                                                               required=list(execution.required), excluded=list(execution.excluded),
+                                                               channels=list(execution.channels), count=execution.count,
+                                                               count_min=execution.count_min, count_max=execution.count_max,
+                                                               timing=execution.timing, distinct=execution.distinct,
+                                                               chronological=execution.chronological,
+                                                               non_overlap=execution.non_overlap,
+                                                               disposition=execution.disposition)} if execution else {}),
+                                         **({"clip_duration":clip_spec.public()} if clip_spec else {})),
+                      reaction_verification=reaction_trace, synthesis_packets=synthesis_packets,
+                      event_candidate_batches=event_candidate_batches,
+                      provider_usage=profile.metrics(), elapsed_seconds=round(perf_counter()-started, 3))
+        if (persist and selected and outcome is None and not failures and not cancelled.is_set()
+                and budget.remaining() and (not available or mode == "deepseek")):
+            with engine.store.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                validate(db)
+                db.execute("INSERT OR REPLACE INTO conversational_cache(project,key,body) VALUES (?,?,?)",
+                           (project, cache_key, encode(result)))
+                db.execute("""DELETE FROM conversational_cache WHERE project=? AND key NOT IN
+                              (SELECT key FROM conversational_cache WHERE project=? ORDER BY rowid DESC LIMIT 128)""",
+                           (project, project))
+        if evaluation_trace is not None:
+            result["evaluation_trace"] = evaluation_trace
+        return result

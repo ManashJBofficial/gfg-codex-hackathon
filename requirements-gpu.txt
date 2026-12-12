@@ -1,0 +1,9 @@
+# Optional NVIDIA acceleration. CPU operation is the default and does not need
+# these packages. Do not install an ONNX Runtime GPU wheel alongside the CPU
+# onnxruntime in requirements.txt; replace it only after revalidating CLIP.
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cudnn-cu12==9.29.0.40
+nvidia-cuda-runtime-cu12==12.9.79
+nvidia-cuda-nvrtc-cu12==12.9.86
+# Optional, mutually exclusive with the CPU wheel:
+# onnxruntime-gpu==1.32.0

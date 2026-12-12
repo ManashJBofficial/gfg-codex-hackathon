@@ -1,0 +1,340 @@
+"""Bounded project chat and real MCP stdio smoke against a synthetic dashboard."""
+import asyncio
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import site
+import socket
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+from time import monotonic, sleep
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+import uvicorn
+
+from backend.app import create_app
+from backend.config import DATA_ROOT, ConfigurationError, DEEPSEEK_MODEL, DEEPSEEK_URL, DEEPSEEK_VERSION, ROOT, Settings, US, encode
+from backend.engine import Engine
+from backend.store import Store, add_text
+from test_ingestion import Encoder
+
+
+class Task5Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = TemporaryDirectory(dir=DATA_ROOT, prefix="task5-")
+        cls.addClassCleanup(temporary.cleanup)
+        cls.root = Path(temporary.name)
+        cls.files = []
+        for color in ("red", "blue", "green"):
+            file = cls.root / (color + ".mp4")
+            subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+                            f"color={color}:size=160x90:rate=10:d=6", "-c:v", "libx264", "-threads", "1",
+                            "-an", str(file)], check=True, timeout=12)
+            cls.files.append(file)
+
+    def settings(self, filename):
+        return Settings(database=self.root / (filename + ".sqlite3"), observation_seconds=2, chunk_seconds=2,
+                        provider="deepseek", cloud_enabled=True, reasoner_url=DEEPSEEK_URL, reasoner_model=DEEPSEEK_MODEL,
+                        reasoner_version=DEEPSEEK_VERSION, api_key="synthetic-fixture-key", timeout=2)
+
+    @contextmanager
+    def dashboard(self, settings):
+        engine = Engine(settings, encoder=Encoder())
+        with (patch("backend.app.Engine", return_value=engine),
+              patch.object(engine.reasoner, "infer", side_effect=AssertionError("Provider call in a local fixture")),
+              TestClient(create_app(settings), base_url="http://127.0.0.1") as client):
+            yield engine, client
+
+    def wait_video(self, client, sid):
+        deadline = monotonic() + 9
+        while monotonic() < deadline:
+            source = client.get("/api/sources/" + sid).json()
+            if source["status"] == "complete" and source["audio_status"] == "silent":
+                return
+            sleep(.04)
+        self.fail("Synthetic video failed to complete its local stages.")
+
+    def populate(self, engine, client):
+        project = client.post("/api/projects", json={"name": "Studio", "automatic_reasoning": False}).json()["id"]
+        isolated = client.post("/api/projects", json={"name": "Private studio", "automatic_reasoning": False}).json()["id"]
+        route = f"/api/projects/{project}"
+
+        def import_video(target, path):
+            response = client.post(target + "/import", json={"paths": [str(path)]})
+            self.assertEqual(response.status_code, 202, response.text)
+            self.assertEqual(response.json()["errors"], [])
+            sid = response.json()["videos"][0]["id"]
+            self.wait_video(client, sid)
+            return sid
+
+        first = import_video(route, self.files[0])
+        prior = engine.store.view(first)["coverage"]["anchors"]
+        second = import_video(route, self.files[1])
+        other = import_video(f"/api/projects/{isolated}", self.files[2])
+        self.assertEqual(engine.store.view(first)["coverage"]["anchors"], prior)
+        self.assertEqual(client.put(route + "/order", json={"video_ids": [first, second]}).status_code, 204)
+
+        def observation(db, video, at, text):
+            frame = db.execute("SELECT id,time,pts,time_base FROM frame WHERE source=? ORDER BY ABS(time-?) LIMIT 1",
+                               (video, at*US)).fetchone()
+            eid = video + "-view-" + str(at)
+            body = dict(environment="Studio", visible_entities=[], activities=[], events=[text], state_changes=[],
+                        progression=text, evidence=[dict(frame) | {"kind": "frame", "image_url": "/api/evidence/" + frame["id"]}],
+                        uncertainty="")
+            db.execute("INSERT INTO observation VALUES (?,?,?,?,?,?,?)",
+                       (eid, video, at*US, (at+2)*US, encode(body), "fixture", "active"))
+            add_text(db, "observation", video, eid, at*US, (at+2)*US, text)
+            return eid
+
+        def transcript(db, video, start, text):
+            eid = video + "-speech-" + str(start)
+            db.execute("INSERT INTO transcript VALUES(?,?,?,?,?,?,?)",
+                       (eid, video, 1, start*US, (start+1)*US, text, "{}"))
+            add_text(db, "transcript", video, eid, start*US, (start+1)*US, text)
+
+        with engine.store.connect() as db:
+            for sid in (first, second, other):
+                db.execute("UPDATE source SET context_version='active' WHERE id=?", (sid,))
+            first_view = observation(db, first, 0, "The studio monitor switches on.")
+            observation(db, first, 2, "The crate is moved behind the counter.")
+            observation(db, second, 2, "Beacon BX-17 was installed.")
+            observation(db, second, 4, "The crate is moved behind the counter.")
+            observation(db, other, 0, "A secret studio monitor switches on.")
+            transcript(db, first, 0, "We plan to install beacon BX-17.")
+            transcript(db, first, 4, "We need to repair panel PX-22.")
+            transcript(db, second, 0, "The private passphrase is jasmine cactus.")
+        ready = client.get(route + "/context")
+        self.assertEqual(ready.status_code, 200, ready.text)
+        self.assertTrue(any(link["state"] == "supported" for link in ready.json()["relationships"]))
+        self.assertTrue(ready.json()["unresolved"])
+        return project, isolated, first, second, other, first_view
+
+    def test_chat_discovery_restart_and_cloud_scope(self):
+        settings = self.settings("chat")
+        with self.dashboard(settings) as (engine, client):
+            project, isolated, first, second, other, original = self.populate(engine, client)
+            route = f"/api/projects/{project}"
+            result = client.post(route + "/query", json={"query": "Find the studio monitor."}).json()
+            self.assertEqual({item["video_id"] for item in result["findings"]}, {first})
+            chat = client.post(route + "/conversations", json={"name": "Studio edit", "scope": "project"}).json()
+            suffix = "/conversations/" + chat["id"]
+
+            def ask(text, **values):
+                response = client.post(route + suffix + "/messages", json={"text": text, **values})
+                self.assertEqual(response.status_code, 201, response.text)
+                return response.json()
+
+            with engine.store.connect() as db:
+                db.execute("UPDATE source SET status='indexing' WHERE id=?", (second,))
+            try:
+                self.assertTrue(client.get("/api/sources/" + first).json()["readiness"]["conversation"]["ready"])
+                self.assertFalse(client.get("/api/sources/" + second).json()["readiness"]["conversation"]["ready"])
+                self.assertEqual(client.post(route + "/ask", json={"query": "Find the studio monitor.",
+                    "scope": "project", "video_ids": []}).status_code, 409)
+                self.assertEqual(client.post(route + "/ask", json={"query": "Find the studio monitor.",
+                    "scope": "video", "video_ids": [first]}).status_code, 200)
+            finally:
+                with engine.store.connect() as db:
+                    db.execute("UPDATE source SET status='complete' WHERE id=?", (second,))
+            first_turn = ask("Find the studio monitor.")
+            cite = first_turn["assistant"]["citations"][0]
+            self.assertEqual(cite["video_id"], first)
+            self.assertEqual(client.get(cite["playback"], headers={"Range": "bytes=0-23"}).status_code, 206)
+            follow = ask("What happened after that?")
+            self.assertEqual(follow["assistant"]["mode"], "timeline")
+            self.assertEqual(follow["assistant"]["citations"][0]["start"], 2*US)
+            outcome = ask("Where was beacon BX-17 installed?")
+            matches = outcome["assistant"]["citations"]
+            index = next(i for i, item in enumerate(matches) if item["video_id"] == second)
+            completion = ask("Did they eventually complete it?", anchor={"turn": outcome["turn"], "index": index})
+            self.assertEqual(completion["assistant"]["relationships"][0]["state"], "supported")
+            self.assertEqual({ref["video_id"] for ref in completion["assistant"]["citations"]}, {first, second})
+            earlier = ask("Show me the earlier discussion.", anchor={"turn": outcome["turn"], "index": index})
+            self.assertEqual(earlier["assistant"]["mode"], "earlier_discussion")
+            self.assertEqual({cite["video_id"] for cite in earlier["assistant"]["citations"]}, {first, second})
+            similar = ask("Find similar moments in other recordings.", anchor={"turn": follow["turn"], "index": 0})
+            self.assertEqual({ref["video_id"] for ref in similar["assistant"]["citations"]}, {second})
+            found = client.get(route + "/discovery").json()
+            self.assertTrue(found["short_form"] and found["narrative_sequences"])
+            self.assertTrue(all(item["answer"] and item["citations"] for item in found["suggested_questions"]))
+            self.assertTrue(all(item["kind"] == "editorial_candidate" for item in found["short_form"]))
+            self.assertEqual(client.get(f"/api/projects/{isolated}" + suffix).status_code, 404)
+            self.assertEqual(client.post(f"/api/projects/{isolated}" + suffix + "/messages",
+                                         json={"text": "Tell me about the previous answer."}).status_code, 404)
+            self.assertEqual(client.patch(route + suffix, json={"name": "Review notes"}).json()["name"], "Review notes")
+            self.assertEqual(len(client.get(route + suffix + "?limit=2").json()["turns"]), 2)
+            self.assertEqual(client.get(route + suffix + "?limit=2").json()["next_before"], 5)
+            self.assertEqual({row["video_id"] for row in client.get(route + "/queue").json()}, {first, second})
+            with engine.store.connect() as db:
+                db.execute("DELETE FROM observation WHERE id=?", (original,))
+            archived = client.get(route + suffix).json()["turns"][0]["assistant"]
+            self.assertTrue(archived["stale"])
+            self.assertEqual(archived["citations"], [])
+            scope = dict(endpoint=DEEPSEEK_URL, model=DEEPSEEK_MODEL, version=DEEPSEEK_VERSION)
+            first_source = engine.store.source(first)
+            with self.assertRaises(ConfigurationError):
+                engine.reasoner.authorize(first_source, {"frames", "context"})
+            self.assertEqual(client.post("/api/sources/" + first + "/consent",
+                                         json=scope | {"modalities": ["frames", "context"]}).status_code, 202)
+            engine.reasoner.authorize(first_source, {"frames", "context"})
+            privacy = client.get("/api/sources/" + first + "/privacy").json()
+            self.assertEqual(privacy["authorized"], dict(frames=True, context=True, transcripts=False))
+            with self.assertRaises(ConfigurationError):
+                engine.reasoner.authorize(first_source, {"transcripts"})
+            with self.assertRaises(ConfigurationError):
+                engine.reasoner.authorize(engine.store.source(other), {"frames", "context"})
+
+        with self.dashboard(settings) as (_, restarted):
+            history = restarted.get(route + suffix).json()
+            self.assertEqual(history["name"], "Review notes")
+            self.assertEqual(len(history["turns"]), 6)
+            self.assertEqual(history["turns"][1]["user"]["text"], "What happened after that?")
+            self.assertEqual(history["turns"][3]["assistant"]["mode"], "completion")
+
+    def test_existing_trigger_upgrade_supports_repeated_fusion_checkpoints(self):
+        settings = self.settings("trigger")
+        old = Store(settings.database)
+        with old.connect() as db:
+            db.execute("DELETE FROM dashboard_migration WHERE name='knowledge_trigger_guard_v2'")
+            db.execute("DROP TRIGGER knowledge_multimodal_update")
+            db.execute("""CREATE TRIGGER knowledge_multimodal_update AFTER UPDATE ON multimodal
+                          BEGIN INSERT OR IGNORE INTO knowledge_dirty VALUES (NEW.source); END""")
+            db.execute("""INSERT INTO source(id,path,fingerprint,size,mtime_ns,origin,duration,streams,video_stream,
+                          visual_version,encoder,context_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       ("legacy", "fixture", "hash", 0, 0, 0, US, "[]", 0, "visual", "encoder", "active"))
+        old.save_multimodal(old.source("legacy"), {"version": 1})
+        upgraded = Store(settings.database)
+        upgraded.save_multimodal(upgraded.source("legacy"), {"version": 2})
+        updated = upgraded.source("legacy")["revision"]
+        upgraded.save_multimodal(upgraded.source("legacy"), {"version": 2})
+        self.assertEqual(upgraded.source("legacy")["revision"], updated)
+        self.assertEqual(upgraded.multimodal("legacy", "active"), {"version": 2})
+        with upgraded.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM knowledge_dirty WHERE source='legacy'").fetchone()[0], 1)
+
+    @contextmanager
+    def running_http(self, settings):
+        engine = Engine(settings, encoder=Encoder())
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(create_app(settings), log_level="error", timeout_graceful_shutdown=3))
+        worker = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        with (patch("backend.app.Engine", return_value=engine),
+              patch.object(engine.reasoner, "infer", side_effect=AssertionError("Unexpected provider call"))):
+            worker.start()
+            try:
+                deadline = monotonic() + 8
+                while not server.started and monotonic() < deadline:
+                    sleep(.04)
+                self.assertTrue(server.started, "Loopback fixture failed to start.")
+                yield engine, f"http://127.0.0.1:{port}/api"
+            finally:
+                server.should_exit = True
+                worker.join(6)
+                listener.close()
+                self.assertFalse(worker.is_alive())
+
+    def test_real_mcp_stdio_tools_no_writes_and_recipient_scope(self):
+        settings = self.settings("mcp")
+        with self.dashboard(settings) as (engine, client):
+            project, isolated, first, second, other, _ = self.populate(engine, client)
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        with self.running_http(settings) as (engine, url):
+            grant_path = self.root / "agent-grant.json"
+            grant = dict(recipient="synthetic-local-agent", projects=[project], sources={
+                sid: dict(fingerprint=engine.store.source(sid)["fingerprint"], modalities=modalities)
+                for sid, modalities in ((first, ["findings", "context", "transcripts"]),
+                                        (second, ["findings", "context"]), (other, ["findings", "context"]))
+            })
+
+            def save_grant():
+                grant_path.write_text(json.dumps(grant), encoding="utf-8")
+
+            def snapshot():
+                with engine.store.connect() as db:
+                    return [(table, [tuple(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")])
+                            for table in ("source", "observation", "transcript", "verification", "investigation",
+                                          "project_relation", "project_knowledge_summary", "conversation_turn")]
+
+            parameters = StdioServerParameters(command=sys.executable, args=["-B", str(ROOT / "scripts/mcp_stdio.py")],
+                cwd=str(ROOT), env=dict(VIDEO_MCP_URL=url, VIDEO_MCP_RECIPIENT=grant["recipient"],
+                                        VIDEO_MCP_GRANT=str(grant_path)))
+            # Finish the asynchronous projection before measuring writes caused by MCP calls.
+            engine.project_knowledge.refresh(project)
+            engine.project_knowledge.refresh(isolated)
+            prior = snapshot()
+
+            async def smoke():
+                async with stdio_client(parameters) as (reader, writer):
+                    async with ClientSession(reader, writer) as session:
+                        await session.initialize()
+
+                        async def call(name, **arguments):
+                            result = await session.call_tool(name, arguments)
+                            self.assertFalse(result.isError, result.content)
+                            return result
+
+                        def payload(result):
+                            return result.structuredContent or json.loads(result.content[0].text)
+
+                        reported = {tool.name: tool for tool in (await session.list_tools()).tools}
+                        self.assertEqual(set(reported), {"list_projects", "list_videos", "get_context",
+                                                         "search_moments", "get_evidence"})
+                        self.assertTrue(all(tool.annotations.readOnlyHint for tool in reported.values()))
+                        self.assertEqual(payload(await call("list_projects"))["status"], "consent_required")
+                        save_grant()
+                        listed = payload(await call("list_projects"))
+                        self.assertEqual([item["id"] for item in listed["projects"]], [project])
+                        videos = payload(await call("list_videos", project_id=project))
+                        self.assertEqual({item["id"] for item in videos["videos"]}, {first, second})
+                        self.assertNotIn("transcript_segments", next(item for item in videos["videos"]
+                                                                    if item["id"] == second)["coverage"])
+                        self.assertEqual(payload(await call("list_videos", project_id=isolated))["status"], "consent_required")
+                        context = payload(await call("get_context", project_id=project, focus_video_id=second,
+                                                     focus_start_us=2*US, focus_end_us=4*US))
+                        self.assertTrue(any(link["kind"] == "fulfillment" and link["state"] == "supported"
+                                            for link in context["project_context"]["relationships"]))
+                        self.assertNotIn("jasmine cactus", json.dumps(context))
+                        with engine.store.connect() as db:
+                            db.execute("UPDATE source SET status='indexing' WHERE id=?", (second,))
+                        try:
+                            blocked = payload(await call("get_context", project_id=project))
+                            self.assertEqual(blocked["status"], "processing")
+                            self.assertEqual([row["source_id"] for row in blocked["blocked"]], [second])
+                        finally:
+                            with engine.store.connect() as db:
+                                db.execute("UPDATE source SET status='complete' WHERE id=?", (second,))
+                        speech = payload(await call("search_moments", project_id=project,
+                                                     question="What was said about installing beacon BX-17?"))
+                        self.assertNotIn(other, json.dumps(speech))
+                        self.assertTrue(any(hit["kind"] == "transcript" for group in speech["results"]
+                                            for hit in group["intervals"]))
+                        masked = payload(await call("search_moments", project_id=project, scope="video", video_id=second,
+                                                      question="What was said about the jasmine cactus?"))
+                        self.assertTrue(all(not row["intervals"] for row in masked["results"]))
+                        search = payload(await call("search_moments", project_id=project, scope="video", video_id=first,
+                                                     question="Find the studio monitor."))
+                        hit = search["results"][0]["intervals"][0]
+                        arguments = dict(finding_id=hit["finding_id"], evidence_id=hit["evidence_ids"][0], include_image=True)
+                        evidence = payload(await call("get_evidence", **arguments))
+                        self.assertEqual(evidence["source_id"], first)
+                        self.assertEqual(evidence["image_status"], "consent_required")
+                        self.assertIsInstance(evidence["pts"], int)
+                        grant["sources"][first]["modalities"].append("frames")
+                        save_grant()
+                        image = await call("get_evidence", **arguments)
+                        self.assertTrue(any(block.type == "image" for block in image.content))
+                        del grant["sources"][first]
+                        save_grant()
+                        self.assertEqual(payload(await call("get_evidence", **arguments))["status"], "consent_required")
+
+            asyncio.run(asyncio.wait_for(smoke(), timeout=28))
+            self.assertEqual(snapshot(), prior)

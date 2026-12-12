@@ -1,0 +1,747 @@
+{
+  "source": "phase1-prototype-full-v3.json; captured synthetic responses",
+  "cases": [
+    {
+      "id": "plan-059",
+      "query": "Pick 3 edits for a 90-second maximum runtime across the whole set.",
+      "context": {
+        "scope": "current"
+      },
+      "raw": {
+        "intent": "editorial",
+        "scope": "project",
+        "required_modalities": [],
+        "optional_modalities": [
+          "visual",
+          "speech",
+          "audio"
+        ],
+        "excluded_modalities": [],
+        "reach": "whole_scope",
+        "channels": [
+          "observations",
+          "events",
+          "visual",
+          "transcript_fts",
+          "audio_events"
+        ],
+        "source_ordinals": [],
+        "reference": 0,
+        "count": 3,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "none",
+        "each_mode": "none",
+        "total_mode": "strict",
+        "distinct": true,
+        "chronological": false,
+        "non_overlap": true,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": -1,
+        "each_max": -1,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": 90,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-064",
+      "query": "Pick two edits. Stop any one at twenty seconds, with all cuts under or equal to thirty seconds.",
+      "context": {
+        "scope": "current"
+      },
+      "raw": {
+        "intent": "editorial",
+        "scope": "current",
+        "required_modalities": [],
+        "optional_modalities": [
+          "visual",
+          "speech",
+          "audio"
+        ],
+        "excluded_modalities": [],
+        "reach": "targeted",
+        "channels": [
+          "observations",
+          "events",
+          "source_units"
+        ],
+        "source_ordinals": [],
+        "reference": 0,
+        "count": 2,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "none",
+        "each_mode": "approximate",
+        "total_mode": "none",
+        "distinct": true,
+        "chronological": false,
+        "non_overlap": false,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": -1,
+        "each_max": 30,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": -1,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-069",
+      "query": "Suggest one long-form episode excerpt between two and five minutes.",
+      "context": {
+        "scope": "current"
+      },
+      "raw": {
+        "intent": "editorial",
+        "scope": "current",
+        "required_modalities": [],
+        "optional_modalities": [
+          "visual",
+          "speech",
+          "audio"
+        ],
+        "excluded_modalities": [],
+        "reach": "targeted",
+        "channels": [
+          "observations",
+          "events",
+          "transcript_fts",
+          "transcript_dense",
+          "source_units",
+          "native_interval"
+        ],
+        "source_ordinals": [],
+        "reference": 0,
+        "count": 1,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "none",
+        "each_mode": "none",
+        "total_mode": "none",
+        "distinct": false,
+        "chronological": false,
+        "non_overlap": false,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": 120,
+        "each_max": 300,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": -1,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-070",
+      "query": "Pick a single continuous two-to-five-minute chapter I can publish.",
+      "context": {
+        "scope": "current"
+      },
+      "raw": {
+        "intent": "editorial",
+        "scope": "current",
+        "required_modalities": [
+          "visual",
+          "speech"
+        ],
+        "optional_modalities": [
+          "audio"
+        ],
+        "excluded_modalities": [],
+        "reach": "whole_scope",
+        "channels": [
+          "observations",
+          "events",
+          "transcript_fts",
+          "source_units",
+          "native_interval"
+        ],
+        "source_ordinals": [],
+        "reference": 0,
+        "count": 1,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "none",
+        "each_mode": "none",
+        "total_mode": "none",
+        "distinct": false,
+        "chronological": false,
+        "non_overlap": false,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": 120,
+        "each_max": 300,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": -1,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-071",
+      "query": "I want one self-contained cut of at least 120 seconds and no more than five minutes.",
+      "context": {
+        "scope": "current"
+      },
+      "raw": {
+        "intent": "editorial",
+        "scope": "current",
+        "required_modalities": [],
+        "optional_modalities": [
+          "visual",
+          "speech",
+          "audio"
+        ],
+        "excluded_modalities": [],
+        "reach": "targeted",
+        "channels": [
+          "observations",
+          "events",
+          "visual",
+          "ordered_frames",
+          "transcript_fts",
+          "transcript_dense",
+          "source_units",
+          "native_interval",
+          "audio_events"
+        ],
+        "source_ordinals": [],
+        "reference": 0,
+        "count": 1,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "none",
+        "each_mode": "none",
+        "total_mode": "strict",
+        "distinct": false,
+        "chronological": false,
+        "non_overlap": false,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": -1,
+        "each_max": -1,
+        "each_preferred": -1,
+        "total_min": 120,
+        "total_max": 300,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-081",
+      "query": "Compare the closing shots across all recordings in this project.",
+      "context": {
+        "scope": "project"
+      },
+      "raw": {
+        "intent": "compare",
+        "scope": "project",
+        "required_modalities": [
+          "visual"
+        ],
+        "optional_modalities": [
+          "speech",
+          "audio"
+        ],
+        "excluded_modalities": [],
+        "reach": "whole_scope",
+        "channels": [
+          "visual",
+          "ordered_frames",
+          "observations"
+        ],
+        "source_ordinals": [],
+        "reference": 0,
+        "count": 0,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "ending",
+        "each_mode": "none",
+        "total_mode": "none",
+        "distinct": false,
+        "chronological": false,
+        "non_overlap": false,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": -1,
+        "each_max": -1,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": -1,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-082",
+      "query": "How do the last screens differ across the collection?",
+      "context": {
+        "scope": "project"
+      },
+      "raw": {
+        "intent": "compare",
+        "scope": "project",
+        "required_modalities": [
+          "visual"
+        ],
+        "optional_modalities": [],
+        "excluded_modalities": [
+          "speech",
+          "audio"
+        ],
+        "reach": "whole_scope",
+        "channels": [
+          "observations",
+          "ordered_frames"
+        ],
+        "source_ordinals": [],
+        "reference": 0,
+        "count": 0,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "ending",
+        "each_mode": "none",
+        "total_mode": "none",
+        "distinct": false,
+        "chronological": false,
+        "non_overlap": false,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": -1,
+        "each_max": -1,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": -1,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-083",
+      "query": "Compare the final on-screen slides in the project’s videos.",
+      "context": {
+        "scope": "project"
+      },
+      "raw": {
+        "intent": "compare",
+        "scope": "project",
+        "required_modalities": [
+          "visual"
+        ],
+        "optional_modalities": [
+          "speech"
+        ],
+        "excluded_modalities": [
+          "audio"
+        ],
+        "reach": "whole_scope",
+        "channels": [
+          "observations",
+          "ordered_frames",
+          "source_units"
+        ],
+        "source_ordinals": [],
+        "reference": 0,
+        "count": 0,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "ending",
+        "each_mode": "none",
+        "total_mode": "none",
+        "distinct": false,
+        "chronological": false,
+        "non_overlap": false,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": -1,
+        "each_max": -1,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": -1,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-084",
+      "query": "What visibly changes across the ending shots of the full series?",
+      "context": {
+        "scope": "project"
+      },
+      "raw": {
+        "intent": "discovery",
+        "scope": "project",
+        "required_modalities": [
+          "visual"
+        ],
+        "optional_modalities": [
+          "speech"
+        ],
+        "excluded_modalities": [
+          "audio"
+        ],
+        "reach": "whole_scope",
+        "channels": [
+          "visual",
+          "ordered_frames",
+          "observations"
+        ],
+        "source_ordinals": [],
+        "reference": 0,
+        "count": 0,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "ending",
+        "each_mode": "none",
+        "total_mode": "none",
+        "distinct": false,
+        "chronological": true,
+        "non_overlap": false,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": -1,
+        "each_max": -1,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": -1,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-087",
+      "query": "Contrast the opening remarks in these selected clips.",
+      "context": {
+        "scope": "project",
+        "selected_sources": 2
+      },
+      "raw": {
+        "intent": "compare",
+        "scope": "selected",
+        "required_modalities": [
+          "speech"
+        ],
+        "optional_modalities": [
+          "visual"
+        ],
+        "excluded_modalities": [],
+        "reach": "targeted",
+        "channels": [
+          "transcript_fts",
+          "transcript_dense",
+          "source_units"
+        ],
+        "source_ordinals": [],
+        "reference": 0,
+        "count": 0,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "beginning",
+        "each_mode": "none",
+        "total_mode": "none",
+        "distinct": false,
+        "chronological": false,
+        "non_overlap": false,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": -1,
+        "each_max": -1,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": -1,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-089",
+      "query": "What happened immediately after that?",
+      "context": {
+        "scope": "current",
+        "anchor": "A prior answer cites a repair demonstration in the current recording."
+      },
+      "raw": {
+        "intent": "follow_up",
+        "scope": "anchor",
+        "required_modalities": [
+          "visual"
+        ],
+        "optional_modalities": [
+          "speech",
+          "audio"
+        ],
+        "excluded_modalities": [],
+        "reach": "anchor",
+        "channels": [
+          "observations",
+          "events",
+          "visual",
+          "ordered_frames"
+        ],
+        "source_ordinals": [
+          1
+        ],
+        "reference": 1,
+        "count": 0,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "after",
+        "each_mode": "none",
+        "total_mode": "none",
+        "distinct": false,
+        "chronological": true,
+        "non_overlap": false,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": -1,
+        "each_max": -1,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": -1,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-093",
+      "query": "Take me a few seconds before that evidence.",
+      "context": {
+        "scope": "current",
+        "anchor": "A prior answer cites a repair demonstration in the current recording."
+      },
+      "raw": {
+        "intent": "follow_up",
+        "scope": "anchor",
+        "required_modalities": [],
+        "optional_modalities": [
+          "visual",
+          "speech",
+          "audio"
+        ],
+        "excluded_modalities": [],
+        "reach": "anchor",
+        "channels": [
+          "observations",
+          "native_interval"
+        ],
+        "source_ordinals": [
+          1
+        ],
+        "reference": 1,
+        "count": 0,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "before",
+        "each_mode": "none",
+        "total_mode": "none",
+        "distinct": false,
+        "chronological": false,
+        "non_overlap": false,
+        "disposition": "clarify",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": -1,
+        "each_max": -1,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": -1,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-094",
+      "query": "Did they eventually finish the repair we were just looking at?",
+      "context": {
+        "scope": "current",
+        "anchor": "A prior answer cites a repair demonstration in the current recording."
+      },
+      "raw": {
+        "intent": "follow_up",
+        "scope": "anchor",
+        "required_modalities": [
+          "visual"
+        ],
+        "optional_modalities": [
+          "speech"
+        ],
+        "excluded_modalities": [],
+        "reach": "anchor",
+        "channels": [
+          "observations",
+          "events",
+          "visual"
+        ],
+        "source_ordinals": [
+          1
+        ],
+        "reference": 1,
+        "count": 0,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "after",
+        "each_mode": "none",
+        "total_mode": "none",
+        "distinct": false,
+        "chronological": true,
+        "non_overlap": false,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": -1,
+        "each_max": -1,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": -1,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-s15",
+      "query": "Give me exactly five clips, each at least four minutes, with a maximum total runtime of fifteen minutes.",
+      "context": {
+        "scope": "current"
+      },
+      "raw": {
+        "intent": "editorial",
+        "scope": "current",
+        "required_modalities": [],
+        "optional_modalities": [],
+        "excluded_modalities": [],
+        "reach": "targeted",
+        "channels": [
+          "observations",
+          "events",
+          "visual",
+          "ordered_frames",
+          "transcript_fts",
+          "transcript_dense",
+          "source_units",
+          "native_interval",
+          "audio_events"
+        ],
+        "source_ordinals": [],
+        "reference": 0,
+        "count": 5,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "none",
+        "each_mode": "strict",
+        "total_mode": "strict",
+        "distinct": true,
+        "chronological": false,
+        "non_overlap": true,
+        "disposition": "infeasible",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": 240,
+        "each_max": -1,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": 900,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    },
+    {
+      "id": "plan-s19",
+      "query": "In your second cited example, what can we see just afterward?",
+      "context": {
+        "scope": "current",
+        "evidence": [
+          {
+            "source": 1,
+            "interval": [
+              10,
+              20
+            ],
+            "summary": "Unload the truck"
+          },
+          {
+            "source": 1,
+            "interval": [
+              45,
+              52
+            ],
+            "summary": "Check the harness"
+          }
+        ]
+      },
+      "raw": {
+        "intent": "follow_up",
+        "scope": "anchor",
+        "required_modalities": [
+          "visual"
+        ],
+        "optional_modalities": [],
+        "excluded_modalities": [
+          "speech",
+          "audio"
+        ],
+        "reach": "anchor",
+        "channels": [
+          "observations",
+          "visual"
+        ],
+        "source_ordinals": [
+          1
+        ],
+        "reference": 2,
+        "count": 0,
+        "count_min": 0,
+        "count_max": 0,
+        "window_position": "after",
+        "each_mode": "none",
+        "total_mode": "none",
+        "distinct": false,
+        "chronological": false,
+        "non_overlap": false,
+        "disposition": "plan",
+        "at": -1,
+        "start": -1,
+        "end": -1,
+        "each_min": -1,
+        "each_max": -1,
+        "each_preferred": -1,
+        "total_min": -1,
+        "total_max": -1,
+        "total_preferred": -1,
+        "window_seconds": -1
+      }
+    }
+  ]
+}

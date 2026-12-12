@@ -1,0 +1,1538 @@
+{
+  "note": "Draft routing expectations for independent review. These are synthetic queries, not claims about recordings. Negative-looking queries are search intents; evidence sufficiency is decided downstream.",
+  "cases": [
+    {
+      "id": "plan-001",
+      "query": "Give me the big picture of this pottery tutorial.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "overview",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-002",
+      "query": "What topics come up throughout the interview?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "overview",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-003",
+      "query": "I missed the meeting. Catch me up on the whole thing.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "overview",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-004",
+      "query": "Walk me through the full repair from start to finish.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "overview",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-005",
+      "query": "Summarize the entire travel diary in plain English.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "overview",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-006",
+      "query": "What are the broad phases of this match?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "overview",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-007",
+      "query": "Give me a brief overview of the lecture.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "overview",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-008",
+      "query": "How does this cooking demo progress overall?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "overview",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-009",
+      "query": "Summarize the collection as a whole.",
+      "context": {
+        "scope": "project"
+      },
+      "expected": {
+        "intent": "overview",
+        "scope": "project",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-010",
+      "query": "Catch me up on this entire project across all recordings.",
+      "context": {
+        "scope": "project"
+      },
+      "expected": {
+        "intent": "overview",
+        "scope": "project",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-011",
+      "query": "What major themes run through the full series?",
+      "context": {
+        "scope": "project"
+      },
+      "expected": {
+        "intent": "overview",
+        "scope": "project",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-012",
+      "query": "Give me a project-wide overview of the training sessions.",
+      "context": {
+        "scope": "project"
+      },
+      "expected": {
+        "intent": "overview",
+        "scope": "project",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-013",
+      "query": "Where do the yellow flowers come into view?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-014",
+      "query": "Show me when the fabric goes into the dye bath.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-015",
+      "query": "Find the shot of the cracked solar panel.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-016",
+      "query": "At what point is the traffic light visibly green?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-017",
+      "query": "Can you find when the goalkeeper tips the ball over?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-018",
+      "query": "Where does the slide with three concentric circles appear?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-019",
+      "query": "Find the part where she reconnects the blue cable.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-020",
+      "query": "At what time does the title card say Spring Showcase?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-021",
+      "query": "When does the guest mention moving overseas?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "speech",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-022",
+      "query": "Find where someone says to let the dough rest.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "speech",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-023",
+      "query": "What did they say about splitting the budget?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "speech",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-024",
+      "query": "Where is the discussion about tuition fees?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "speech",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-025",
+      "query": "Find a quote about arriving late.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "speech",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-026",
+      "query": "Who said they have never been on a ferry?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "speech",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-027",
+      "query": "Where in the recording do they give the support number?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "speech",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-028",
+      "query": "Find when the narrator explains why the engine stopped.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "speech",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-029",
+      "query": "Where can I hear a door slam?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "audio",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-030",
+      "query": "Find applause I can actually hear.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "audio",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-031",
+      "query": "When do two sirens overlap in the recording?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "audio",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-032",
+      "query": "Show me where the audience audibly laughs.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "audio",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-033",
+      "query": "Can you locate the thunderclap?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "audio",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-034",
+      "query": "Find the moment with the long high-pitched beep.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "audio",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-035",
+      "query": "Find where she shows the adapter and explains why it fits.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "mixed",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-036",
+      "query": "Where can I see the diagram while the speaker describes the wiring?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "mixed",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-037",
+      "query": "Show me the on-screen error and what they said about it.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "mixed",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-038",
+      "query": "Find a section where the group visibly nods while the moderator discusses the change.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "mixed",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-039",
+      "query": "Locate the calibration shot together with the technician’s explanation.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "mixed",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-040",
+      "query": "Where does the presenter demonstrate the grip and say why it matters?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "mixed",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-041",
+      "query": "Find three useful anecdotes from this oral history.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "speech",
+        "count": 3,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-042",
+      "query": "Give me three memorable personal stories from the panel.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "speech",
+        "count": 3,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-043",
+      "query": "Pick three spoken examples of handling setbacks anywhere in the episode.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "speech",
+        "count": 3,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-044",
+      "query": "Find 3 distinct things the guests said that would spark a debate.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "speech",
+        "count": 3,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-045",
+      "query": "Pick three visually different moments from the whole session.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "visual",
+        "count": 3,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-046",
+      "query": "Give me three memorable shots anywhere in the travel footage.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "visual",
+        "count": 3,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-047",
+      "query": "Pick three visual examples of safer hand position from the woodworking lesson.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "visual",
+        "count": 3,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-048",
+      "query": "Find 3 standout demonstrations that work on mute.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "visual",
+        "count": 3,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-049",
+      "query": "Pick two highlights that include both something visible and an explanation.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "mixed",
+        "count": 2,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-050",
+      "query": "Find two good moments where the demo and commentary work together.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "mixed",
+        "count": 2,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-051",
+      "query": "Choose two whole-recording highlights that show an action and include related dialogue.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "mixed",
+        "count": 2,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-052",
+      "query": "I need two best-of moments with both visuals and what was said.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "discovery",
+        "scope": "current",
+        "modality": "mixed",
+        "count": 2,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-053",
+      "query": "Suggest three clips, each no longer than thirty seconds.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 3,
+        "timing": {
+          "each_max": 30
+        }
+      }
+    },
+    {
+      "id": "plan-054",
+      "query": "Pitch 3 shorts, half a minute apiece at most.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 3,
+        "timing": {
+          "each_max": 30
+        }
+      }
+    },
+    {
+      "id": "plan-055",
+      "query": "I need three highlights for social, maximum 30 seconds each.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 3,
+        "timing": {
+          "each_max": 30
+        }
+      }
+    },
+    {
+      "id": "plan-056",
+      "query": "Give me 3 usable edits; cap every cut at 30 seconds.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 3,
+        "timing": {
+          "each_max": 30
+        }
+      }
+    },
+    {
+      "id": "plan-057",
+      "query": "Suggest three clips whose total length is at most 90 seconds.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 3,
+        "timing": {
+          "total_max": 90
+        }
+      }
+    },
+    {
+      "id": "plan-058",
+      "query": "Give me a three-cut reel that fits in a minute and a half in total.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 3,
+        "timing": {
+          "total_max": 90
+        }
+      }
+    },
+    {
+      "id": "plan-059",
+      "query": "Pick 3 edits for a 90-second maximum runtime across the whole set.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 3,
+        "timing": {
+          "total_max": 90
+        }
+      }
+    },
+    {
+      "id": "plan-060",
+      "query": "I need three clips and only have one and a half minutes for all of them combined.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 3,
+        "timing": {
+          "total_max": 90
+        }
+      }
+    },
+    {
+      "id": "plan-061",
+      "query": "Give me two cuts, each at most 20 seconds and no more than 30 seconds combined.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 2,
+        "timing": {
+          "each_max": 20,
+          "total_max": 30
+        }
+      }
+    },
+    {
+      "id": "plan-062",
+      "query": "Two clips please, 20 seconds max apiece within a half-minute total budget.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 2,
+        "timing": {
+          "each_max": 20,
+          "total_max": 30
+        }
+      }
+    },
+    {
+      "id": "plan-063",
+      "query": "Propose 2 highlights for a reel capped at 30 seconds and keep each to 20 seconds or less.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 2,
+        "timing": {
+          "each_max": 20,
+          "total_max": 30
+        }
+      }
+    },
+    {
+      "id": "plan-064",
+      "query": "Pick two edits. Stop any one at twenty seconds, with all cuts under or equal to thirty seconds.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 2,
+        "timing": {
+          "each_max": 20,
+          "total_max": 30
+        }
+      }
+    },
+    {
+      "id": "plan-065",
+      "query": "Suggest eight clips worth editing.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 8,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-066",
+      "query": "Pitch 8 short-form ideas from this recording.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 8,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-067",
+      "query": "Give me eight potential cuts about trail safety, each with a different hook.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 8,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-068",
+      "query": "Can I get 8 usable editorial highlights?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 8,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-069",
+      "query": "Suggest one long-form episode excerpt between two and five minutes.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 1,
+        "timing": {
+          "each_min": 120,
+          "each_max": 300
+        }
+      }
+    },
+    {
+      "id": "plan-070",
+      "query": "Pick a single continuous two-to-five-minute chapter I can publish.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 1,
+        "timing": {
+          "each_min": 120,
+          "each_max": 300
+        }
+      }
+    },
+    {
+      "id": "plan-071",
+      "query": "I want one self-contained cut of at least 120 seconds and no more than five minutes.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "editorial",
+        "scope": "current",
+        "modality": "any",
+        "count": 1,
+        "timing": {
+          "each_min": 120,
+          "each_max": 300
+        }
+      }
+    },
+    {
+      "id": "plan-072",
+      "query": "Plan a four-chapter episode from this repair video, with the whole episode capped at twelve minutes.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "episode_plan",
+        "scope": "current",
+        "modality": "any",
+        "count": 4,
+        "timing": {
+          "total_max": 720
+        }
+      }
+    },
+    {
+      "id": "plan-073",
+      "query": "What can I see at 1:30?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {
+          "at": 90
+        }
+      }
+    },
+    {
+      "id": "plan-074",
+      "query": "Describe the shot exactly ninety seconds in.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {
+          "at": 90
+        }
+      }
+    },
+    {
+      "id": "plan-075",
+      "query": "At the 90-second mark, what’s on screen?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {
+          "at": 90
+        }
+      }
+    },
+    {
+      "id": "plan-076",
+      "query": "What’s shown one minute and thirty seconds into the video?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {
+          "at": 90
+        }
+      }
+    },
+    {
+      "id": "plan-077",
+      "query": "What do they discuss between 5:00 and 7:00?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "speech",
+        "count": null,
+        "timing": {
+          "range": [
+            300,
+            420
+          ]
+        }
+      }
+    },
+    {
+      "id": "plan-078",
+      "query": "Find the conversation from minute five to minute seven.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "speech",
+        "count": null,
+        "timing": {
+          "range": [
+            300,
+            420
+          ]
+        }
+      }
+    },
+    {
+      "id": "plan-079",
+      "query": "What is said from 300 seconds through 420 seconds?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "speech",
+        "count": null,
+        "timing": {
+          "range": [
+            300,
+            420
+          ]
+        }
+      }
+    },
+    {
+      "id": "plan-080",
+      "query": "Summarize the dialogue between minute 5 and minute 7.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "speech",
+        "count": null,
+        "timing": {
+          "range": [
+            300,
+            420
+          ]
+        }
+      }
+    },
+    {
+      "id": "plan-081",
+      "query": "Compare the closing shots across all recordings in this project.",
+      "context": {
+        "scope": "project"
+      },
+      "expected": {
+        "intent": "compare",
+        "scope": "project",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-082",
+      "query": "How do the last screens differ across the collection?",
+      "context": {
+        "scope": "project"
+      },
+      "expected": {
+        "intent": "compare",
+        "scope": "project",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-083",
+      "query": "Compare the final on-screen slides in the project’s videos.",
+      "context": {
+        "scope": "project"
+      },
+      "expected": {
+        "intent": "compare",
+        "scope": "project",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-084",
+      "query": "What visibly changes across the ending shots of the full series?",
+      "context": {
+        "scope": "project"
+      },
+      "expected": {
+        "intent": "compare",
+        "scope": "project",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-085",
+      "query": "Compare what they said in the two selected videos.",
+      "context": {
+        "scope": "project",
+        "selected_sources": 2
+      },
+      "expected": {
+        "intent": "compare",
+        "scope": "selected",
+        "modality": "speech",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-086",
+      "query": "How do the selected recordings differ in the way they describe the budget?",
+      "context": {
+        "scope": "project",
+        "selected_sources": 2
+      },
+      "expected": {
+        "intent": "compare",
+        "scope": "selected",
+        "modality": "speech",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-087",
+      "query": "Contrast the opening remarks in these selected clips.",
+      "context": {
+        "scope": "project",
+        "selected_sources": 2
+      },
+      "expected": {
+        "intent": "compare",
+        "scope": "selected",
+        "modality": "speech",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-088",
+      "query": "Across just the selected videos, did they give the same spoken instructions?",
+      "context": {
+        "scope": "project",
+        "selected_sources": 2
+      },
+      "expected": {
+        "intent": "compare",
+        "scope": "selected",
+        "modality": "speech",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-089",
+      "query": "What happened immediately after that?",
+      "context": {
+        "scope": "current",
+        "anchor": "A prior answer cites a repair demonstration in the current recording."
+      },
+      "expected": {
+        "intent": "follow_up",
+        "scope": "anchor",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-090",
+      "query": "Show me the earlier part of that same exchange.",
+      "context": {
+        "scope": "current",
+        "anchor": "A prior answer cites a repair demonstration in the current recording."
+      },
+      "expected": {
+        "intent": "follow_up",
+        "scope": "anchor",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-091",
+      "query": "Can you explain the second point you just cited?",
+      "context": {
+        "scope": "current",
+        "anchor": "A prior answer cites a repair demonstration in the current recording."
+      },
+      "expected": {
+        "intent": "follow_up",
+        "scope": "anchor",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-092",
+      "query": "What led up to the moment you found?",
+      "context": {
+        "scope": "current",
+        "anchor": "A prior answer cites a repair demonstration in the current recording."
+      },
+      "expected": {
+        "intent": "follow_up",
+        "scope": "anchor",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-093",
+      "query": "Take me a few seconds before that evidence.",
+      "context": {
+        "scope": "current",
+        "anchor": "A prior answer cites a repair demonstration in the current recording."
+      },
+      "expected": {
+        "intent": "follow_up",
+        "scope": "anchor",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-094",
+      "query": "Did they eventually finish the repair we were just looking at?",
+      "context": {
+        "scope": "current",
+        "anchor": "A prior answer cites a repair demonstration in the current recording."
+      },
+      "expected": {
+        "intent": "follow_up",
+        "scope": "anchor",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-095",
+      "query": "Was it better?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "clarify",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-096",
+      "query": "Do it again, but more useful.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "clarify",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-097",
+      "query": "Which was the one?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "clarify",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-098",
+      "query": "Did they succeed?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "clarify",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-099",
+      "query": "Around then, was it worth it?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "clarify",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-100",
+      "query": "Can you find it?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "clarify",
+        "scope": "current",
+        "modality": "any",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-101",
+      "query": "Is there ever a red submarine on screen?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-102",
+      "query": "Check whether a visible zebra appears anywhere.",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-103",
+      "query": "Is there a shot of an ice sculpture in this cooking demo?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    },
+    {
+      "id": "plan-104",
+      "query": "Can you find any on-screen reference to a space elevator?",
+      "context": {
+        "scope": "current"
+      },
+      "expected": {
+        "intent": "search",
+        "scope": "current",
+        "modality": "visual",
+        "count": null,
+        "timing": {}
+      }
+    }
+  ]
+}
