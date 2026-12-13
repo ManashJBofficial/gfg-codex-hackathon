@@ -119,8 +119,9 @@ export function VideoWorkspaceLoading() {
   </aside>
 }
 
-export function VideoWorkspace({ sources, request, evidence = [], full = false, preview }: {
-  sources: Recording[]; request?: Seek; evidence?: PlaybackInterval[]; full?: boolean; preview?: { start: number; end: number }
+export function VideoWorkspace({ sources, request, evidence = [], full = false, preview, visible = true }: {
+  sources: Recording[]; request?: Seek; evidence?: PlaybackInterval[]; full?: boolean; visible?: boolean;
+  preview?: { start: number; end: number }
 }) {
   const [selected, setSelected] = useState<Seek | undefined>(request)
   const [positions, setPositions] = useState<Record<string, number>>({})
@@ -142,12 +143,16 @@ export function VideoWorkspace({ sources, request, evidence = [], full = false, 
     }
   }, [request])
 
+  useEffect(() => {
+    if (!visible) player.current?.pause()
+  }, [visible])
+
   function applySeek(element: HTMLVideoElement, target: Seek) {
     if (target.sourceId !== element.dataset.recording || !element.readyState) return
     const seconds = Math.max(0, target.start / 1_000_000)
     element.currentTime = Number.isFinite(element.duration) ? Math.min(element.duration, seconds) : seconds
     clipEnd.current = target.play && target.end !== undefined ? target.end / 1_000_000 : undefined
-    if (target.play) void element.play().catch(() => {
+    if (target.play && visible) void element.play().catch(() => {
       if (player.current === element) setMediaError('Playback could not start automatically. Use the player’s play control.')
     })
   }

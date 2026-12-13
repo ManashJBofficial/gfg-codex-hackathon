@@ -137,6 +137,28 @@ that a preview-only frame is labeled as such and that reviewed cuts link
 back to their saved chat. Use a narrow viewport and slow network to confirm
 card alignment, matching loading states, and readable preview controls.
 
+### Chat-first workspace and explorer
+
+Use a project with ready and held recordings. New Chat should show a centered
+composer with a project scope chip. Open Sources to switch to explicit
+recordings, remove a chip, open a source preview, and check that a held
+recording cannot be added to the chat. The ready-only scope must state when it
+excludes footage. Enter several lines and check that the input grows while
+the send controls stay reachable.
+
+Open a saved single-recording and a multi-recording chat. The composer should
+stay below the scrollable conversation. Click an evidence timestamp from
+each recording, collapse the explorer while playback is active, and reopen
+it. Confirm that playback pauses on collapse and that the correct recording,
+seek position, and evidence remain available. Resize with a pointer and
+with Left/Right on the focused divider. On narrow viewports, check the
+stacked explorer without the divider.
+
+Watch the sidebar while a test recording runs, pauses, resumes, and finishes.
+Only active jobs should appear in the count or animate. A queued or scheduled
+retry can update without a running indicator. Check the same recording in
+Library and in the source picker before and after completion.
+
 ## Backend and database acceptance
 
 The migration validation suite is stored outside the public repository in the

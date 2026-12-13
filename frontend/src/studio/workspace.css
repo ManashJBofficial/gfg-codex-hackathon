@@ -39,6 +39,7 @@
   max-height: min(360px, 49dvh); overflow-y: auto; }
 .source-picker-item { min-width: 0; display: grid; gap: 4px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
 .source-picker-item > label > span, .source-picker-ident { min-width: 0; }
+.source-picker-line .source-picker-check, .source-picker-line .source-picker-check > span { min-width: 0; }
 .source-picker-ident { display: inline-flex; gap: 8px; align-items: center; }
 .source-picker-ident .source-thumbnail { width: 55px; }
 .source-picker-blocker { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 8px;
@@ -58,12 +59,35 @@
 .workspace-breadcrumb > span { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-breadcrumb h1 { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   letter-spacing: -.012em; min-width: 0; }
-.workspace-split { display: grid; grid-template-columns: minmax(294px, .84fr) minmax(350px, 1.16fr); gap: 0; height: calc(100dvh - 57px); }
+.chat-workspace { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100dvh; }
+.workspace-header-actions { flex: none; }
+.workspace-split { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; }
+.workspace-split.explorer-open {
+  grid-template-columns: minmax(0, 1fr) 9px clamp(295px, var(--explorer-width), min(66%, calc(100% - 309px)));
+}
+.launch-split.explorer-open { height: 100dvh; }
+.launch-split.explorer-open .new-workspace { min-height: 0; overflow-y: auto; }
+.explorer-pane { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; background: var(--rail); }
+.explorer-pane[hidden] { display: none; }
+.explorer-pane-heading { padding: 3px 10px 3px 12px; border-bottom: 1px solid var(--line); }
+.explorer-pane-heading h2 { font-size: 13px; }
+.explorer-pane-body { display: flex; min-height: 0; min-width: 0; }
+.explorer-pane-body > .video-workspace { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.explorer-divider { position: relative; cursor: col-resize; touch-action: none; background: var(--rail);
+  border-inline: 1px solid var(--line); }
+.explorer-divider:hover, .explorer-divider:focus-visible, .explorer-resizing .explorer-divider { background: var(--accent-surface); }
+.explorer-divider:focus-visible { outline-offset: -2px; }
+.explorer-divider::after { content: ""; position: absolute; left: 2px; right: 2px; top: calc(50% - 11px);
+  height: 22px; border-radius: 3px; background: var(--strong-line); }
+.explorer-resizing { cursor: col-resize; user-select: none; }
 .chat-column, .video-workspace { min-width: 0; background: var(--black); }
-.chat-column { border-right: 1px solid var(--line); }
 .video-workspace { background: var(--rail); }
 .chat-column { display: flex; flex-direction: column; min-height: 0; }
 .chat-scroll { overflow: auto; overscroll-behavior: contain; padding: 19px clamp(13px, 1.8vw, 28px); flex: 1; display: flex; flex-direction: column; gap: 15px; }
+.explorer-closed .chat-scroll > :not(button), .explorer-closed .follow-up-box > * {
+  width: min(100%, 760px); margin-inline: auto;
+}
+.chat-scroll > .studio-button { align-self: center; }
 .chat-turn { display: grid; gap: 16px; }
 .user-question { justify-self: end; color: var(--text); font-size: 14px; background: var(--raised);
   border: 1px solid var(--line); padding: 9px 12px; max-width: 90%; border-radius: 8px 8px 3px 8px; overflow-wrap: anywhere; }
@@ -170,9 +194,10 @@
   .explorer-player .transcript-list, .explorer-player .inspector-content { max-height: min(48dvh, 600px); }
 }
 @media (max-width: 960px) {
-  .workspace-split { height: auto; grid-template-columns: minmax(0, 1fr); }
-  .chat-column { border: 0; border-bottom: 1px solid var(--line); }
-  .chat-scroll { max-height: 52dvh; }
+  .workspace-split.explorer-open { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 44%); }
+  .explorer-pane { border-top: 1px solid var(--line); }
+  .explorer-divider { display: none; }
+  .launch-split.explorer-open .new-workspace { padding-top: 30px; }
   .video-workspace { overflow: visible; }
 }
 @media (max-width: 620px) {

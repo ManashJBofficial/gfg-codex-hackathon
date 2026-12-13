@@ -8,6 +8,8 @@ import { SourceAttachments, SourceChooser } from './SourceChooser'
 import { Checkbox, Icon, Problem } from './ui'
 import type { IconName } from './ui'
 import { chatReadiness, useProcessing } from './processingState'
+import { ExplorerSplit } from './ExplorerSplit'
+import { VideoWorkspace } from './VideoWorkspace'
 
 const prompts: { label: string; prompt: string; icon: IconName }[] = [
   { label: 'Find key moments', prompt: 'Find three distinct turning points and cite the evidence for each.', icon: 'search' },
@@ -29,8 +31,11 @@ export function NewChat({ active, addFootage, created, initialText = '', initial
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [choosing, setChoosing] = useState(false)
+  const [preview, setPreview] = useState<string>()
+  const [previewOpen, setPreviewOpen] = useState(false)
   const { jobs } = useProcessing()
   const videos = active.videos
+  const previewSource = videos.find(source => source.id === preview)
   const readyVideos = videos.filter(source => chatReadiness(source, jobs[source.id])?.ready)
   const readyIds = new Set(readyVideos.map(source => source.id))
   const attached = whole ? readyVideos : videos.filter(source => ids.includes(source.id))
@@ -57,7 +62,10 @@ export function NewChat({ active, addFootage, created, initialText = '', initial
   }
 
   const choose = () => setChoosing(true)
-  return <div className="new-workspace">
+  return <ExplorerSplit id="new-chat-explorer" className="launch-split" open={Boolean(previewOpen && previewSource)}
+    close={() => { setPreviewOpen(false); document.getElementById('new-question')?.focus() }}
+    explorer={previewSource && <VideoWorkspace key={previewSource.id} sources={[previewSource]} visible={previewOpen} />}>
+  <div className="new-workspace">
     <header className="new-hero">
       <h1>Ask about your footage</h1>
       <p>{videos.length ? 'Find a moment, ask what happened, or follow a story across recordings.'
@@ -88,6 +96,8 @@ export function NewChat({ active, addFootage, created, initialText = '', initial
         <Icon name={item.icon} size={15} /><span>{item.label}</span></button>)}</div>
     </section>}
     {choosing && <SourceChooser project={active.id} recordings={videos} selected={ids} whole={whole} setWhole={setWhole}
-      toggle={toggle} onClose={() => setChoosing(false)} onImport={addFootage} />}
+      toggle={toggle} onClose={() => setChoosing(false)} onImport={addFootage}
+      onPreview={id => { setPreview(id); setPreviewOpen(true) }} />}
   </div>
+  </ExplorerSplit>
 }

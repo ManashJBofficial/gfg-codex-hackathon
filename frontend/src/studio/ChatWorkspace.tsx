@@ -11,6 +11,7 @@ import { VideoWorkspace, VideoWorkspaceLoading } from './VideoWorkspace'
 import { chatReadiness, useProcessing } from './processingState'
 import { page } from './route'
 import { MediaFrame } from './MediaFrame'
+import { ExplorerSplit } from './ExplorerSplit'
 
 type Anchor = { turn: number; index: number }
 
@@ -96,12 +97,14 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
   const [cloud, setCloud] = useState(first?.cloud ?? false)
   const [anchor, setAnchor] = useState<Anchor>()
   const [seek, setSeek] = useState<Seek>()
+  const [explorer, setExplorer] = useState<'closed' | 'open' | 'hidden'>('closed')
   const [earlier, setEarlier] = useState<Session>()
   const [sent, setSent] = useState<Turn[]>([])
   const [error, setError] = useState('')
   const [pendingText, setPendingText] = useState('')
   const [paging, setPaging] = useState(false)
   const scrolling = useRef<HTMLDivElement>(null)
+  const explorerToggle = useRef<HTMLButtonElement>(null)
   const sending = useRef<AbortController | undefined>(undefined)
   const previousRequest = useRef<{ payload: string; id: string } | undefined>(undefined)
   const initial = useRef(false)
@@ -177,13 +180,39 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
 
   const before = earlier ? earlier.next_before : session?.next_before
   const selectedCitation = anchor && messages.get(anchor.turn)?.assistant.citations[anchor.index]
+  const explorerOpen = explorer === 'open'
+
+  function showEvidence(target: Seek) {
+    setSeek(target)
+    setExplorer('open')
+  }
+
+  function closeExplorer() {
+    setExplorer('hidden')
+    explorerToggle.current?.focus()
+  }
+
+  function useCitation(reference: Anchor) {
+    setAnchor(reference)
+    const citation = messages.get(reference.turn)?.assistant.citations[reference.index]
+    if (citation?.playback_available) showEvidence({ sourceId: citation.video_id, start: citation.start })
+  }
 
   return <div className="chat-workspace">
     <header className="workspace-header"><div className="row workspace-breadcrumb"><Icon name="layers" />
       <span>{project.name}</span><span aria-hidden="true">/</span><h1>{session?.name ?? 'Conversation'}</h1></div>
-      <div className="scope-pill"><Icon name="film" size={15} />{sources.length} {sources.length === 1 ? 'recording' : 'recordings'}</div>
+      <div className="row workspace-header-actions">
+        <span className="scope-pill"><Icon name="film" size={15} />{sources.length} {sources.length === 1 ? 'recording' : 'recordings'}</span>
+        <Tooltip label={explorerOpen ? 'Hide video explorer' : 'Show video explorer'}>
+          <button type="button" className="icon-button" ref={explorerToggle} aria-controls="chat-video-explorer"
+            aria-expanded={explorerOpen} aria-label={explorerOpen ? 'Hide video explorer' : 'Show video explorer'}
+            onClick={() => explorerOpen ? closeExplorer() : setExplorer('open')}><Icon name="panel" size={18} /></button>
+        </Tooltip>
+      </div>
     </header>
-    <div className="workspace-split">
+    <ExplorerSplit id="chat-video-explorer" open={explorerOpen} close={closeExplorer}
+      explorer={explorer !== 'closed' && (history.loading ? <VideoWorkspaceLoading />
+        : <VideoWorkspace sources={sources} request={seek} evidence={evidence} visible={explorerOpen} />)}>
       <section className="chat-column" aria-label="Conversation">
         <div className="chat-scroll" ref={scrolling} aria-live="polite">
           {history.loading && <div className="conversation-loading">
@@ -193,7 +222,7 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
             onClick={() => void loadEarlier(before)}>{paging ? 'Loading…' : 'Load earlier messages'}</button>}
           {!history.loading && !history.error && !turns.length && !pendingText &&
             <Empty icon="chat" title="Start the conversation"><p>Ask a question about this footage to see the answer and its sources.</p></Empty>}
-          {turns.map(turn => <ChatTurn key={turn.turn} turn={turn} anchor={anchor} seek={setSeek} focus={setAnchor} />)}
+          {turns.map(turn => <ChatTurn key={turn.turn} turn={turn} anchor={anchor} seek={showEvidence} focus={useCitation} />)}
           {pendingText && <article className="chat-turn"><p className="user-question">{pendingText}</p>
             <p className="inline-activity" role="status"><Icon name="activity" size={15} />Searching the selected recordings…</p></article>}
         </div>
@@ -221,7 +250,6 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
           </Composer>
         </div>
       </section>
-      {history.loading ? <VideoWorkspaceLoading /> : <VideoWorkspace sources={sources} request={seek} evidence={evidence} />}
-    </div>
+    </ExplorerSplit>
   </div>
 }

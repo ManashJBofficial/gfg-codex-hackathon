@@ -47,9 +47,10 @@ export function SourceAttachments({ projectName, sources, whole, excluded, onCho
   </div>
 }
 
-export function SourceChooser({ project, recordings, whole, selected, setWhole, toggle, onClose, onImport }: {
+export function SourceChooser({ project, recordings, whole, selected, setWhole, toggle, onClose, onImport, onPreview }: {
   project: string; recordings: Recording[]; whole: boolean; selected: string[];
-  setWhole: (whole: boolean) => void; toggle: (id: string) => void; onClose: () => void; onImport: () => void
+  setWhole: (whole: boolean) => void; toggle: (id: string) => void; onClose: () => void; onImport: () => void;
+  onPreview: (id: string) => void
 }) {
   const [filter, setFilter] = useState('')
   const { jobs } = useProcessing()
@@ -68,16 +69,23 @@ export function SourceChooser({ project, recordings, whole, selected, setWhole, 
       {matching.map(recording => {
         const status = chatReadiness(recording, jobs[recording.id])
         const ready = Boolean(status?.ready)
+        const playable = jobs[recording.id]?.capabilities?.playback ?? recording.original_available !== false
         const checked = whole ? ready : selected.includes(recording.id)
         return <li key={recording.id} className={ready ? 'source-picker-item' : 'source-picker-item unavailable-source'}>
-          <Checkbox checked={checked} disabled={whole || (!ready && !checked)}
-            onChange={() => toggle(recording.id)} className="source-picker-check">
-            <span className="source-picker-ident">
-              <SourceThumbnail recording={recording} />
-              <span className="attachment-copy"><strong className="truncate">{recordingName(recording)}</strong>
-                <RecordingStatus recording={recording} /></span>
-            </span>
-          </Checkbox>
+          <div className="row spread source-picker-line">
+            <Checkbox checked={checked} disabled={whole || (!ready && !checked)}
+              onChange={() => toggle(recording.id)} className="source-picker-check">
+              <span className="source-picker-ident">
+                <SourceThumbnail recording={recording} />
+                <span className="attachment-copy"><strong className="truncate">{recordingName(recording)}</strong>
+                  <RecordingStatus recording={recording} /></span>
+              </span>
+            </Checkbox>
+            <button type="button" className="icon-button" disabled={!playable} title="Preview recording"
+              aria-label={'Preview ' + recordingName(recording)} onClick={() => { onClose(); onPreview(recording.id) }}>
+              <Icon name="play" size={15} />
+            </button>
+          </div>
           {!ready && <div className="source-picker-blocker">
             <p>{status?.blockers[0]?.reason ?? 'Checking chat readiness.'}</p>
             <a href={page('processing', project, recording.id)} onClick={onClose}>View processing</a>
