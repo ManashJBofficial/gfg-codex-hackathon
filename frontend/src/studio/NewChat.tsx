@@ -3,19 +3,19 @@ import type { ProjectDetails, Scope } from '../api'
 import { api, errorMessage } from '../api'
 import { chatPath } from './data'
 import type { Conversation } from './data'
-import { Composer } from './Composer'
-import { SourceAttachments, SourceChooser } from './SourceChooser'
-import { Checkbox, Icon, Problem } from './ui'
-import type { IconName } from './ui'
+import { Composer, ReasoningMode } from './Composer'
+import { SourceScope, SourceChooser } from './SourceChooser'
+import { Icon, Problem, Tooltip } from './ui'
 import { chatReadiness, useProcessing } from './processingState'
 import { ExplorerSplit } from './ExplorerSplit'
 import { VideoWorkspace } from './VideoWorkspace'
+import { projectLabel } from './ProjectEditor'
 
-const prompts: { label: string; prompt: string; icon: IconName }[] = [
-  { label: 'Find key moments', prompt: 'Find three distinct turning points and cite the evidence for each.', icon: 'search' },
-  { label: 'Understand the footage', prompt: 'Give me a concise overview of what happened in the selected recordings.', icon: 'spark' },
-  { label: 'Trace what changed', prompt: 'Summarize how the activity changes from the beginning to the end.', icon: 'layers' },
-  { label: 'Suggest Shorts', prompt: 'Suggest three distinct Shorts of 30 to 55 seconds with a hook and payoff.', icon: 'scissors' },
+const prompts = [
+  { label: 'Find key moments', prompt: 'Find three distinct turning points and cite the evidence for each.' },
+  { label: 'Summarize the footage', prompt: 'Give me a concise overview of what happened in the selected recordings.' },
+  { label: 'What changed?', prompt: 'Summarize how the activity changes from the beginning to the end.' },
+  { label: 'Suggest Shorts', prompt: 'Suggest three distinct Shorts of 30 to 55 seconds with a hook and payoff.' },
 ]
 
 export type FirstMessage = { chatId: string; text: string; cloud: boolean }
@@ -43,6 +43,10 @@ export function NewChat({ active, addFootage, created, initialText = '', initial
   const excluded = whole ? videos.length - readyVideos.length : attached.length - selected.length
   const scope: Scope = whole && !excluded ? 'project' : selected.length === 1 ? 'video' : 'selected'
   const selectionTooLarge = scope !== 'project' && selected.length > 64
+  const playable = (video: ProjectDetails['videos'][number]) => jobs[video.id]?.capabilities?.playback ?? video.original_available !== false
+  const explorerSource = (previewSource && playable(previewSource) ? previewSource : undefined)
+    ?? attached.find(playable) ?? videos.find(playable)
+  const explorerOpen = Boolean(previewOpen && previewSource)
 
   async function submit() {
     const query = text.trim()
@@ -62,26 +66,42 @@ export function NewChat({ active, addFootage, created, initialText = '', initial
   }
 
   const choose = () => setChoosing(true)
-  return <ExplorerSplit id="new-chat-explorer" className="launch-split" open={Boolean(previewOpen && previewSource)}
+  function openPreview(id: string) { setPreview(id); setPreviewOpen(true) }
+  return <div className="launch-workspace">
+    <header className="workspace-header launch-header">
+      <div className="launch-context">
+        <span className="truncate" title={projectLabel(active)}>{projectLabel(active)}</span>
+        <span className="launch-context-divider" aria-hidden="true" />
+        <span>New chat</span>
+      </div>
+      <Tooltip label={explorerOpen ? 'Hide video explorer' : 'Open video explorer'}>
+        <button className="icon-button launch-explorer-toggle" type="button" aria-controls="new-chat-explorer"
+          aria-expanded={explorerOpen} aria-label={explorerOpen ? 'Hide video explorer' : 'Open video explorer'}
+          disabled={!explorerSource} onClick={() => {
+            if (explorerOpen) setPreviewOpen(false)
+            else if (explorerSource) openPreview(explorerSource.id)
+          }}><Icon name="explorer" size={17} /></button>
+      </Tooltip>
+    </header>
+  <ExplorerSplit id="new-chat-explorer" className="launch-split" open={explorerOpen}
     close={() => { setPreviewOpen(false); document.getElementById('new-question')?.focus() }}
     explorer={previewSource && <VideoWorkspace key={previewSource.id} sources={[previewSource]} visible={previewOpen} />}>
   <div className="new-workspace">
     <header className="new-hero">
       <h1>Ask about your footage</h1>
-      <p>{videos.length ? 'Find a moment, ask what happened, or follow a story across recordings.'
-        : 'Add a recording to find moments, ask questions, and jump straight to the evidence.'}</p>
+      <p>{videos.length ? 'Find a moment, follow a thread, or ask across recordings.'
+        : 'Add a recording to search it, ask questions, and jump to the evidence.'}</p>
     </header>
     <div className="new-composer">
       <Composer inputId="new-question" text={text} setText={setText} submit={() => void submit()} busy={busy}
-        disabled={!selected.length || selectionTooLarge} placeholder="Ask a question about your recordings…"
-        attachments={attached.length > 0 && <SourceAttachments projectName={active.name} sources={attached}
-          whole={whole} excluded={excluded} onChoose={choose} onRemove={id => setIds(values => values.filter(value => value !== id))} />}>
-        {videos.length ? <button type="button" className="studio-button source-choose-button" onClick={choose} aria-haspopup="dialog">
-          <Icon name="plus" size={16} />Sources
-        </button> : <button type="button" className="studio-button" onClick={addFootage}>
-          <Icon name="upload" size={16} />Add footage
-        </button>}
-        {allowCloud && <Checkbox className="scope-pill" checked={cloud} onChange={setCloud}>Use cloud reasoning</Checkbox>}
+        disabled={!selected.length || selectionTooLarge} placeholder="What would you like to find?"
+        mode={<ReasoningMode allowed={allowCloud} cloud={cloud} onChange={setCloud} disabled={busy} />}>
+        <Tooltip label="Add footage">
+          <button type="button" className={'composer-control' + (videos.length ? ' composer-add' : '')}
+            onClick={addFootage} aria-label="Add footage"><Icon name="plus" size={17} />{!videos.length && 'Add footage'}</button>
+        </Tooltip>
+        {videos.length > 0 && <SourceScope sources={attached} whole={whole} excluded={excluded} onChoose={choose}
+          onRemove={id => setIds(values => values.filter(value => value !== id))} />}
       </Composer>
       <Problem message={error} />
       {selectionTooLarge ? <p className="workspace-note" role="status">Select up to 64 ready recordings.</p>
@@ -93,11 +113,12 @@ export function NewChat({ active, addFootage, created, initialText = '', initial
     {videos.length > 0 && <section className="new-suggestions" aria-label="Suggested questions">
       <div className="prompt-grid">{prompts.map(item => <button key={item.label} type="button" className="prompt-card"
         onClick={() => { setText(item.prompt); document.getElementById('new-question')?.focus() }}>
-        <Icon name={item.icon} size={15} /><span>{item.label}</span></button>)}</div>
+        {item.label}</button>)}</div>
     </section>}
     {choosing && <SourceChooser project={active.id} recordings={videos} selected={ids} whole={whole} setWhole={setWhole}
       toggle={toggle} onClose={() => setChoosing(false)} onImport={addFootage}
-      onPreview={id => { setPreview(id); setPreviewOpen(true) }} />}
+      onPreview={openPreview} />}
   </div>
   </ExplorerSplit>
+  </div>
 }

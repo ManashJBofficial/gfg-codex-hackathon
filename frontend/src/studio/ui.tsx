@@ -6,8 +6,8 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import * as SelectPrimitive from '@radix-ui/react-select'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import {
-  ArrowRight, Check, ChevronDown, ChevronUp, CircleAlert, Clock, Film, Folder, Layers, ListTodo,
-  Link, LoaderCircle, MessageSquare, PanelLeft, Pause, Play, Plus, RotateCcw, Scissors, Search, Send, Settings,
+  ArrowRight, ArrowUp, Check, ChevronDown, ChevronUp, CircleAlert, Clock, Film, Folder, Layers, ListTodo,
+  Link, LoaderCircle, MessageSquare, PanelLeft, PanelRight, Pause, Play, Plus, RotateCcw, Scissors, Search, Send, Settings,
   ShieldCheck, Sparkles, Square, Upload, X,
 } from 'lucide-react'
 
@@ -16,6 +16,7 @@ const icons = {
   chat: MessageSquare, clock: Clock, activity: LoaderCircle, settings: Settings, panel: PanelLeft,
   chevron: ChevronDown, arrow: ArrowRight, send: Send, close: X, upload: Upload, check: Check,
   link: Link, scissors: Scissors, shield: ShieldCheck, alert: CircleAlert, stop: Square, pause: Pause, retry: RotateCcw, queue: ListTodo,
+  up: ArrowUp, explorer: PanelRight,
 }
 export type IconName = keyof typeof icons
 
@@ -41,11 +42,11 @@ export function SearchField(props: Omit<ComponentPropsWithoutRef<'input'>, 'type
   </div>
 }
 
-export function Select({ label, value, options, onChange, icon, className, placeholder = 'Choose a project' }: {
+export function Select({ label, value, options, onChange, icon, className, disabled, placeholder = 'Choose a project' }: {
   label: string; value: string; options: { id: string; name: string; detail?: string }[];
-  onChange: (value: string) => void; icon?: IconName; className?: string; placeholder?: string
+  onChange: (value: string) => void; icon?: IconName; className?: string; disabled?: boolean; placeholder?: string
 }) {
-  return <SelectPrimitive.Root value={value} onValueChange={onChange} disabled={!options.length}>
+  return <SelectPrimitive.Root value={value} onValueChange={onChange} disabled={disabled || !options.length}>
     <SelectPrimitive.Trigger className={'studio-select ' + (className ?? '')} aria-label={label}>
       {icon && <Icon name={icon} size={16} />}
       <span className="select-value"><SelectPrimitive.Value placeholder={placeholder} /></span>

@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { api, errorMessage } from '../api'
 import type { ProjectDetails } from '../api'
 import { AnswerText } from '../AnswerText'
-import { Composer } from './Composer'
+import { Composer, ReasoningMode } from './Composer'
 import { chatPath, clock, recordingName, useResource } from './data'
 import type { Citation, Seek, Session, Turn } from './data'
 import type { FirstMessage } from './NewChat'
-import { Checkbox, Empty, Icon, Problem, Skeleton, SkeletonRows, Tooltip } from './ui'
+import { Empty, Icon, Problem, Skeleton, SkeletonRows, Tooltip } from './ui'
 import { VideoWorkspace, VideoWorkspaceLoading } from './VideoWorkspace'
 import { chatReadiness, useProcessing } from './processingState'
 import { page } from './route'
@@ -206,7 +206,7 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
         <Tooltip label={explorerOpen ? 'Hide video explorer' : 'Show video explorer'}>
           <button type="button" className="icon-button" ref={explorerToggle} aria-controls="chat-video-explorer"
             aria-expanded={explorerOpen} aria-label={explorerOpen ? 'Hide video explorer' : 'Show video explorer'}
-            onClick={() => explorerOpen ? closeExplorer() : setExplorer('open')}><Icon name="panel" size={18} /></button>
+            onClick={() => explorerOpen ? closeExplorer() : setExplorer('open')}><Icon name="explorer" size={18} /></button>
         </Tooltip>
       </div>
     </header>
@@ -243,11 +243,8 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
             <button type="button" className="icon-button" aria-label="Clear follow-up reference" onClick={() => setAnchor(undefined)}>
               <Icon name="close" size={15} /></button></div>}
           <Composer text={text} setText={setText} submit={() => void send(text)} disabled={!ready} busy={Boolean(pendingText)}
-            cancel={() => sending.current?.abort()} placeholder="Ask a follow-up about this footage…">
-            {allowCloud ? <Checkbox className="scope-pill" checked={cloud} disabled={Boolean(pendingText)}
-              onChange={setCloud}>Use cloud reasoning</Checkbox>
-              : <span className="scope-pill"><Icon name="shield" size={15} />Local search</span>}
-          </Composer>
+            cancel={() => sending.current?.abort()} placeholder="Ask a follow-up about this footage…"
+            mode={<ReasoningMode allowed={allowCloud} cloud={cloud} disabled={Boolean(pendingText)} onChange={setCloud} />} />
         </div>
       </section>
     </ExplorerSplit>

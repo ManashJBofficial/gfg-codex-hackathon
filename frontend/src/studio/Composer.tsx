@@ -1,9 +1,21 @@
 import { useLayoutEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
-import { Icon } from './ui'
+import { Icon, Select, Tooltip } from './ui'
 
-export function Composer({ text, setText, submit, children, attachments, busy, disabled, cancel, placeholder, inputId }: {
-  text: string; setText: (text: string) => void; submit: () => void; children?: ReactNode; attachments?: ReactNode
+export function ReasoningMode({ allowed, cloud, onChange, disabled }: {
+  allowed: boolean; cloud: boolean; onChange: (value: boolean) => void; disabled?: boolean
+}) {
+  if (!allowed) return <span className="composer-mode composer-mode-local">
+    <Icon name="shield" size={15} /><span>Local search</span>
+  </span>
+  return <Select label="Reasoning mode" value={cloud ? 'cloud' : 'local'} onChange={mode => onChange(mode === 'cloud')}
+    className="composer-mode" icon={cloud ? 'spark' : 'shield'} disabled={disabled} options={[
+      { id: 'local', name: 'Local search' }, { id: 'cloud', name: 'Cloud reasoning' },
+    ]} />
+}
+
+export function Composer({ text, setText, submit, children, mode, busy, disabled, cancel, placeholder, inputId }: {
+  text: string; setText: (text: string) => void; submit: () => void; children?: ReactNode; mode?: ReactNode
   busy?: boolean; disabled?: boolean; cancel?: () => void; placeholder: string; inputId?: string
 }) {
   const input = useRef<HTMLTextAreaElement>(null)
@@ -30,13 +42,19 @@ export function Composer({ text, setText, submit, children, attachments, busy, d
           send()
         }
       }} />
-    {attachments && <div className="composer-attachments">{attachments}</div>}
-    <div className="composer-actions row spread">
-      <div className="row wrap">{children}</div>
-      {busy && cancel
-        ? <button type="button" className="studio-button" onClick={cancel}><Icon name="stop" size={14} />Stop</button>
-        : <button className="studio-button primary" disabled={disabled || busy || !text.trim()}>
-          <Icon name="send" size={16} />{busy ? 'Starting…' : 'Ask'}</button>}
+    <div className="composer-actions" aria-label="Question options">
+      <div className="composer-tools">{children}</div>
+      <div className="composer-end">
+        {mode}
+        {busy && cancel
+          ? <Tooltip label="Stop generating"><button type="button" className="composer-send stop-send" onClick={cancel}
+            aria-label="Stop generating"><Icon name="stop" size={15} /></button></Tooltip>
+          : <button type="submit" className={'composer-send' + (busy ? ' inline-activity' : '')}
+            aria-label={busy ? 'Starting conversation' : 'Send question'} title="Send question"
+            disabled={disabled || busy || !text.trim()}>
+            <Icon name={busy ? 'activity' : 'up'} size={18} />
+          </button>}
+      </div>
     </div>
   </form>
 }

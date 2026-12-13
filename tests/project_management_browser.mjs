@@ -71,7 +71,7 @@ try {
   assert.ok(candidates.items.every(item => [first, second].includes(item.video_id)))
   await sidebar.getByRole('link', { name: 'New chat', exact: true }).click()
   await main.getByRole('textbox', { name: 'Ask about your footage' }).fill('Did they finish it?')
-  await main.getByRole('button', { name: 'Ask', exact: true }).click()
+  await main.getByRole('button', { name: 'Send question', exact: true }).click()
   await main.locator('.answer-block').first().waitFor()
   const chatName = 'Did they finish it?'
   await switchProject('Studio')

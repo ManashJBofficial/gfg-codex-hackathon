@@ -12,38 +12,24 @@ export function SourceThumbnail({ recording }: { recording: Recording }) {
   return <span className="source-thumbnail"><MediaFrame frame={frameId ? { id: frameId } : undefined} /></span>
 }
 
-export function SourceAttachments({ projectName, sources, whole, excluded, onChoose, onRemove }: {
-  projectName: string; sources: Recording[]; whole: boolean; excluded: number;
-  onChoose: () => void; onRemove: (id: string) => void
+export function SourceScope({ sources, whole, excluded, onChoose, onRemove }: {
+  sources: Recording[]; whole: boolean; excluded: number; onChoose: () => void; onRemove: (id: string) => void
 }) {
   const { jobs } = useProcessing()
-  const readyCount = sources.filter(source => chatReadiness(source, jobs[source.id])?.ready).length
-  if (!sources.length) return null
-  if (whole) return <button className="attachment-chip" type="button" onClick={onChoose}
-    aria-haspopup="dialog" aria-label={'Choose recordings for ' + projectName}>
-    <Icon name="layers" size={16} />
-    <span className="attachment-copy"><strong className="truncate">{projectName}</strong>
-      <small>{excluded ? 'Ready recordings' : 'Entire project'} · {readyCount} ready</small></span>
-    <Icon name="chevron" size={14} />
-  </button>
-  if (sources.length > 2) return <button className="attachment-chip" type="button" onClick={onChoose}
-    aria-haspopup="dialog" aria-label={'Manage ' + sources.length + ' selected recordings'}>
-    <SourceThumbnail recording={sources[0]} />
-    <span className="attachment-copy"><strong>{sources.length} recordings selected</strong>
-      <small>{readyCount} ready{readyCount !== sources.length && ' · ' + (sources.length - readyCount) + ' excluded'}</small></span>
-    <Icon name="chevron" size={14} />
-  </button>
-  return <div className="attachment-list">
-    {sources.map(source => <div className="attachment-chip" key={source.id}>
-      <button className="attachment-hit" type="button" onClick={onChoose} aria-haspopup="dialog"
-        aria-label={'Manage sources: ' + recordingName(source)}>
-        <SourceThumbnail recording={source} />
-        <span className="attachment-copy"><strong className="truncate" title={recordingName(source)}>{recordingName(source)}</strong>
-          <RecordingStatus recording={source} /></span>
-      </button>
-      <button className="icon-button" type="button" onClick={() => onRemove(source.id)}
-        aria-label={'Remove ' + recordingName(source)}><Icon name="close" size={14} /></button>
-    </div>)}
+  const ready = sources.filter(source => chatReadiness(source, jobs[source.id])?.ready).length
+  const single = !whole && sources.length === 1 ? sources[0] : undefined
+  const label = whole ? (excluded ? 'Ready recordings' : 'Entire project')
+    : single ? recordingName(single) : sources.length ? sources.length + ' recordings' : 'Choose recordings'
+  return <div className="composer-scope">
+    <button type="button" className="composer-control composer-source" onClick={onChoose} aria-haspopup="dialog"
+      aria-label={'Choose recordings: ' + label} title={label}>
+      {single ? <SourceThumbnail recording={single} /> : <Icon name={whole ? 'layers' : 'film'} size={15} />}
+      <span className="truncate">{label}</span>
+      {sources.length > 0 && <small className="composer-source-meta">{ready} ready</small>}
+      <Icon name="chevron" size={12} />
+    </button>
+    {single && <button className="icon-button composer-remove" type="button" onClick={() => onRemove(single.id)}
+      aria-label={'Remove ' + recordingName(single)}><Icon name="close" size={13} /></button>}
   </div>
 }
 
