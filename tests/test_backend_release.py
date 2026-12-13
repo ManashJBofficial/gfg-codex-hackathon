@@ -143,7 +143,7 @@ class BackendReleaseTests(unittest.TestCase):
         video = self.video("Consent fixture.mp4", "purple")
         settings = replace(self.settings, auto_index=False, provider="deepseek", reasoner_url=DEEPSEEK_URL,
                            reasoner_model=DEEPSEEK_MODEL, reasoner_version=DEEPSEEK_VERSION,
-                           cloud_enabled=True, cloud_modalities=("context", "frames", "transcripts"), api_key="mock")
+                           cloud_enabled=True, cloud_modalities=("context", "frames", "transcripts"), api_key="mock", timeout=5)
         backend = Engine(settings, encoder=Encoder())
         sent = []
 
