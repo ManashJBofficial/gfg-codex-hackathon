@@ -5,7 +5,7 @@ import re
 from .evidence import evidence_record
 from .config import US
 from .grounded_evidence import episode_rows, observation_answer, salient_words
-from .media import ANCHOR, CHANGE
+from .media import ANCHOR, CHANGE as FRAME_CHANGE
 from .project_facts import IDENTIFIER
 from .project_knowledge import section
 from .source_units import utterance_units, visual_units
@@ -334,11 +334,11 @@ def indexed_frame_previews(db, sources, limit):
             SELECT id,time,pts,time_base,flags,ROW_NUMBER() OVER (
                 PARTITION BY (time * ?) / ? ORDER BY ((flags & ?) <> 0) DESC,time,id) AS lane_rank
             FROM frame WHERE source=? AND time>=0 AND time<? AND (flags & ?) <> 0
-        ) WHERE lane_rank=1 ORDER BY time""", (limit, duration, CHANGE, sid, duration, ANCHOR | CHANGE))
+        ) WHERE lane_rank=1 ORDER BY time""", (limit, duration, FRAME_CHANGE, sid, duration, ANCHOR | FRAME_CHANGE))
         lanes.append([{
             "id": frame["id"], "video_id": sid, "start": frame["time"], "end": min(duration, frame["time"] + 2*US),
-            "kind": "indexed_visual_change" if frame["flags"] & CHANGE else "indexed_frame",
-            "description": "Sampled visual change" if frame["flags"] & CHANGE else "Sampled frame",
+            "kind": "indexed_visual_change" if frame["flags"] & FRAME_CHANGE else "indexed_frame",
+            "description": "Sampled visual change" if frame["flags"] & FRAME_CHANGE else "Sampled frame",
             "evidence": [{field: frame[field] for field in ("id", "time", "pts", "time_base")} | {"kind": "frame"}],
         } for frame in frames])
     return [lane[i] for i in range(limit) for lane in lanes if i < len(lane)][:limit]

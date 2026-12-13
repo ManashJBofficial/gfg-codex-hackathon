@@ -152,6 +152,7 @@ class Task5Tests(unittest.TestCase):
             project, _, first, _, _, _ = self.populate(engine, client)
             with engine.store.connect() as db:
                 db.execute("DELETE FROM observation WHERE source=?", (first,))
+            engine.project_knowledge.prepare_source(first)
             route = f"/api/projects/{project}/discovery/workspace"
             self.assertTrue(client.get(f"/api/sources/{first}").json()["readiness"]["conversation"]["ready"])
             result = client.get(route, params={"video_id": first}).json()
