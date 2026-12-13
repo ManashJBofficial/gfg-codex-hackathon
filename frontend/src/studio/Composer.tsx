@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { Icon, Select, Tooltip } from './ui'
 import type { Recording } from './data'
 
-export type CloudAccess = { context: boolean; transcripts: boolean; unavailable: string }
+export type CloudAccess = { context: boolean; transcripts: boolean; defaultCloud?: boolean; unavailable: string }
 
 export function cloudBlocker(access: CloudAccess | undefined, sources: Recording[], includeSpeech = true) {
   if (!access?.context) return access?.unavailable || 'Cloud reasoning is unavailable.'
@@ -23,7 +23,7 @@ export function ReasoningMode({ blocked, cloud, onChange, disabled }: {
   </span></Tooltip>
   return <Select label="Reasoning mode" value={cloud ? 'cloud' : 'local'} onChange={mode => onChange(mode === 'cloud')}
     className="composer-mode" icon={cloud ? 'spark' : 'shield'} disabled={disabled} options={[
-      { id: 'local', name: 'Local search' }, { id: 'cloud', name: 'Cloud reasoning' },
+      { id: 'local', name: 'Local search' }, { id: 'cloud', name: 'Hybrid reasoning' },
     ]} />
 }
 

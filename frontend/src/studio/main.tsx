@@ -6,6 +6,7 @@ import './tokens.css'
 import './studio.css'
 import './workspace.css'
 import './pages.css'
+import './setup.css'
 
 const root = document.getElementById('root')
 if (root) createRoot(root).render(<TooltipProvider delayDuration={350}>

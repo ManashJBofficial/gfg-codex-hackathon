@@ -10,7 +10,42 @@ from time import perf_counter
 
 from PIL import Image
 
-from .config import DATA_ROOT
+from .config import DATA_ROOT, DEEPSEEK_MODEL
+
+
+def answer_execution(settings, cloud_requested, mode, calls, failures):
+    """Describe the executed answer path using provider-reported usage only."""
+    hybrid = settings.cloud and mode == settings.provider
+    reported_models = sorted({call["reported_model"] for call in calls if isinstance(call.get("reported_model"), str)})
+    details = {
+        "mode": "hybrid" if hybrid else "local",
+        "requested_mode": "hybrid" if cloud_requested else "local",
+        "provider": settings.provider if hybrid or cloud_requested else None,
+        "requested_model": settings.reasoner_model if hybrid or cloud_requested else None,
+        "reported_models": reported_models,
+        "fallback": ([failure["reason"] for failure in failures] or ["no_supported_cloud_answer"])
+        if cloud_requested and not hybrid else [],
+    }
+    measured = []
+    for call in calls:
+        usage = call.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        counts = usage.get("prompt_tokens"), usage.get("completion_tokens")
+        if all(type(value) is int and value >= 0 for value in counts):
+            cache = usage.get("prompt_tokens_details")
+            cached = usage.get("prompt_cache_hit_tokens", cache.get("cached_tokens") if isinstance(cache, dict) else 0)
+            measured.append((*counts, max(0, cached) if type(cached) is int else 0))
+    if measured:
+        totals = dict(zip(("reported_input_tokens", "reported_output_tokens", "reported_cached_input_tokens"),
+                          map(sum, zip(*measured))))
+        details["usage"] = totals | {"measured_calls": len(measured)}
+        if (settings.provider == "deepseek" and settings.reasoner_model == DEEPSEEK_MODEL
+                and len(measured) == len(calls) and not failures):
+            from .provider_usage import flash_cost
+
+            details["estimated_usd"] = flash_cost(totals)["reported_usage_estimate_usd"]
+    return details
 
 _ACTIVE = ContextVar("video_profile", default=None)
 _PROGRESS = ContextVar("chat_progress", default=None)

@@ -1,0 +1,182 @@
+"""Workspace setup preferences and provider selection. Only vault IDs enter SQLite."""
+from dataclasses import replace
+from ipaddress import ip_address
+import json
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from . import credential_vault as vault
+from .config import ConfigurationError, DEEPSEEK_MODEL, DEEPSEEK_URL, DEEPSEEK_VERSION, encode, key
+
+
+def row_for(db):
+    row = db.execute("SELECT * FROM application_setup WHERE slot=1").fetchone()
+    return dict(row) if row else {"step": 0, "completed": 0, "default_mode": "auto",
+                                  "provider_profile": None, "verified_identity": None}
+
+
+def read(store):
+    with store.connect() as db:
+        return row_for(db)
+
+
+def change_progress(store, step, completed, default_mode):
+    with store.connect() as db:
+        db.execute("""INSERT INTO application_setup(slot,step,completed,default_mode) VALUES(1,?,?,?)
+                      ON CONFLICT(slot) DO UPDATE SET step=excluded.step,completed=excluded.completed,
+                      default_mode=excluded.default_mode""", (step, completed, default_mode))
+
+
+def profile_metadata(record):
+    return json.loads(record["provider_profile"] or "{}")
+
+
+def identity(settings):
+    return key(settings.model_scope, settings.api_key) if settings.cloud and settings.api_key else None
+
+
+def verified(record, settings):
+    return bool(record["verified_identity"] and record["verified_identity"] == identity(settings))
+
+
+def model_settings(environment, profile):
+    if not profile or profile["source"] == "environment":
+        return environment
+    if profile["source"] == "local":
+        return replace(environment, cloud_enabled=False, cloud_modalities=(), api_key="", ingest_reasoning=False)
+    secret = vault.read(profile["credential_id"])
+    return replace(environment, provider=profile["provider"], reasoner_url=profile["endpoint"],
+                   reasoner_model=profile["model"], reasoner_version=profile["version"],
+                   api_key=secret, cloud_enabled=True, cloud_modalities=(), ingest_reasoning=False,
+                   timeout=min(60, environment.timeout))
+
+
+def startup_settings(environment, record):
+    profile = profile_metadata(record)
+    try:
+        candidate = model_settings(environment, profile)
+    except ConfigurationError:
+        candidate = model_settings(environment, {"source": "local"})
+    if profile.get("source") == "managed" and not verified(record, candidate):
+        return replace(candidate, cloud_enabled=False, cloud_modalities=(), ingest_reasoning=False)
+    return candidate
+
+
+def validate_endpoint(endpoint):
+    try:
+        url = urlsplit(endpoint)
+        port = url.port
+        if (url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment
+                or port not in (None, 443) or "." not in url.hostname or url.hostname.lower().endswith(".local")):
+            raise ValueError()
+        try:
+            address = ip_address(url.hostname)
+        except ValueError:
+            address = None
+        if address and not address.is_global:
+            raise ValueError()
+    except ValueError:
+        raise ConfigurationError("Use a public HTTPS provider base URL without credentials, queries or fragments.") from None
+
+
+def save_profile(engine, body):
+    old = profile_metadata(read(engine.store))
+    fresh_id = None
+    if body.source == "managed":
+        endpoint = (body.endpoint or "").strip().rstrip("/")
+        model = (body.model or "").strip()
+        validate_endpoint(endpoint)
+        if not model:
+            raise ConfigurationError("Enter a model identifier.")
+        if body.api_key and not body.api_key.get_secret_value().strip():
+            raise ConfigurationError("Enter the credential for this provider endpoint.")
+        if body.provider == "deepseek" and (endpoint, model) != (DEEPSEEK_URL, DEEPSEEK_MODEL):
+            raise ConfigurationError("Use the official preset for this provider.")
+        if not body.api_key and (not old.get("credential_id") or old.get("endpoint") != endpoint
+                                 or old.get("provider") != body.provider):
+            raise ConfigurationError("Enter the credential for this provider endpoint.")
+        fresh_id = uuid4().hex if body.api_key else None
+        profile = dict(source=body.source, provider=body.provider, endpoint=endpoint, model=model,
+                       version=DEEPSEEK_VERSION if body.provider == "deepseek" else "structured-vision-v1",
+                       credential_id=fresh_id or old["credential_id"])
+    else:
+        profile = {"source": body.source}
+    if profile == old:
+        return
+    if fresh_id:
+        vault.save(fresh_id, body.api_key.get_secret_value().strip())
+    try:
+        with engine.reasoner.authorization_lock, engine.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""INSERT INTO application_setup(slot,provider_profile) VALUES(1,?)
+                          ON CONFLICT(slot) DO UPDATE SET provider_profile=excluded.provider_profile,
+                          verified_identity=NULL,default_mode=CASE WHEN ? THEN 'auto' ELSE default_mode END""",
+                       (encode(profile), body.source != "local"))
+            # A saved replacement or removal blocks old credentials for newly admitted requests.
+            if engine.settings.cloud:
+                db.execute("""INSERT OR REPLACE INTO workspace_cloud_consent VALUES (1,?,?,?,?, '[]')""",
+                           (engine.settings.provider, engine.settings.reasoner_url.rstrip("/"),
+                            engine.settings.reasoner_model, engine.settings.reasoner_version))
+    except Exception:
+        if fresh_id:
+            vault.remove(fresh_id)
+        raise
+    if old.get("credential_id") != profile.get("credential_id"):
+        vault.remove(old.get("credential_id"))
+
+
+def mark_verified(store, record, candidate):
+    with store.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if row_for(db)["provider_profile"] != record["provider_profile"]:
+            raise ConfigurationError("Provider settings changed during the test. Run the check again.")
+        db.execute("""INSERT INTO application_setup(slot,verified_identity) VALUES(1,?)
+                      ON CONFLICT(slot) DO UPDATE SET verified_identity=excluded.verified_identity""",
+                   (identity(candidate),))
+
+
+def default_cloud(engine):
+    record = read(engine.store)
+    return bool(record["completed"] and record["default_mode"] == "auto"
+                and verified(record, engine.settings)
+                and "context" in (engine.reasoner.workspace_modalities() or ()))
+
+
+def default_for_scope(engine, project, ids=None, include_speech=True, *, conversation=None, request_id=None):
+    if conversation:
+        from .conversations import conversation_row
+
+        with engine.store.connect() as db:
+            session = conversation_row(db, project, conversation)
+            if request_id:
+                pending = db.execute("""SELECT payload FROM conversation_stream_request
+                                        WHERE conversation=? AND request_key=?""", (conversation, request_id)).fetchone()
+                if pending:
+                    return bool(json.loads(pending["payload"])["cloud"])
+                saved = db.execute("""SELECT assistant FROM conversation_turn WHERE conversation=? AND request_key=?""",
+                                   (conversation, request_id)).fetchone()
+                if saved and (execution := json.loads(saved["assistant"]).get("execution")):
+                    return execution["requested_mode"] == "hybrid"
+            ids = session["video_ids"] or None
+            include_speech = session["include_speech"]
+    if not default_cloud(engine):
+        return False
+    members = engine.projects.members(project, ids)
+    try:
+        for member in members:
+            source = engine.store.source(member["source"])
+            needed = {"context"}
+            if include_speech:
+                with engine.store.connect() as db:
+                    uses_speech = db.execute("""SELECT EXISTS(SELECT 1 FROM transcript WHERE source=?)
+                        OR EXISTS(SELECT 1 FROM multimodal WHERE source=? AND context_key=?)
+                        OR EXISTS(SELECT 1 FROM observation WHERE source=? AND context_key=?
+                                  AND json_extract(body,'$.used_transcript')=1)""",
+                        (source["id"], source["id"], source["context_version"], source["id"],
+                         source["context_version"] or "")).fetchone()[0]
+                if uses_speech:
+                    needed.add("transcripts")
+            engine.reasoner.authorize(source, needed)
+    except ConfigurationError:
+        return False
+    return bool(members)

@@ -28,7 +28,7 @@ TABLES = (
     "native_ocr_checkpoint", "knowledge_dirty", "project_knowledge_dirty",
 )
 OMITTED = {"dashboard_migration", "consent", "workspace_cloud_consent", "provider_request", "provider_account",
-           "conversational_cache"}
+           "conversational_cache", "application_setup"}
 OPTIONAL = ("conversation_stream_request",)
 ACTIVE = ("queued", "running", "pausing", "canceling", "rate_limited", "retry_pending")
 FTS = "text,kind,source,ref,start,end"

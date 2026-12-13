@@ -13,6 +13,8 @@ import { Explorer, Library } from './Library'
 import { Discover } from './Discover'
 import { Projects } from './ProjectViews'
 import { Settings } from './Operations'
+import { Setup } from './Setup'
+import type { SetupState } from './Setup'
 import { Processing } from './Processing'
 import type { Capabilities } from './Operations'
 import { Empty, Problem, Skeleton, SkeletonCards, SkeletonRows } from './ui'
@@ -35,15 +37,20 @@ export function App() {
   const chats = useResource<Conversation[]>(projectId ? chatPath(projectId) : null)
   const caps = useResource<Capabilities>('/system/capabilities')
   const consent = useResource<WorkspaceConsentStatus>('/system/cloud-consent', 12000)
-  const allowCloudContext = Boolean(caps.data?.credentials_configured && consent.data?.effective_modalities.includes('context'))
+  const setup = useResource<SetupState>('/system/setup')
+  const [showSetup, setShowSetup] = useState(false)
+  const providerReady = setup.status === 404 || Boolean(setup.data?.provider.verified && !setup.data.provider.restart_required)
+  const allowCloudContext = Boolean(providerReady && caps.data?.credentials_configured && consent.data?.effective_modalities.includes('context'))
   const allowCloud = allowCloudContext && Boolean(consent.data?.effective_modalities.includes('transcripts'))
   const cloudAccess = {
     context: allowCloudContext,
     transcripts: allowCloud,
+    defaultCloud: Boolean(setup.data?.default_cloud),
     unavailable: !caps.data || !consent.data ? 'Cloud availability is being checked.'
       : !consent.data.cloud_enabled ? 'This backend is running in local mode. Launch it with a configured cloud provider to enable cloud reasoning.'
         : !caps.data.credentials_configured ? 'The configured cloud provider has no credentials.'
-          : 'Allow indexed context sharing in Settings to enable cloud reasoning.',
+          : !providerReady ? 'Verify and apply the configured model in Settings.'
+            : 'Allow indexed context sharing in Settings to enable cloud reasoning.',
   }
   const [draft, setDraft] = useState<Draft>()
   const [importing, setImporting] = useState<string>()
@@ -68,6 +75,7 @@ export function App() {
   }, [project.refresh, projects.refresh])
 
   function refresh() { projects.refresh(); project.refresh() }
+  function refreshSetup() { setup.refresh(); caps.refresh(); consent.refresh(); project.refresh() }
 
   function changeProject(id: string, screen?: typeof route.screen) {
     if (id === projectId && !screen) return
@@ -155,12 +163,17 @@ export function App() {
     add={importFootage} target={route.item} registered={recentImport?.project === projectId ? recentImport.videos : []}
     importWarning={recentImport?.project === projectId ? importErrors(recentImport.errors) : ''}
     dismissWarning={() => setRecentImport(undefined)} />
-  else if (route.screen === 'settings') view = <Settings consent={consent.data} capabilities={caps.data}
-    refresh={() => { consent.refresh(); caps.refresh(); project.refresh() }} />
+  else if (route.screen === 'settings') view = <Settings state={setup.data} projects={all} capabilities={caps.data}
+    refresh={refreshSetup} reopen={() => setShowSetup(true)} />
   else view = <NewChat key={projectId + ':' + (currentDraft?.revision ?? 0)} active={active} addFootage={importFootage}
     created={created} onChange={chats.refresh} initialText={currentDraft?.text} initialSources={currentDraft?.sources}
     cloudAccess={cloudAccess} />
 
+  if (showSetup || (setup.status !== 404 && !setup.data?.completed)) {
+    return <Setup key={showSetup ? 'reopen' : setup.data ? 'first' : 'connecting'} state={setup.data}
+      error={setup.error} retry={refreshSetup} projects={all} changed={refreshSetup} reopening={showSetup}
+      close={() => { setShowSetup(false); navigate({ screen: 'chat', project: projectId }, true) }} />
+  }
   return <ProcessingProvider projectSources={active?.videos.map(video => video.id) ?? []} invalidation={processingInvalidation}>
   <Shell route={route} project={projectId} projects={all} chats={chats.data ?? []} videos={active?.videos ?? []}
     chatsLoading={chats.loading} changeProject={changeProject} createProject={() => setCreatingProject(true)}>

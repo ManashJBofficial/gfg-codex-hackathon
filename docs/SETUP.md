@@ -13,6 +13,30 @@
 
 ## Automated setup
 
+The first browser launch opens a workspace setup wizard. It records the
+current step and completion in SQLite. Settings can reopen it later.
+
+For an app-managed provider on Windows, save the HTTPS endpoint, model ID,
+and API key. Windows DPAPI encrypts the key for the current user in
+`runtime/credentials/`; the catalog stores a reference. The free connection
+check requests the model list. The compatibility check requires separate
+approval for one possibly billed text-and-vision request with a generated
+image. It counts toward the workspace provider budget.
+
+After validation, select the evidence types to share. Restart the backend
+to apply new provider credentials or a changed model. Use the same catalog
+when restarting:
+
+```powershell
+.\Start.ps1 -Catalog library
+```
+
+Hybrid becomes the default after setup is complete, the active model has
+passed compatibility checks, and the selected recording scope permits its
+required evidence types. Local search remains available in the composer.
+Environment-configured providers remain supported. Configuring credentials
+through the wizard leaves automatic cloud ingestion disabled.
+
 ```powershell
 Set-Location <path-to-askyourfootage>
 .\Setup.ps1

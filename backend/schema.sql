@@ -241,6 +241,14 @@ CREATE TABLE IF NOT EXISTS workspace_cloud_consent (
     version TEXT NOT NULL,
     modalities TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS application_setup (
+    slot INTEGER PRIMARY KEY CHECK(slot=1),
+    step INTEGER NOT NULL DEFAULT 0,
+    completed INTEGER NOT NULL DEFAULT 0,
+    default_mode TEXT NOT NULL DEFAULT 'auto' CHECK(default_mode IN ('auto','local')),
+    provider_profile TEXT,
+    verified_identity TEXT
+);
 CREATE TABLE IF NOT EXISTS provider_request (
     id INTEGER PRIMARY KEY, day TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
     reserved INTEGER NOT NULL, frames INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',

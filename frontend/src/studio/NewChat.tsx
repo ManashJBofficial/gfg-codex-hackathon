@@ -25,7 +25,8 @@ export function NewChat({ active, addFootage, created, onChange, initialText = '
   const [text, setText] = useState(initialText)
   const [ids, setIds] = useState(initialSources)
   const [whole, setWhole] = useState(!initialSources.length)
-  const [cloud, setCloud] = useState(false)
+  const [modeChoice, setCloud] = useState<boolean>()
+  const cloud = modeChoice ?? Boolean(cloudAccess?.defaultCloud)
   const [error, setError] = useState('')
   const [choosing, setChoosing] = useState(false)
   const [preview, setPreview] = useState<string>()
@@ -54,7 +55,7 @@ export function NewChat({ active, addFootage, created, onChange, initialText = '
     setError('')
     try {
       const locationAtSubmit = location.href
-      const id = pending?.id ?? beginChat(active.id, selected, query, !reasoningBlocker && cloud)
+      const id = pending?.id ?? beginChat(active.id, selected, query, !reasoningBlocker && cloud, modeChoice)
       void runChatRequest(active.id, id, conversation => {
         onChange()
         if (location.href === locationAtSubmit) created(conversation)

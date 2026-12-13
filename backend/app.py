@@ -15,15 +15,18 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
+from shutil import which
+from importlib.util import find_spec
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .config import ConfigurationError, DIST_ROOT, ROOT, Settings, key
+from .config import ConfigurationError, DEEPSEEK_MODEL, DEEPSEEK_URL, DIST_ROOT, ROOT, Settings, key
 from .contracts import (AnswerEnvelope, Chapters, ErrorEnvelope, KnowledgeSnapshot, LibraryPage,
                         Processing, Readiness, SourceSummary, TranscriptPage, answer_contract, processing)
 from .conversations import Conversations, TurnChanged
 from .chat_streams import ChatStreams
+from . import credential_vault, setup_mcp, setup_profile
 from .conversational import converse
 from .engine import BusyError, Engine, SourceChangedError
 from .evidence import evidence_record
@@ -262,6 +265,38 @@ class ProviderTest(BaseModel):
     authorize_network: bool = False
 
 
+class SetupProgress(BaseModel):
+    step: int = Field(ge=0, le=5)
+    completed: bool = False
+    default_mode: Literal["auto", "local"] = "auto"
+
+
+class SetupProvider(BaseModel):
+    source: Literal["managed", "environment", "local"]
+    provider: Literal["openai-compatible", "deepseek"] = "openai-compatible"
+    endpoint: str | None = Field(default=None, max_length=350)
+    model: str | None = Field(default=None, max_length=200)
+    api_key: SecretStr | None = Field(default=None, min_length=1, max_length=1000)
+
+
+class SetupProbe(BaseModel):
+    authorize_network: bool = False
+    approve_paid_inference: bool = False
+
+
+class SetupPrivacy(BaseModel):
+    cloud: bool
+    transcripts: bool = False
+    frames: bool = False
+
+
+class SetupMCP(BaseModel):
+    project: str
+    sources: list[str] = Field(min_length=1, max_length=64)
+    transcripts: bool = False
+    frames: bool = False
+
+
 class AgentScope(BaseModel):
     video_ids: list[str] = Field(min_length=1, max_length=8)
     fingerprints: dict[str, str] = Field(max_length=8)
@@ -276,6 +311,10 @@ def create_app(settings=None):
     async def lifespan(app):
         cfg = settings or Settings.environment()
         with workspace_owner(cfg.database):
+            from .store import Store
+
+            app.state.environment = cfg
+            cfg = setup_profile.startup_settings(cfg, setup_profile.read(Store(cfg.database)))
             engine = Engine(cfg)
             app.state.engine = engine
             try:
@@ -292,6 +331,7 @@ def create_app(settings=None):
                   responses={status: {"model": ErrorEnvelope} for status in (403, 404, 409, 422, 429, 503)})
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     picker = Lock()
+    setup_lock = Lock()
 
     def has_own_origin(request):
         origin = request.headers.get("origin")
@@ -404,6 +444,119 @@ def create_app(settings=None):
                     state="unset" if grant is None else "granted" if grant else "blocked",
                     modalities=sorted(grant or ()),
                     effective_modalities=sorted(grant or ()) if settings.cloud_enabled and settings.api_key else [])
+
+    @app.get("/api/system/setup")
+    def setup_state(request: Request):
+        local = engine(request)
+        base = request.app.state.environment
+        row = setup_profile.read(local.store)
+        profile = setup_profile.profile_metadata(row)
+        source = profile.get("source", "environment")
+        message = None
+        try:
+            candidate = setup_profile.model_settings(base, profile)
+        except ConfigurationError as error:
+            candidate, message = local.settings, str(error)
+        with local.store.connect() as db:
+            grant = db.execute("""SELECT modalities FROM workspace_cloud_consent WHERE slot=1
+                                  AND provider=? AND endpoint=? AND model=? AND version=?""",
+                               (candidate.provider, candidate.reasoner_url.rstrip("/"),
+                                candidate.reasoner_model, candidate.reasoner_version)).fetchone()
+        active = local.settings
+        return {
+            "step": row["step"], "completed": bool(row["completed"]), "default_mode": row["default_mode"],
+            "default_cloud": setup_profile.default_cloud(local),
+            "secure_storage": credential_vault.supported(),
+            "provider": {"source": source, "provider": candidate.provider, "endpoint": candidate.reasoner_url,
+                         "model": candidate.reasoner_model, "has_key": bool(candidate.api_key) and not message,
+                         "verified": setup_profile.verified(row, candidate) and not message, "problem": message,
+                         "restart_required": setup_profile.identity(candidate) != setup_profile.identity(active)
+                         or bool(candidate.cloud_enabled) != bool(active.cloud_enabled),
+                         "active_provider": active.provider, "active_model": active.reasoner_model},
+            "privacy": json.loads(grant[0]) if grant else [],
+            "presets": [{"provider": "deepseek", "endpoint": DEEPSEEK_URL, "model": DEEPSEEK_MODEL}],
+        }
+
+    @app.put("/api/system/setup")
+    def save_setup_progress(body: SetupProgress, request: Request):
+        require_own_origin(request, browser_only=True)
+        setup_profile.change_progress(engine(request).store, body.step, body.completed, body.default_mode)
+        return setup_state(request)
+
+    @app.put("/api/system/setup/provider")
+    def save_setup_provider(body: SetupProvider, request: Request):
+        require_own_origin(request, browser_only=True)
+        with setup_lock:
+            setup_profile.save_profile(engine(request), body)
+        return setup_state(request)
+
+    @app.post("/api/system/setup/provider-test")
+    def test_setup_provider(body: SetupProbe, request: Request):
+        require_own_origin(request, browser_only=True)
+        if not body.authorize_network:
+            raise ConfigurationError("Explicitly authorize the provider connection check.")
+        from .reasoner import Reasoner
+
+        local = engine(request)
+        with setup_lock:
+            row = setup_profile.read(local.store)
+            candidate = setup_profile.model_settings(request.app.state.environment, setup_profile.profile_metadata(row))
+            probe = Reasoner(candidate, local.store)
+            try:
+                result = probe.setup_probe(body.approve_paid_inference)
+            finally:
+                probe.close()
+            if result.get("compatible"):
+                setup_profile.mark_verified(local.store, row, candidate)
+        return result
+
+    @app.put("/api/system/setup/privacy")
+    def save_setup_privacy(body: SetupPrivacy, request: Request):
+        require_own_origin(request, browser_only=True)
+        local = engine(request)
+        with setup_lock, local.reasoner.authorization_lock:
+            row = setup_profile.read(local.store)
+            if body.cloud:
+                selected = setup_profile.model_settings(request.app.state.environment, setup_profile.profile_metadata(row))
+                if not selected.cloud_enabled or not setup_profile.verified(row, selected):
+                    raise ConfigurationError("Verify the provider before consenting to cloud disclosure.")
+                modalities = ["context"] + (["transcripts"] if body.transcripts else []) + (["frames"] if body.frames else [])
+                local.store.set_workspace_cloud_consent(selected, modalities)
+            else:
+                with local.store.connect() as db:
+                    db.execute("UPDATE workspace_cloud_consent SET modalities='[]' WHERE slot=1")
+                    if local.settings.cloud:
+                        db.execute("""INSERT OR IGNORE INTO workspace_cloud_consent VALUES(1,?,?,?,?, '[]')""",
+                                   (local.settings.provider, local.settings.reasoner_url.rstrip("/"),
+                                    local.settings.reasoner_model, local.settings.reasoner_version))
+        return setup_state(request)
+
+    @app.get("/api/system/setup/diagnostics")
+    def setup_diagnostics(request: Request):
+        local = engine(request)
+        info = capabilities(local)
+        with local.store.connect() as db:
+            readable = bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='source'").fetchone())
+        return info | {"database_ready": readable, "ffmpeg": bool(which("ffmpeg") and which("ffprobe")),
+                       "cpu_threads": os.cpu_count(), "mcp_sdk": find_spec("mcp") is not None}
+
+    @app.get("/api/system/setup/mcp")
+    def setup_mcp_state(request: Request):
+        port = (request.scope.get("server") or ("127.0.0.1", 4281))[1] or 4281
+        return setup_mcp.configuration(engine(request), port)
+
+    @app.put("/api/system/setup/mcp")
+    def save_setup_mcp(body: SetupMCP, request: Request):
+        require_own_origin(request, browser_only=True)
+        setup_mcp.write_grant(engine(request), body.project, list(dict.fromkeys(body.sources)),
+                              body.transcripts, body.frames)
+        return setup_mcp_state(request)
+
+    @app.delete("/api/system/setup/mcp", status_code=204)
+    def remove_setup_mcp(request: Request):
+        require_own_origin(request, browser_only=True)
+        setup_mcp.grant_path(engine(request)).unlink(missing_ok=True)
+        return Response(status_code=204)
 
     @app.put("/api/system/cloud-consent", response_model=WorkspaceConsentStatus)
     def grant_cloud_consent(body: WorkspaceConsent, request: Request):
@@ -625,7 +778,7 @@ def create_app(settings=None):
             raise ValueError("Use a saved conversation citation to focus a follow-up.")
         cancelled = Event()
         local = engine(request)
-        cloud = bool(local.reasoner.workspace_modalities()) if body.cloud is None else body.cloud
+        cloud = setup_profile.default_for_scope(local, project_id, ids or None, body.include_transcripts) if body.cloud is None else body.cloud
         work = asyncio.create_task(asyncio.to_thread(
             converse, local, project_id, ids or None, query, body.include_transcripts,
             cloud, cancelled, persist=not body.read_only, require_ready=True))
@@ -712,7 +865,8 @@ def create_app(settings=None):
         anchor = body.anchor.model_dump() if body.anchor else None
         local = engine(request)
         sessions = Conversations(local)
-        cloud = bool(local.reasoner.workspace_modalities()) if body.cloud is None else body.cloud
+        cloud = (setup_profile.default_for_scope(local, project_id, conversation=conversation_id, request_id=body.request_id)
+                 if body.cloud is None else body.cloud)
         work = asyncio.create_task(asyncio.to_thread(sessions.send, project_id, conversation_id, text, anchor,
                                                      cancelled, cloud=cloud, require_ready=True, request_key=body.request_id))
         try:
@@ -732,7 +886,8 @@ def create_app(settings=None):
         if not text:
             raise ValueError("Enter a message.")
         streams = request.app.state.chat_streams
-        cloud = bool(engine(request).reasoner.workspace_modalities()) if body.cloud is None else body.cloud
+        cloud = (setup_profile.default_for_scope(engine(request), project_id, conversation=conversation_id, request_id=body.request_id)
+                 if body.cloud is None else body.cloud)
         question = dict(text=text, anchor=body.anchor.model_dump() if body.anchor else None,
                         cloud=cloud, request_id=body.request_id)
 

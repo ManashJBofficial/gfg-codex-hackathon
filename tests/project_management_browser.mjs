@@ -35,6 +35,16 @@ try {
     await selector.getByText(name, { exact: true }).waitFor()
   }
   await page.goto(new URL('/#/chat/' + fixture, origin).href)
+  await page.getByRole('heading', { name: 'A workspace for your footage' }).waitFor()
+  assert.equal(await sidebar.count(), 0)
+  if (process.env.ASKYOURFOOTAGE_SETUP_SCREENSHOT) {
+    await page.screenshot({ path: process.env.ASKYOURFOOTAGE_SETUP_SCREENSHOT })
+  }
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.getByRole('heading', { name: 'Check this machine' }).waitFor()
+  await page.reload()
+  await page.getByRole('heading', { name: 'Check this machine' }).waitFor()
+  await page.getByRole('button', { name: 'Skip setup and use local search' }).click()
   await main.getByRole('heading', { name: 'Ask about your footage' }).waitFor()
   await selector.click()
   await page.getByRole('option', { name: 'Create project' }).click()
@@ -186,6 +196,11 @@ try {
   await selector.getByText('Browser renamed', { exact: true }).waitFor({ state: 'hidden' })
   assert.ok(!(await json('/api/projects')).some(item => item.id === project))
   assert.ok((await json('/api/library')).items.some(video => video.id === first))
+  await sidebar.getByRole('link', { name: 'Settings', exact: true }).click()
+  await main.getByRole('button', { name: 'Reopen setup' }).click()
+  await page.getByRole('heading', { name: 'A workspace for your footage' }).waitFor()
+  await page.getByRole('button', { name: 'Skip setup and use local search' }).click()
+  await main.getByRole('heading', { name: 'Ask about your footage' }).waitFor()
   console.log('PASS project creation, edit, import, shared membership, chat isolation, remembered selection and deletion')
 } finally {
   await browser.close()

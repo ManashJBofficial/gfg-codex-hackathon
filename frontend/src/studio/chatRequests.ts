@@ -91,10 +91,20 @@ function title(text: string) {
   return value.slice(0, boundary > 30 ? boundary : 63) + '…'
 }
 
-export function beginChat(project: string, videoIds: string[], text: string, cloud: boolean) {
+export function reasoningPreference(project: string, id: string) {
+  const value = localStorage.getItem('studio-chat-mode:' + project + ':' + id)
+  return value === 'hybrid' ? true : value === 'local' ? false : undefined
+}
+
+export function rememberReasoning(project: string, id: string, choice: boolean) {
+  localStorage.setItem('studio-chat-mode:' + project + ':' + id, choice ? 'hybrid' : 'local')
+}
+
+export function beginChat(project: string, videoIds: string[], text: string, cloud: boolean, explicitMode?: boolean) {
   const previous = pendingCreation(project)
   if (previous) return previous.id
   const id = crypto.randomUUID().replaceAll('-', '')
+  if (explicitMode !== undefined) rememberReasoning(project, id, explicitMode)
   storeRequest(id, { project, id, question: { text, cloud, request_id: crypto.randomUUID() },
     creation: { name: title(text), scope: videoIds.length === 1 ? 'video' : 'selected', video_ids: videoIds } })
   return id

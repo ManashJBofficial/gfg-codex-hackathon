@@ -17,6 +17,11 @@ export type Cut = { video_id: string; start: number; end: number; title: string;
   hook?: string; why?: string; payoff?: string; editorial_status?: string; evidence?: Evidence[] }
 export type Turn = { turn: number; request_id?: string | null; user: { text: string }; contract?: ResultMetadata;
   assistant: { answer: string; stale?: boolean; notice?: string; uncertainty?: string;
+    mode?: string; elapsed_seconds?: number; execution?: {
+      mode: 'local' | 'hybrid'; requested_mode: 'local' | 'hybrid'; provider?: string; requested_model?: string;
+      reported_models: string[]; fallback: string[]; reused?: boolean; estimated_usd?: number;
+      usage?: { reported_input_tokens: number; reported_output_tokens: number; measured_calls: number };
+    };
     citations: Citation[]; recommendations?: Cut[] } }
 export type Session = Omit<Conversation, 'turns'> & { video_ids: string[]; include_speech: boolean; turns: Turn[];
   pending_request?: {

@@ -201,6 +201,133 @@ class Task5Tests(unittest.TestCase):
             self.assertTrue(all(ref["kind"] == "frame" for row in visuals["findings"] for ref in row["evidence"]))
             self.assertNotIn(text, visuals["answer"])
 
+    @unittest.skipUnless(os.name == "nt", "Windows DPAPI setup acceptance")
+    def test_setup_provider_consent_restart_and_chat_attribution(self):
+        from backend import credential_vault, setup_mcp
+        from backend.reasoner import Reasoner, SETUP_PALETTE, SETUP_POSITIONS
+
+        settings = replace(self.settings("first-launch"), cloud_enabled=False, api_key="", decode_backend="cpu")
+        root = "/api/system/setup"
+        origin = {"Origin": "http://127.0.0.1"}
+        network = []
+        provider_mode = {"state": "auth"}
+
+        def mock_provider(request):
+            network.append((request.method, request.url.path))
+            if provider_mode["state"] == "auth":
+                return httpx.Response(401)
+            if request.method == "GET":
+                return httpx.Response(200, json={"data": [{"id": "fixture-multimodal"}]})
+            data = json.loads(request.content)
+            self.assertEqual(data["model"], "fixture-multimodal")
+            self.assertEqual(data["response_format"]["type"], "json_schema")
+            prompt = data["messages"][-1]["content"][0]["text"]
+            if "AYF-17" in prompt:
+                from base64 import b64decode
+                from io import BytesIO
+                from PIL import Image
+
+                url = data["messages"][-1]["content"][1]["image_url"]["url"]
+                self.assertTrue(url.startswith("data:image/jpeg;base64,"))
+                with Image.open(BytesIO(b64decode(url.split(",", 1)[1]))) as image:
+                    pixels = [image.getpixel((x, y)) for y in (64, 192) for x in (64, 192)]
+                answer = {position: min(SETUP_PALETTE, key=lambda color: sum(
+                    (a - b)**2 for a, b in zip(pixel, SETUP_PALETTE[color])))
+                    for position, pixel in zip(SETUP_POSITIONS, pixels)}
+                answer["code"] = "AYF-17" if provider_mode["state"] != "unsupported" else "wrong"
+            elif provider_mode["state"] == "failed":
+                return httpx.Response(503)
+            else:
+                candidates = json.loads(prompt.rsplit(" Evidence: ", 1)[1])
+                alias, row = next(iter(candidates.items()))
+                answer = dict(claims=[{"text": row["text"], "refs": [alias]}], uncertainty="", more=[])
+            return httpx.Response(200, json={"model": "fixture-multimodal-reported",
+                "usage": {"prompt_tokens": 36, "completion_tokens": 10},
+                "choices": [{"finish_reason": "stop", "message": {"content": encode(answer)}}]})
+
+        original_init = Reasoner.__init__
+
+        def connect(reasoner, config, store):
+            original_init(reasoner, config, store)
+            reasoner.close()
+            reasoner._client = httpx.Client(transport=httpx.MockTransport(mock_provider))
+
+        def app_engine(config):
+            return Engine(config, encoder=Encoder())
+
+        secret = "synthetic-dpapi-fixture-key"
+        provider = {"source": "managed", "provider": "openai-compatible",
+                    "endpoint": "https://fixture.example/v1", "model": "fixture-multimodal", "api_key": secret}
+        with (patch.object(credential_vault, "credential_path", lambda identifier: self.root / (identifier + ".dpapi")),
+              patch.object(setup_mcp, "DATA_ROOT", self.root),
+              patch.object(Reasoner, "__init__", connect), patch("backend.app.Engine", side_effect=app_engine)):
+            with TestClient(create_app(settings), base_url="http://127.0.0.1") as client:
+                engine = client.app.state.engine
+                project, _, first, _, _, _ = self.populate(engine, client)
+                self.assertFalse(client.get(root).json()["completed"])
+                self.assertTrue(client.get(root + "/diagnostics").json()["database_ready"])
+                self.assertEqual(client.put(root + "/provider", json=provider).status_code, 403)
+                saved = client.put(root + "/provider", json=provider, headers=origin)
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertNotIn(secret, saved.text)
+                self.assertEqual(network, [])
+                mcp = client.put(root + "/mcp", json={"project": project, "sources": [first]}, headers=origin)
+                self.assertTrue(mcp.json()["grant_valid"])
+                self.assertEqual(mcp.json()["grant"]["sources"][first]["modalities"], ["findings", "context"])
+                self.assertEqual(client.delete(root + "/mcp", headers=origin).status_code, 204)
+                self.assertTrue(saved.json()["provider"]["restart_required"])
+                self.assertEqual(saved.json()["privacy"], [])
+                self.assertEqual(client.put(root + "/privacy", json={"cloud": True}, headers=origin).status_code, 503)
+                self.assertEqual(client.post(root + "/provider-test", json={}, headers=origin).status_code, 503)
+                connect_test = {"authorize_network": True}
+                paid = connect_test | {"approve_paid_inference": True}
+                self.assertEqual(client.post(root + "/provider-test", json=connect_test, headers=origin).status_code, 503)
+                provider_mode["state"] = "unsupported"
+                self.assertTrue(client.post(root + "/provider-test", json=connect_test, headers=origin).json()["model_listed"])
+                self.assertEqual(client.post(root + "/provider-test", json=paid, headers=origin).status_code, 503)
+                self.assertFalse(client.get(root).json()["provider"]["verified"])
+                provider_mode["state"] = "valid"
+                self.assertTrue(client.post(root + "/provider-test", json=paid, headers=origin).json()["compatible"])
+                self.assertEqual(client.get("/api/system/provider-usage").json()["attempts"], 2)
+                privacy = client.put(root + "/privacy", json={"cloud": True, "transcripts": True}, headers=origin).json()
+                self.assertEqual(privacy["privacy"], ["context", "transcripts"])
+                client.put(root, json={"step": 5, "completed": True}, headers=origin).raise_for_status()
+                self.assertFalse(client.get(root).json()["default_cloud"])
+                self.assertNotIn(secret.encode(), settings.database.read_bytes())
+                self.assertTrue(all(secret.encode() not in file.read_bytes() for file in self.root.glob("*.dpapi")))
+            with TestClient(create_app(settings), base_url="http://127.0.0.1") as client:
+                state = client.get(root).json()
+                self.assertTrue(state["default_cloud"])
+                self.assertFalse(state["provider"]["restart_required"])
+                route = f"/api/projects/{project}/conversations"
+                session = client.post(route, json={"name": "Setup acceptance", "scope": "video", "video_ids": [first]}).json()
+                request = dict(text="What is this recording about? Give me a brief overview.", request_id="setup-question")
+                response = client.post(route + "/" + session["id"] + "/messages", json=request)
+                self.assertEqual(response.status_code, 201, response.text)
+                details = response.json()["assistant"]["execution"]
+                self.assertEqual(details["mode"], "hybrid")
+                self.assertEqual(details["reported_models"], ["fixture-multimodal-reported"])
+                streamed = client.post(route + "/" + session["id"] + "/messages/stream", json=request)
+                self.assertIn("event: complete", streamed.text)
+                self.assertIn("fixture-multimodal-reported", streamed.text)
+                provider_mode["state"] = "failed"
+                fallback = client.post(route + "/" + session["id"] + "/messages", json={
+                    "text": "Give me a short overview of this recording.", "cloud": True})
+                self.assertEqual(fallback.json()["assistant"]["execution"]["mode"], "local")
+                self.assertTrue(fallback.json()["assistant"]["execution"]["fallback"])
+                provider_mode["state"] = "auth"
+                auth = client.post(route + "/" + session["id"] + "/messages", json={
+                    "text": "Summarize the footage with a brief timestamped guide.", "cloud": True})
+                self.assertIn("http_401", auth.json()["assistant"]["execution"]["fallback"])
+                client.put(root + "/privacy", json={"cloud": False}, headers=origin).raise_for_status()
+                self.assertFalse(client.get(root).json()["default_cloud"])
+                calls = len(network)
+                local = client.post(route + "/" + session["id"] + "/messages", json={"text": request["text"]})
+                self.assertEqual(local.json()["assistant"]["execution"]["mode"], "local")
+                self.assertEqual(len(network), calls)
+                client.put(root + "/provider", json={"source": "local"}, headers=origin).raise_for_status()
+                self.assertEqual(list(self.root.glob("*.dpapi")), [])
+
     def test_conversation_creation_retry_search_and_history_after_restart(self):
         settings = replace(self.settings("chat-url-recovery"), cloud_enabled=False, api_key="", decode_backend="cpu")
         with self.dashboard(settings) as (engine, client):

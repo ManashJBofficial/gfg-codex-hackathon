@@ -624,11 +624,11 @@ class Conversations:
                                                   "provider_usage", "elapsed_seconds", "failures",
                                                   "claim_diagnostics", "ranking", "knowledge_context", "outcome",
                                                   "editorial_review", "evidence_plan", "synthesis_packets",
-                                                  "event_candidate_batches")
+                                                  "event_candidate_batches", "execution")
                       if key in result}
             extras["cited_points"] = [dict(text=claim["text"], labels=[ref[1:] for ref in claim["refs"]])
                                       for claim in result.get("claims", [])]
-            if (mode == "deepseek" and global_event_request(text)
+            if (self.engine.settings.cloud and mode == self.engine.settings.provider and global_event_request(text)
                     and result.get("evidence_plan", {}).get("execution", {}).get("tool") == "events"):
                 reviewed_moments = [row for row in items if row.get("sequence_phase") == "During"
                                     and row.get("event_index") is not None]

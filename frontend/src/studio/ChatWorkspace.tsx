@@ -14,7 +14,7 @@ import { openPage, page } from './route'
 import { MediaFrame } from './MediaFrame'
 import { ExplorerSplit } from './ExplorerSplit'
 
-import { chatRequest, discardChatRequest, dismissChatRequest, queueQuestion, restoreChatRequest, runChatRequest,
+import { chatRequest, discardChatRequest, dismissChatRequest, queueQuestion, reasoningPreference, rememberReasoning, restoreChatRequest, runChatRequest,
   stopChatRequest, useChatRequests } from './chatRequests'
 import type { Anchor } from './chatRequests'
 
@@ -50,6 +50,8 @@ function ChatTurn({ turn, anchor, seek, focus, activity }: {
   const status = contract?.outcome === 'partial' ? 'Partial evidence'
     : contract?.outcome === 'insufficient_evidence' ? 'Insufficient evidence' : ''
   const clips = assistant.stale ? [] : assistant.recommendations ?? []
+  const execution = assistant.execution
+  const hybrid = execution?.mode === 'hybrid' || (!execution && ['deepseek', 'openai-compatible'].includes(assistant.mode ?? ''))
   return <article className="chat-turn">
     <p className="user-question">{turn.user.text}</p>
     {activity}
@@ -62,6 +64,22 @@ function ChatTurn({ turn, anchor, seek, focus, activity }: {
           open: () => seek({ sourceId: citation.video_id, start: citation.start }) } : undefined
       }} />}</div>
       {assistant.stale && <p className="workspace-note">Historical answer. Its evidence has changed.</p>}
+      {!activity && (execution || assistant.mode) && <details className="answer-limits">
+        <summary>{hybrid ? 'Hybrid reasoning' : 'Local search'}{execution?.requested_mode === 'hybrid' && !hybrid ? ' · local fallback' : ''}</summary>
+        <p>{citations.length} evidence {citations.length === 1 ? 'citation' : 'citations'}
+          {assistant.elapsed_seconds !== undefined ? ' · ' + assistant.elapsed_seconds.toFixed(2) + ' s' : ''}</p>
+        {execution?.requested_model && <p>{hybrid ? 'Requested model' : 'Configured model'} · {execution.requested_model}</p>}
+        {!!execution?.reported_models.length && <p>Provider-reported model · {execution.reported_models.join(', ')}</p>}
+        {execution?.usage && <p>{execution.usage.reported_input_tokens.toLocaleString()} input tokens · {execution.usage.reported_output_tokens.toLocaleString()} output tokens</p>}
+        {execution?.estimated_usd !== undefined && <p>Estimated provider cost · ${execution.estimated_usd.toFixed(6)}</p>}
+        {execution?.reused && <p>Reused a previously saved answer.</p>}
+        {!!execution?.fallback.length && <p>Fallback · {execution.fallback.map(code => ({
+          http_401: 'Provider rejected the API key', http_403: 'Provider denied access', http_402: 'Insufficient provider balance',
+          rate_limit: 'Provider rate limit', authorization: 'Sharing permission is missing', provider_transport: 'Provider unavailable',
+          provider_configuration: 'Provider configuration is inactive', provider_timeout: 'Provider timed out',
+          no_supported_cloud_answer: 'Cloud reasoning produced no supported answer',
+        }[code] ?? code.replaceAll('_', ' '))).join(', ')}</p>}
+      </details>}
       {limits.length > 0 && <details className="answer-limits"><summary>Evidence notes</summary>
         {limits.map(note => <p key={note}>{note}</p>)}</details>}
       {!!clips.length && <div className="recommendations">{clips.map(clip => {
@@ -98,7 +116,8 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
   const path = chatPath(project.id, id)
   const history = useResource<Session>(path)
   const [text, setText] = useState('')
-  const [cloud, setCloud] = useState(false)
+  const [modeChoice, setCloud] = useState(() => reasoningPreference(project.id, id))
+  const cloud = modeChoice ?? Boolean(cloudAccess?.defaultCloud)
   const [anchor, setAnchor] = useState<Anchor>()
   const [seek, setSeek] = useState<Seek>()
   const [explorer, setExplorer] = useState<'closed' | 'open' | 'hidden'>('closed')
@@ -319,7 +338,10 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
               <Icon name="close" size={15} /></button></div>}
           <Composer text={text} setText={setText} submit={() => send(text)} disabled={!ready || Boolean(pending)} busy={running}
             cancel={stopping ? undefined : () => void stop()} placeholder="Ask a follow-up about this footage…"
-            mode={<ReasoningMode blocked={reasoningBlocker} cloud={cloud} disabled={running} onChange={setCloud} />} />
+            mode={<ReasoningMode blocked={reasoningBlocker} cloud={cloud} disabled={running} onChange={value => {
+              rememberReasoning(project.id, id, value)
+              setCloud(value)
+            }} />} />
         </div>
       </section>
     </ExplorerSplit>

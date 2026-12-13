@@ -214,6 +214,17 @@ The streaming check uses real loopback HTTP through the Vite proxy. It
 requires progress and a heartbeat before releasing the fixture answer, then
 checks reconnect, stop, error, evidence and Shorts parity, and restart recovery.
 
+The project browser check also verifies that a fresh workspace opens setup,
+keeps the current step across reload, and enters local mode when setup is
+skipped. The Windows provider acceptance is fully mocked at the HTTP
+transport boundary and exercises DPAPI, compatibility, consent, restart,
+both chat endpoints, provider errors and credential removal:
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path .\tests).Path
+.\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_setup_provider_consent_restart_and_chat_attribution -v
+```
+
 ## Backend and database acceptance
 
 The migration validation suite is stored outside the public repository in the

@@ -29,7 +29,7 @@ from .production_planning import (Execution, episode_selection, global_event_req
                                   local_execution, normalize_plan_scope, project_execution, request_plan)
 from .reasoner import BudgetExhausted, InvalidModelOutput, ModelError, ProviderAccountUnavailable, RateLimited, array_of, choice, conforms, object_schema, short_text
 from .reasoner_errors import QueryStopped
-from .telemetry import Profile, progress, stage
+from .telemetry import Profile, answer_execution, progress, stage
 
 
 TOOLS = ("temporal", "search", "speech", "overview", "progression", "relationships", "discovery")
@@ -1599,7 +1599,7 @@ def review_claims(draft, aliases, packet, invoke, step, ranking, *, claim_budget
 
 
 def cloud_blocker(engine, sources, speech):
-    if engine.settings.provider != "deepseek" or not engine.settings.api_key:
+    if not engine.settings.cloud or not engine.settings.api_key:
         return "provider_configuration"
     if not engine.settings.cloud_enabled:
         return "local_mode"
@@ -1668,6 +1668,7 @@ def provider_plan(offline_plan, tool, visual_location, compare_regions, sources,
 
 def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=None, persist=True, observe_packet=None,
              observe_validation=None, require_ready=False, observe_retrieval=None):
+    cloud_requested = cloud
     evaluation_trace = None
     if os.getenv("VIDEO_ACCEPTANCE_TRACE") == "1":
         evaluation_trace = {"retrieval": [], "provider_prompts": []}
@@ -1695,6 +1696,8 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
     profile = Profile()
     ranges, attempts, failures = [], 0, []
     mode, notice = "local", ""
+    provider_mode = engine.settings.provider
+    provider_name = "DeepSeek" if provider_mode == "deepseek" else "Configured provider"
     reaction_trace = None
     editorial_review = None
     editorial_complete = False
@@ -1787,10 +1790,12 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 if (len(current) == len(value["findings"])
                         and len(playable_rows(engine.store, nested, sources, speech)) == len(nested)):
                     check_result(current, list(sources) if "overview" in value.get("tools", []) else [],
-                                 value.get("mode") == "deepseek", focus)
+                                 value.get("mode") == provider_mode, focus)
                     return value | dict(findings=current, cached=True,
                                         notice=" ".join(dict.fromkeys(filter(None, (value.get("notice"), notice)))),
                                         attempts=0, failures=failures,
+                                        execution=answer_execution(engine.settings, cloud_requested,
+                                                                   value.get("mode"), [], failures) | {"reused": True},
                                         elapsed_seconds=round(perf_counter()-started, 3), provider_usage=Profile().metrics())
 
         review_started = False
@@ -2131,7 +2136,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             selected = sorted(distinct.values(), key=lambda row: (list(sources).index(row["video_id"]), row["start"]))
             if selected:
                 if not spoken:
-                    mode = "deepseek"
+                    mode = provider_mode
                 lines = []
                 for row in selected:
                     source = sources[row["video_id"]]
@@ -2146,7 +2151,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                           "No matching visual occurrence was confirmed in the bounded candidate search.")
             partial = [row for row in rows if row.get("occurrence_verified") is False][:2]
             if partial:
-                mode = "deepseek"
+                mode = provider_mode
                 answer += "\n\nPartial visual observations:\n" + "\n".join(
                     row["answer"] + " Outstanding requirements: "
                     + ", ".join(f"{name} ({state})" for name, state in row["predicate_requirements"].items()
@@ -2183,16 +2188,16 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                         selected.extend(row | {"event_index": row["event_index"]+events_found} for row in more)
                         events_found += count
                     if selected:
-                        mode = "deepseek"
+                        mode = provider_mode
                 except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError) as error:
                     failures.append(provider_failure(error, cancelled, "event_context_review"))
                     if selected:
-                        mode = "deepseek"
+                        mode = provider_mode
                 attempts += sum(call["kind"].startswith("visual_occurrence_") for call in profile.calls[before:])
             elif not available:
                 selected = [row | {"kind": "indexed_event_candidate"} for row in rows
                             if row["kind"] == "verified_event" and focus_terms and relevant(row, focus_terms)][:desired]
-            if mode == "deepseek":
+            if mode == provider_mode:
                 if execution.temporal_context:
                     anchors = sorted((row for row in selected if row["sequence_phase"] == "During"),
                                      key=lambda row: (list(sources).index(row["video_id"]), row["start"]))
@@ -2260,7 +2265,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                         "reviewed_sequence_incomplete")
                 if selected:
                     status = f"{'Episode' if editorial_complete else 'Partial episode'} outline ({len(selected)}/{count} reviewed cuts)"
-                    mode = "deepseek"
+                    mode = provider_mode
                     answer = f"{status} · {total/US/60:.2f} minutes.\n\n" + "\n\n".join(
                         f"**{i}. {row['title']}** · {row['answer']}"
                         + (f"\n\nSuggested hook · {row['hook']}\n\nWhy it works · {row['why']}"
@@ -2291,7 +2296,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     selected.append(sample)
             answer = "\n\n".join(f"{row['start']/US:.1f}s · {row['answer']}" for row in selected)
             if selected:
-                mode, rows = "deepseek", []
+                mode, rows = provider_mode, []
                 notice = "AI readings of the cited original frames."
             else:
                 selected = local_clock_frames(engine.store, source, plan)
@@ -2363,7 +2368,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     named = {row["video_id"] for row in selected}
                     prefix = (f"Found in {len(named)} recordings:\n\n" if len(named) > 1 else "")
                     answer = prefix + "\n\n".join(lines)
-                    mode = "deepseek"
+                    mode = provider_mode
                     notice = "AI inspection of cited sampled frames. Event boundaries and uninspected intervals remain open."
                     notice += " " + " ".join(dict.fromkeys(row["uncertainty"] for row in selected if row.get("uncertainty")))
                 else:
@@ -2395,7 +2400,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 reading = match["reading"]
                 concise = f"The cited frame shows “{reading}”."
                 match = match | {"answer": concise}
-                answer, selected, mode = concise, [match], "deepseek"
+                answer, selected, mode = concise, [match], provider_mode
                 notice = "AI reading of the cited original frame."
             else:
                 answer = selected[0]["answer"] + " Confirm the label in the cited frame."
@@ -2411,7 +2416,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 failures.append(dict(phase="visual_verification",reason="inspection_unavailable",detail=str(error)))
             if match:
                 attempts += 1
-                answer, selected, mode = match["answer"], [match], "deepseek"
+                answer, selected, mode = match["answer"], [match], provider_mode
                 notice = "AI reading of one original frame near the requested time."
                 rows = []
             else:
@@ -2434,7 +2439,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             if result:
                 attempts += 1
                 answer, selected = result
-                mode, rows = "deepseek", []
+                mode, rows = provider_mode, []
                 notice = "AI comparison of one sampled original frame per cited recording."
             elif identity and location_qualifiers(query):
                 answer, selected, rows = (
@@ -2571,7 +2576,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 if compared:
                     answer, selected = compared
                     attempts += 1
-                    mode, rows = "deepseek", []
+                    mode, rows = provider_mode, []
         elif clip_spec is not None and not rows:
             selected = []
             answer = (clip_spec.error or
@@ -2620,7 +2625,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 attempts += calls
                 reaction_trace.update(explored_intervals=count, model_calls=calls, findings=len(found))
                 if found:
-                    selected, mode = found, "deepseek"
+                    selected, mode = found, provider_mode
                     answer = "\n\n".join(
                         {"contextual_reaction":"Visible change during speech: ",
                          "expression":"Visible expression: ","possible_reaction":"Possible reaction: "}
@@ -2918,7 +2923,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                                 selected = selected + [row for row in closing if row_identity(row) not in existing]
                                 notice = " ".join(filter(None, (notice, "Saved closing evidence fills a gap in the generated answer.")))
                         # Provider uncertainty is free prose, so it cannot introduce an unreviewed claim.
-                        uncertainty, mode = "", "deepseek"
+                        uncertainty, mode = "", provider_mode
                         if any(item["reason"] in {"review_missing", "review_unavailable", "review_pass_used", "duplicate_review",
                                                  "review_budget_unreviewed"}
                                for item in rejected):
@@ -2945,7 +2950,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                             correction = ("Use actual native passages to answer the question. Omit incomplete "
                                           "clauses and lines that only mention the topic. Cite packet IDs.")
                         continue
-                    notice = "DeepSeek fallback (citation_validation). Showing the grounded local answer."
+                    notice = f"{provider_name} fallback (citation_validation). Showing the grounded local answer."
                     break
                 except (ModelError, ConfigurationError, QueryStopped) as error:
                     failure = provider_failure(error, cancelled, "synthesis")
@@ -2963,7 +2968,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                         else:
                             correction = "Return exact, cited extracts in the requested JSON envelope."
                         continue
-                    notice = "DeepSeek fallback (" + failure["reason"] + "). Showing the grounded local answer."
+                    notice = f"{provider_name} fallback (" + failure["reason"] + "). Showing the grounded local answer."
                     break
         if ranking:
             from .editorial_concepts import (concept_rows, cut_identity, distinct_editorial, duration_batches,
@@ -3043,7 +3048,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 bounds=(lambda source: execution_bounds(execution, source, focus)) if execution else None)
             editorial_review = review_counts(eligible, concepts, denied, selected)
             if selected:
-                mode = "deepseek"
+                mode = provider_mode
                 if clip_spec is not None:
                     notice = "Duration and scope checked; editorial concepts reviewed against indexed speech. Audiovisual continuity still requires playback review."
             else:
@@ -3071,7 +3076,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
         cited = selected + ([aliases[ref] for claim in claims for ref in claim["refs"]] if claims else [])
         progress("validation")
         validate = check_result(cited, list(overview_sources) if full_scope else [],
-                                attempts > 0 or mode == "deepseek", focus)
+                                attempts > 0 or mode == provider_mode, focus)
         if ranking:
             ranking = ranking | {"selected_distribution": distribution(
                 selected, {sid: source["duration"] for sid, source in sources.items()})}
@@ -3083,7 +3088,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
         if selected and (tool == "occurrences" or
                          tool == "sequence" and {row["sequence_phase"] for row in selected} != {"Before", "During", "After"}
                          or tool == "episode_plan" and not editorial_complete
-                         or tool == "events" and (mode != "deepseek" or events_found < desired
+                         or tool == "events" and (mode != provider_mode or events_found < desired
                             or execution.temporal_context and any(
                                 {row["sequence_phase"] for row in selected if row["event_index"] == index}
                                 != {"Before", "During", "After"} for index in range(1, events_found+1)))):
@@ -3096,7 +3101,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             elif selected:
                 answer = "Partial indexed context. The available excerpts did not establish a complete answer.\n\n" + answer
                 outcome = "partial"
-        elif targeted_speech and mode == "deepseek" and selected and synthesis_packets:
+        elif targeted_speech and mode == provider_mode and selected and synthesis_packets:
             published_attempt = synthesis_packets[-1]["attempt"]
             if any(item["reason"] == "non_answer" and item.get("draft_attempt") == published_attempt
                    for item in claim_diagnostics):
@@ -3135,9 +3140,9 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             failure.update(reason="http_402", status=402)
         if payment_failures:
             if not selected and outcome is None:
-                answer = "DeepSeek is unavailable because the provider reports insufficient account balance. The local index did not resolve this question."
+                answer = f"{provider_name} is unavailable because the provider reports insufficient account balance. The local index did not resolve this question."
                 outcome = "temporarily_unavailable"
-            notice = " ".join(filter(None, (notice, "DeepSeek account balance is unavailable for inference.")))
+            notice = " ".join(filter(None, (notice, f"{provider_name} account balance is unavailable for inference.")))
         result = dict(query=query, answer=answer, findings=selected, ranges=ranges, uncertainty=uncertainty,
                       mode=mode, notice=notice, cached=False, tools=used_tools, attempts=attempts,
                       failures=failures, claim_diagnostics=claim_diagnostics, claims=[] if ranking else claims, ranking=ranking,
@@ -3156,11 +3161,12 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                                                                non_overlap=execution.non_overlap,
                                                                disposition=execution.disposition)} if execution else {}),
                                          **({"clip_duration":clip_spec.public()} if clip_spec else {})),
+                      execution=answer_execution(engine.settings, cloud_requested, mode, profile.calls, failures),
                       reaction_verification=reaction_trace, synthesis_packets=synthesis_packets,
                       event_candidate_batches=event_candidate_batches,
                       provider_usage=profile.metrics(), elapsed_seconds=round(perf_counter()-started, 3))
         if (persist and selected and outcome is None and not failures and not cancelled.is_set()
-                and budget.remaining() and (not available or mode == "deepseek")):
+                and budget.remaining() and (not available or mode == provider_mode)):
             with engine.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 validate(db)

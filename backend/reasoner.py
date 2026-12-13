@@ -1,19 +1,26 @@
 from base64 import b64encode
 import json
 import os
+from secrets import SystemRandom
 from email.utils import parsedate_to_datetime
+from io import BytesIO
 from math import isfinite
 from sqlite3 import OperationalError, SQLITE_BUSY, SQLITE_LOCKED
 from threading import BoundedSemaphore, Lock
 from time import monotonic, perf_counter, time
 
 import httpx
+from PIL import Image
 
 from .config import ConfigurationError
 from .deadline import active_budget, thinking_enabled
 from .reasoner_errors import QueryStopped
 from .media import render_for_model
 from .telemetry import active, stage
+
+SETUP_PALETTE = {"red": (235, 18, 25), "green": (18, 183, 25), "blue": (20, 34, 235),
+                 "yellow": (244, 225, 20), "white": (250, 250, 250), "black": (10, 10, 10)}
+SETUP_POSITIONS = ("top_left", "top_right", "bottom_left", "bottom_right")
 
 
 class ModelError(RuntimeError):
@@ -23,9 +30,8 @@ class ModelError(RuntimeError):
 class ProviderAccountUnavailable(ModelError):
     status = 402
 
-    def __init__(self):
-        super().__init__("DeepSeek reports insufficient account balance (HTTP 402). "
-                         "Cloud processing is paused until an authorized balance check succeeds.")
+    def __init__(self, provider="DeepSeek"):
+        super().__init__(f"{provider} reports insufficient account balance (HTTP 402).")
 
 
 class BudgetExhausted(ModelError):
@@ -188,15 +194,15 @@ class Reasoner:
                        ON CONFLICT(endpoint) DO UPDATE SET blocked=excluded.blocked""",
                        (self.settings.reasoner_url, blocked))
 
-    def _post(self, data, *, sources, modalities, **options):
+    def _post(self, data, *, sources, modalities, synthetic=False, **options):
         url = self.settings.reasoner_url.rstrip("/") + "/chat/completions"
         if not self.settings.cloud:
             return self._client.post(url, json=data, headers=self._headers, **options)
-        if not sources:
+        if not sources and not synthetic:
             raise ConfigurationError("External inference requires an authorized source.")
         from .provider_usage import ProviderBudgetExhausted, reconcile, reserve
 
-        if self.account_blocked():
+        if self.account_blocked() and not synthetic:
             raise ProviderAccountUnavailable()
         try:
             with stage("provider_ledger_write"):
@@ -222,7 +228,7 @@ class Reasoner:
                     budget.check()
                 admitted = True
             response = self._client.post(url, json=data, headers=self._headers, **options)
-            if response.status_code == 402:
+            if response.status_code == 402 and self.settings.provider == "deepseek":
                 self._set_account_blocked(True)
                 raise ProviderAccountUnavailable()
             return response
@@ -256,7 +262,7 @@ class Reasoner:
     def test_connection(self, authorize_network):
         if self.settings.cloud and not (self.settings.cloud_enabled and authorize_network and self.settings.api_key):
             raise ConfigurationError("Enable cloud mode and explicitly authorize this provider connectivity check.")
-        if self.settings.cloud:
+        if self.settings.provider == "deepseek":
             try:
                 balance = self._client.get(self.settings.reasoner_url.rstrip("/") + "/user/balance",
                                            headers=self._headers, timeout=min(8, self.settings.timeout))
@@ -286,7 +292,76 @@ class Reasoner:
         return dict(connected=True, provider=self.settings.provider, requested_model=self.settings.reasoner_model,
                     model_listed=self.settings.reasoner_model in models)
 
+    def setup_probe(self, compatibility):
+        if not self.settings.cloud or not self.settings.cloud_enabled or not self.settings.api_key:
+            raise ConfigurationError("Configure an external provider and credential before testing.")
+        endpoint = self.settings.reasoner_url.rstrip("/")
+        try:
+            if not compatibility:
+                response = self._client.get(endpoint + "/models", headers=self._headers, timeout=8)
+                self._check_setup_response(response)
+                models = sorted({row["id"] for row in response.json()["data"]
+                                 if isinstance(row.get("id"), str) and len(row["id"]) <= 200
+                                 and self.settings.api_key not in row["id"]})
+                return dict(connected=True, models=models[:100], model_listed=self.settings.reasoner_model in models)
+            colors = SystemRandom().sample(list(SETUP_PALETTE), len(SETUP_POSITIONS))
+            swatch = Image.new("RGB", (256, 256))
+            for index, color in enumerate(colors):
+                x, y = (index % 2) * 128, (index // 2) * 128
+                swatch.paste(SETUP_PALETTE[color], (x, y, x + 128, y + 128))
+            with BytesIO() as buffer:
+                swatch.save(buffer, format="JPEG")
+                jpeg = b64encode(buffer.getvalue()).decode("ascii")
+            schema = object_schema({position: choice(list(SETUP_PALETTE)) for position in SETUP_POSITIONS}
+                                   | {"code": short_text(16)})
+            data = dict(model=self.settings.reasoner_model, max_tokens=160, temperature=0,
+                        response_format={"type": "json_schema", "json_schema": {
+                            "name": "setup_vision", "strict": True, "schema": schema}},
+                        messages=[{"role": "user", "content": [
+                            {"type": "text", "text": "Identify each quadrant's color and copy this text code: AYF-17. Return JSON."},
+                            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + jpeg}},
+                        ]}])
+            self._prepare_payload(data)
+            response = self._post(data, sources=(), modalities=set(), synthetic=True, timeout=15)
+            self._check_setup_response(response)
+            info = response.json()
+            result = json.loads(info["choices"][0]["message"]["content"])
+            expected = dict(zip(SETUP_POSITIONS, colors)) | {"code": "AYF-17"}
+            if not conforms(result, schema) or result != expected:
+                raise ConfigurationError("The model did not pass the image, text and structured output check.")
+            if self.settings.provider == "deepseek":
+                self._set_account_blocked(False)
+            return dict(connected=True, compatible=True)
+        except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError):
+            raise ConfigurationError("The provider did not return the expected setup response.") from None
+
+    @staticmethod
+    def _check_setup_response(response):
+        if response.status_code == 402:
+            raise ConfigurationError("The provider reported insufficient balance.")
+        if response.status_code in (401, 403):
+            raise ConfigurationError("The provider rejected the credential or its permissions.")
+        if response.status_code == 429:
+            raise ConfigurationError("The provider rate limited the setup check.")
+        if response.status_code == 404:
+            raise ConfigurationError("This endpoint or model was not found. Check the base URL and model ID.")
+        if response.status_code in (400, 415, 422):
+            raise ConfigurationError("The provider rejected the structured vision request.")
+        if not response.is_success:
+            raise ConfigurationError("The provider is currently unavailable.")
+
     def workspace_grant(self, db):
+        from .setup_profile import profile_metadata, row_for, verified
+
+        try:
+            setup = row_for(db)
+            profile = profile_metadata(setup)
+            if profile.get("source") == "local" or (
+                    profile.get("source") == "managed" and not verified(setup, self.settings)):
+                return set()
+        except OperationalError as error:
+            if str(error) != "no such table: application_setup":
+                raise
         try:
             row = db.execute("SELECT * FROM workspace_cloud_consent WHERE slot=1").fetchone()
         except OperationalError as error:
@@ -405,6 +480,10 @@ class Reasoner:
                 response.raise_for_status()
                 return response.json()
             except httpx.HTTPStatusError as error:
+                if error.response.status_code in (401, 403) and self.settings.cloud:
+                    raise ModelError(f"Provider authentication or permissions failed (HTTP {error.response.status_code}).") from None
+                if error.response.status_code == 402 and self.settings.cloud:
+                    raise ProviderAccountUnavailable("Configured provider") from None
                 raise ModelError(f"Comparison provider rejected the packet (HTTP {error.response.status_code}).") from error
             except (httpx.HTTPError, ValueError) as error:
                 raise ModelError("Comparison provider did not return a readable response.") from error

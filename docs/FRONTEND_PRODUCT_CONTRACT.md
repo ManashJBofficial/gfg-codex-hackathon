@@ -9,6 +9,19 @@ to a different origin or port are rejected. A missing
 API or asset retains its normal error response. Do not expose the port remotely.
 The [OpenAPI snapshot](api/openapi.json) describes request and response shapes.
 
+## First-launch setup
+
+- `GET /api/system/setup` reports workspace progress, safe provider metadata,
+  verification and restart status, sharing, and the effective reasoning default.
+  `PUT /api/system/setup` saves progress, completion, and default preference.
+- `/api/system/setup/provider` saves the profile. Only the write request can
+  contain a key. `POST /api/system/setup/provider-test` requires explicit
+  network approval. Setting `approve_paid_inference` adds one synthetic
+  compatibility inference to the provider ledger.
+- `/api/system/setup/privacy` applies disclosure choices independently of key
+  storage. `/api/system/setup/diagnostics` checks the local installation.
+  `/api/system/setup/mcp` manages the separate local stdio recipient grant.
+
 ## Production workspace
 
 The React entry point is `frontend/src/studio/main.tsx`. The shell owns project
