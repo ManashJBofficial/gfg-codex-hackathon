@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, errorMessage } from '../api'
+import { api, ApiError, errorMessage } from '../api'
 import { clock, mediaPath, projectPath, recordingName } from './data'
 import type { Recording } from './data'
 import { Checkbox, Dialog, Icon, Problem, Skeleton } from './ui'
@@ -75,12 +75,12 @@ export function importErrors(errors: Imported['errors']) {
   return errors.map(item => item.path.split(/[\\/]/).at(-1) + ' · ' + item.error).join('\n')
 }
 
-export function ImportDialog({ project, onClose, onImported, nativePicker = true }: {
-  project: string; onClose: () => void; onImported: (result: Imported) => void; nativePicker?: boolean
+export function ImportDialog({ project, destination, onClose, onImported, nativePicker = true }: {
+  project: string; destination?: string; onClose: () => void; onImported: (result: Imported) => void; nativePicker?: boolean
 }) {
   const [paths, setPaths] = useState('')
   const [hold, setHold] = useState(false)
-  const [phase, setPhase] = useState<'picking' | 'registering'>()
+  const [phase, setPhase] = useState<'picking' | 'registering' | 'legacy-picker'>()
   const [files, setFiles] = useState(0)
   const [started, setStarted] = useState(0)
   const [elapsed, setElapsed] = useState(0)
@@ -101,9 +101,18 @@ export function ImportDialog({ project, onClose, onImported, nativePicker = true
       let chosen = paths.split(/\r?\n/).map(path => path.trim()).filter(Boolean)
       if (native) {
         setPhase('picking')
-        const selection = await api<{ paths: string[]; canceled: boolean }>(route + '/choose', {})
-        if (selection.canceled) return
-        chosen = selection.paths
+        try {
+          const selection = await api<{ paths: string[]; canceled: boolean }>(route + '/choose', {})
+          if (selection.canceled) return
+          chosen = selection.paths
+        } catch (failure) {
+          if (!(failure instanceof ApiError) || failure.status !== 404) throw failure
+          setPhase('legacy-picker')
+          const result = await api<Imported & { canceled?: boolean }>(route + '/local-picker', options)
+          if (!result.canceled && result.videos.length) onImported(result)
+          else if (!result.canceled) setError(importErrors(result.errors) || 'No recordings were registered.')
+          return
+        }
       }
       chosen = [...new Set(chosen)]
       if (!chosen.length || chosen.length > 16) {
@@ -121,7 +130,8 @@ export function ImportDialog({ project, onClose, onImported, nativePicker = true
     finally { setPhase(undefined) }
   }
   return <Dialog title="Add footage" onClose={onClose} busy={working}>
-    <p className="studio-muted">Select recordings from this computer. They stay in their original location.</p>
+    <p className="studio-muted">{destination ? 'Import into ' + destination + '. ' : ''}
+      Select recordings from this computer. They stay in their original location.</p>
     {nativePicker && <button className="studio-button primary" type="button" disabled={working} onClick={() => void register(true)}>
       <Icon name="upload" />Browse recordings</button>}
     <Checkbox className="hold-option" checked={hold} onChange={setHold} disabled={working}>Hold processing after import</Checkbox>
@@ -135,7 +145,8 @@ export function ImportDialog({ project, onClose, onImported, nativePicker = true
     {phase && <div className="import-activity" role="status">
       <p className="inline-activity"><Icon name="activity" size={16} />
         {phase === 'picking' ? 'Choose recordings in the Windows file picker'
-          : 'Verifying ' + files + (files === 1 ? ' recording' : ' recordings')} </p>
+          : phase === 'legacy-picker' ? 'Choose recordings in Windows and wait for file verification'
+            : 'Verifying ' + files + (files === 1 ? ' recording' : ' recordings')} </p>
       {phase === 'registering' && <p>Reading each file to check for duplicates and verify its video stream. Large files can take longer.</p>}
     </div>}
     {phase === 'registering' && <p className="workspace-note">Registration elapsed {clock(elapsed * 1_000_000)}</p>}

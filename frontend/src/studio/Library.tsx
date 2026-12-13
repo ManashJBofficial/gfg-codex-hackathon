@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, errorMessage } from '../api'
-import type { ProjectDetails, Source } from '../api'
+import type { Project, ProjectDetails, Source } from '../api'
 import type { LibraryPage } from '../../../docs/api/contracts'
 import { clock, projectPath, recordingName, sourcePath, useResource } from './data'
 import type { Recording, Seek } from './data'
@@ -9,14 +9,22 @@ import { Empty, Icon, Problem, SearchField, Skeleton, SkeletonCards, SkeletonRow
 import { page } from './route'
 import { VideoWorkspace } from './VideoWorkspace'
 import { chatReadiness, useProcessing, useWatchProcessing } from './processingState'
+import { AddToProject } from './ProjectMembership'
+import { libraryProject, projectLabel } from './ProjectEditor'
+import { useFeedback } from './feedback'
 
-export function Library({ project, add }: { project: ProjectDetails; add: () => void }) {
+export function Library({ project, projects, add, create, refresh }: {
+  project: ProjectDetails; projects: Project[]; add: () => void; create: () => void; refresh: () => void
+}) {
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState(false)
   const [extra, setExtra] = useState<LibraryPage>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [adding, setAdding] = useState<Recording>()
+  const notify = useFeedback()
+  const hasProjects = projects.some(item => item.id !== libraryProject)
   useEffect(() => {
     const wait = setTimeout(() => { setQuery(search.trim()); setExtra(undefined) }, 250)
     return () => clearTimeout(wait)
@@ -40,8 +48,14 @@ export function Library({ project, add }: { project: ProjectDetails; add: () => 
   }
 
   return <div className="studio-page">
-    <header className="page-heading row spread wrap"><div><h1>Library</h1><p>Your recordings and indexed footage.</p></div>
-      <button type="button" className="studio-button primary" onClick={add}><Icon name="upload" />Import recordings</button></header>
+    <header className="page-heading row spread wrap"><div><h1>Library</h1>
+      <p>All imported recordings, including footage in other projects.</p>
+      <p className="workspace-note">New imports will go to {projectLabel(project)}.</p></div>
+      <div className="row wrap">
+        {!hasProjects && <button type="button" className="studio-button" onClick={create}>Create project</button>}
+        <button type="button" className="studio-button primary" onClick={add}><Icon name="upload" />Import recordings</button>
+      </div>
+    </header>
     <div className="library-filters row wrap">
       <SearchField aria-label="Search recordings" placeholder="Search recordings…" value={search} maxLength={200}
         disabled={busy} onChange={event => setSearch(event.target.value)} />
@@ -52,10 +66,15 @@ export function Library({ project, add }: { project: ProjectDetails; add: () => 
     {library.loading && <SkeletonCards />}
     {!unique.length && !library.loading && !library.error && <Empty title={search ? 'No matching recordings' : 'No recordings here'}>
       {!search && <button type="button" className="studio-button" onClick={add}>Import recordings</button>}</Empty>}
-    <div className="library-grid">{unique.map(recording => <RecordingTile key={recording.id} recording={recording}
-      onClick={() => { location.hash = page('recording', project.id, recording.id) }} />)}</div>
+    <div className="library-grid">{unique.map(recording => <div key={recording.id} className="project-recording">
+      <RecordingTile recording={recording} onClick={() => { location.hash = page('recording', project.id, recording.id) }} />
+      {hasProjects && <button type="button" className="studio-button" onClick={() => setAdding(recording)}
+        aria-label={'Add ' + recordingName(recording) + ' to project'}>Add to project</button>}
+    </div>)}</div>
     {!filter && typeof next === 'number' && <button type="button" className="studio-button"
       onClick={() => void more(next)} disabled={busy}>{busy ? 'Loading…' : 'Load more recordings'}</button>}
+    {adding && <AddToProject recording={adding} projects={projects} activeId={project.id}
+      close={() => setAdding(undefined)} added={() => { refresh(); notify('Recording available in project') }} />}
   </div>
 }
 

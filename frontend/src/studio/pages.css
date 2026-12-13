@@ -24,6 +24,8 @@
 .project-tile > span { display: grid; gap: 3px; }
 .project-tile small { color: var(--quiet); font-size: 11px; }
 .project-management .studio-button:last-child { color: var(--danger); }
+.project-recording { min-width: 0; display: grid; grid-template-rows: 1fr auto; gap: 5px; }
+.project-recording > .studio-button { justify-self: start; min-height: 31px; font-size: 12px; }
 .dialog-form { display: grid; gap: 10px; }
 .dialog-form label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
 .discovery-page { max-width: 1320px; }

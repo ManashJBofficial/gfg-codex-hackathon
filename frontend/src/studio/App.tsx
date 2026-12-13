@@ -19,7 +19,7 @@ import type { Capabilities } from './Operations'
 import { Empty, Problem, Skeleton, SkeletonCards, SkeletonRows } from './ui'
 import { useFeedback } from './feedback'
 import { ProcessingProvider } from './processingState'
-import { libraryProject, ProjectEditor } from './ProjectEditor'
+import { libraryProject, ProjectEditor, projectLabel } from './ProjectEditor'
 
 type Draft = { project: string; text: string; sources: string[]; revision: number }
 type RecentImport = Imported & { project: string }
@@ -136,7 +136,8 @@ export function App() {
     project={active} id={route.item} first={first?.chatId === route.item ? first : undefined}
     usedFirst={() => setFirst(undefined)} onChange={chats.refresh} allowCloud={allowCloud}
     chatWithReady={sources => startDraft('', sources)} />
-  else if (route.screen === 'library') view = <Library key={projectId} project={active} add={importFootage} />
+  else if (route.screen === 'library') view = <Library key={projectId} project={active} projects={all} add={importFootage}
+    create={() => setCreatingProject(true)} refresh={refresh} />
   else if (route.screen === 'recording' && route.item) view = <Explorer key={projectId + '/' + route.item}
     project={active} id={route.item} refresh={refresh} chat={sources => startDraft('', sources)}
     request={explore?.projectId === projectId && explore.target.sourceId === route.item ? explore.target : undefined} />
@@ -158,7 +159,8 @@ export function App() {
     chatsLoading={chats.loading} changeProject={changeProject} createProject={() => setCreatingProject(true)}>
     {startupError && active && <div className="workspace-problem"><Problem message={startupError} /></div>}
     {view}
-    {importing && <ImportDialog project={importing} nativePicker={caps.data?.native_recording_picker}
+    {importing && <ImportDialog project={importing} destination={active && active.id === importing ? projectLabel(active) : undefined}
+      nativePicker={caps.data?.native_recording_picker}
       onClose={() => setImporting(undefined)} onImported={imported} />}
     {creatingProject && <ProjectEditor close={() => setCreatingProject(false)} saved={projectCreated} />}
   </Shell>
