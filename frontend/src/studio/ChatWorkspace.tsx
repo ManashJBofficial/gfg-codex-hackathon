@@ -12,7 +12,7 @@ import { VideoWorkspace } from './VideoWorkspace'
 type Anchor = { turn: number; index: number }
 
 function CiteTile({ cite, seek, follow, focused }: {
-  cite: Citation; seek: (target: Seek) => void; follow: () => void; focused: boolean
+  cite: Citation; seek: (target: Seek) => void; follow?: () => void; focused: boolean
 }) {
   const frame = cite.evidence?.find(item => item.kind === 'frame')
   return <div className="evidence-card">
@@ -28,8 +28,8 @@ function CiteTile({ cite, seek, follow, focused }: {
         <span>{cite.text}</span>
       </span>
     </button>
-    <button className="icon-button evidence-follow" type="button" aria-pressed={focused}
-      onClick={follow} title="Use evidence for follow-up" aria-label="Use evidence for follow-up"><Icon name="link" size={16} /></button>
+    {follow && <button className="icon-button evidence-follow" type="button" aria-pressed={focused}
+      onClick={follow} title="Use evidence for follow-up" aria-label="Use evidence for follow-up"><Icon name="link" size={16} /></button>}
   </div>
 }
 
@@ -76,7 +76,8 @@ function ChatTurn({ turn, anchor, seek, focus }: {
             onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer' : 'Show all ' + citations.length}</button>}</div>
         {(expanded ? citations : citations.slice(0, 4)).map((cite, index) =>
           <CiteTile key={cite.id + ':' + index} cite={cite} seek={seek}
-            follow={() => focus({ turn: turn.turn, index })} focused={anchor?.turn === turn.turn && anchor.index === index} />)}
+            follow={index < 8 ? () => focus({ turn: turn.turn, index }) : undefined}
+            focused={anchor?.turn === turn.turn && anchor.index === index} />)}
       </section>}
     </div>
   </article>
@@ -126,7 +127,8 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
     const abort = new AbortController()
     const useCloud = allowCloud && requestedCloud
     const memo = JSON.stringify([question, anchor, useCloud])
-    const request = previousRequest.current?.payload === memo ? previousRequest.current :
+    const cachedRequest = previousRequest.current
+    const request = cachedRequest?.payload === memo ? cachedRequest :
       { payload: memo, id: crypto.randomUUID() }
     previousRequest.current = request
     sending.current = abort

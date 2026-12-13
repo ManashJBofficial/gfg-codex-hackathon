@@ -57,8 +57,36 @@ npm ci --cache ..\runtime\cache\npm
 npm run build
 ```
 
-Validated: TypeScript `tsc --noEmit` and Vite production build succeeded; output
-is `frontend/dist` with hashed assets. `node_modules` and `dist` are ignored.
+The build runs TypeScript checking and writes Vite assets to `frontend/dist`.
+`node_modules` and `dist` are ignored.
+
+## Production workspace acceptance
+
+Run from the repository root in PowerShell. The following starts an isolated
+empty workspace with cloud sharing and automatic indexing disabled.
+
+```powershell
+$env:VIDEO_CLOUD_ENABLED = '0'
+$env:VIDEO_AUTO_INDEX = '0'
+$frontendFixture = "runtime/acceptance/frontend-$([guid]::NewGuid()).sqlite3"
+.\Start.ps1 -Database $frontendFixture
+```
+
+Open `http://127.0.0.1:4280/`. Check the empty recording state, project creation
+and switching, native file picking or absolute-path import, and duplicate
+import. Verify the keyboard shortcuts and desktop and narrow layouts. Stop
+with Ctrl+C when finished.
+
+Repeat with a working copy of an indexed catalog for evidence acceptance.
+Open one chat in each of two projects, switch projects, and reopen each chat
+from history. In a selected-recordings chat, click two timestamps from
+different recordings. The video, timeline and transcript source should
+switch together, and the player should seek to the citation in each recording.
+Test a follow-up anchored to a returned turn and reopen it from history.
+Verify that Discover previews indexed moments and that reviewed chat cuts
+appear separately from supporting citations. Check that actual processing
+states control the available actions and that local mode disables cloud
+reasoning. The historical browser smoke scripts target the earlier UI.
 
 ## Backend and database acceptance
 

@@ -7,6 +7,21 @@ to a different origin or port are rejected. A missing
 API or asset retains its normal error response. Do not expose the port remotely.
 The [OpenAPI snapshot](api/openapi.json) describes request and response shapes.
 
+## Production workspace
+
+The React entry point is `frontend/src/studio/main.tsx`. The shell owns project
+navigation and recent chats. Chat and the recording explorer share the same
+player. A citation opens its source ID and converts the stored microsecond
+timestamp to seconds after that recording's metadata loads. The workspace
+keeps a separate playhead and timeline for each recording in the chat scope.
+
+New chats capture a single recording, an explicit selection or the current
+project. Existing conversations retain their saved scope. Discover presents
+indexed ideas and moments. A reviewed cut from a chat response carries its
+own playable interval and is displayed separately from supporting evidence.
+Processing shows visual coverage, active stages and available source actions.
+Settings exposes workspace consent and reads provider status from the backend.
+
 ## Library and import
 
 - `GET /api/library?offset=0&limit=30` lists the workspace library.

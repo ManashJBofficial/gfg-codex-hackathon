@@ -75,7 +75,14 @@ function Timeline({ recording, at, markers, seek }: {
       <input type="range" min={0} max={Math.max(1, duration)} step={1} value={Math.min(at, duration)}
         disabled={recording.original_available === false || duration <= 0}
         aria-label={'Seek in ' + recordingName(recording)}
-        aria-valuetext={clock(at)} onChange={event => seek(Number(event.currentTarget.value))} />
+        aria-valuetext={clock(at)} onChange={event => seek(Number(event.currentTarget.value))}
+        onKeyDown={event => {
+          const directions: Partial<Record<string, number>> = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }
+          const direction = directions[event.key]
+          if (direction === undefined) return
+          event.preventDefault()
+          seek(Math.max(0, Math.min(duration, at + direction * 5_000_000)))
+        }} />
       <div className="timeline-markers">
         {markers.map((marker, index) => <button type="button" key={marker.kind + marker.start + ':' + index}
           className={'timeline-marker ' + marker.kind} style={{
@@ -108,7 +115,12 @@ export function VideoWorkspace({ sources, request, evidence = [], full = false }
   const chapters = useResource<{ items: Chapter[] }>(id ? sourcePath(id) + '/chapters' : null)
   const observations = useResource<{ items: Observation[] }>(id && tab === 'frames' ? sourcePath(id) + '/observations?limit=24' : null)
 
-  useEffect(() => { if (request) setSelected(request) }, [request])
+  useEffect(() => {
+    if (request) {
+      setMediaError(undefined)
+      setSelected(request)
+    }
+  }, [request])
 
   function applySeek(element: HTMLVideoElement, target: Seek) {
     if (target.sourceId !== element.dataset.recording || !element.readyState) return
@@ -116,7 +128,7 @@ export function VideoWorkspace({ sources, request, evidence = [], full = false }
     element.currentTime = Number.isFinite(element.duration) ? Math.min(element.duration, seconds) : seconds
     clipEnd.current = target.play && target.end !== undefined ? target.end / 1_000_000 : undefined
     if (target.play) void element.play().catch(() => {
-      setMediaError('Playback could not start automatically. Use the player’s play control.')
+      if (player.current === element) setMediaError('Playback could not start automatically. Use the player’s play control.')
     })
   }
 
@@ -137,12 +149,12 @@ export function VideoWorkspace({ sources, request, evidence = [], full = false }
     return frame ? [{ id: frame.id, start: frame.time ?? item.start }] : []
   })
   const markers = (recording: Recording): Marker[] => [
-    ...(recording.id === id ? chapters.data?.items ?? [] : []).map(chapter => ({
-      start: chapter.start, end: chapter.end, title: chapter.title, kind: 'chapter' as const,
-    })),
     ...evidence.filter(item => item.source_id === recording.id && item.playback_available).map(item => ({
       start: item.start, end: item.end, title: item.role === 'suggested_cut' ? 'Suggested cut' : 'Cited evidence',
       kind: item.role === 'suggested_cut' ? 'cut' as const : 'evidence' as const,
+    })),
+    ...(recording.id === id ? chapters.data?.items ?? [] : []).map(chapter => ({
+      start: chapter.start, end: chapter.end, title: chapter.title, kind: 'chapter' as const,
     })),
   ].filter(item => item.start >= 0 && item.start <= recording.duration && item.end >= item.start).slice(0, 60)
 

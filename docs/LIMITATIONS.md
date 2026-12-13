@@ -61,10 +61,11 @@ claims of migration regressions.
 
 - One backend process per SQLite workspace. The runtime lease rejects a second
   writer.
-- The current development UI has no dedicated transcript browser or
-  privacy/provider settings panel. Browser acceptance covers the workflows the
-  UI exposes; the corresponding backend transcript, privacy and provider APIs
-  were validated separately.
+- The production workspace supports transcript paging and text search. The
+  transcript endpoint has no time-window filter, so a seek outside the loaded
+  page does not jump the transcript list to the matching entry.
+- Recording playback depends on the browser's codec support and access to the
+  original file. Processing shows visual coverage and active stages.
 - No Windows service, container or automatic supervision is provided.
 - Cloud access requires the user's own key, explicit opt-in and consent. No key
   or consent is included.

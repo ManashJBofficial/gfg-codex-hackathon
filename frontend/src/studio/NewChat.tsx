@@ -34,11 +34,12 @@ export function NewChat({ project, projects, active, selectProject, addFootage, 
   const selected = videos.filter(source => ids.includes(source.id)).map(source => source.id)
   const scoped = whole ? videos : videos.filter(source => selected.includes(source.id))
   const blocker = scoped.find(source => source.readiness?.conversation.ready === false)
+  const selectionTooLarge = !whole && selected.length > 64
   const scope: Scope = whole ? 'project' : selected.length === 1 ? 'video' : 'selected'
 
   async function submit() {
     const query = text.trim()
-    if (!query || !scoped.length || blocker || busy) return
+    if (!query || !scoped.length || blocker || selectionTooLarge || busy) return
     setBusy(true)
     setError('')
     try {
@@ -87,7 +88,7 @@ export function NewChat({ project, projects, active, selectProject, addFootage, 
     </section>
     <div className="new-composer">
       <Composer text={text} setText={setText} submit={() => void submit()} busy={busy}
-        disabled={!scoped.length || Boolean(blocker)} placeholder="Ask a question about your recordings…">
+        disabled={!scoped.length || Boolean(blocker) || selectionTooLarge} placeholder="Ask a question about your recordings…">
         <span className="scope-pill"><Icon name={whole ? 'layers' : 'film'} size={15} />
           {whole ? 'Entire project' : selected.length ? selected.length + (selected.length === 1 ? ' recording' : ' recordings') : 'Select recordings'}
         </span>
@@ -96,6 +97,7 @@ export function NewChat({ project, projects, active, selectProject, addFootage, 
           : <span className="scope-pill"><Icon name="shield" size={15} />Local search</span>}
       </Composer>
       <Problem message={error} />
+      {selectionTooLarge && <p className="workspace-note" role="status">Select up to 64 recordings or use the entire project.</p>}
       {blocker && <p className="studio-muted workspace-note" role="status">
         {blocker.display_name || blocker.filename} · {blocker.readiness?.conversation.blockers[0]?.reason ?? 'Preparing for chat.'}
       </p>}
