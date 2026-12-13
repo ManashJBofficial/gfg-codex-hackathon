@@ -9,13 +9,13 @@ with a recipient grant.
 
 ```powershell
 Set-Location <path-to-askyourfootage>
-.\Start.ps1 -Port 8000 -Catalog series
+.\Start-Backend.ps1
 ```
 
 The MCP URL must be an HTTP literal-loopback URL ending in `/api`:
 
 ```text
-http://127.0.0.1:8000/api
+http://127.0.0.1:4281/api
 ```
 
 HTTPS, remote hosts, credentials, redirects and environment proxies are
@@ -67,7 +67,7 @@ startup_timeout_sec = 20
 tool_timeout_sec = 60
 
 [mcp_servers.askyourfootage.env]
-VIDEO_MCP_URL = "http://127.0.0.1:8000/api"
+VIDEO_MCP_URL = "http://127.0.0.1:4281/api"
 VIDEO_MCP_RECIPIENT = "approved-local-recipient"
 VIDEO_MCP_GRANT = "<repo>/runtime/grants/approved.json"
 ```

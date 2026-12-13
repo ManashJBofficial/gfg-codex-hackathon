@@ -9,7 +9,6 @@ from mimetypes import guess_type
 from pathlib import Path
 import subprocess
 from typing import Literal
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -284,10 +283,13 @@ def create_app(settings=None):
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     picker = Lock()
 
-    def require_own_origin(request, *, browser_only=False):
+    def has_own_origin(request):
         origin = request.headers.get("origin")
-        own = f"{request.url.scheme}://{request.url.netloc}"
-        if (browser_only or origin) and (not origin or origin.casefold() != own.casefold()):
+        own = f"{request.scope['scheme']}://{request.headers.get('host', '')}"
+        return bool(origin and origin.casefold() == own.casefold())
+
+    def require_own_origin(request, *, browser_only=False):
+        if (browser_only or request.headers.get("origin")) and not has_own_origin(request):
             raise HTTPException(403, "Use the application origin for this operation.")
 
     def failure(request, status, code, message, *, details=None, retryable=False, headers=None, legacy=None):
@@ -302,10 +304,9 @@ def create_app(settings=None):
         request.state.request_id = uuid4().hex
         origin = request.headers.get("origin")
         cross_site = request.headers.get("sec-fetch-site") == "cross-site"
-        try:
-            allowed = not origin or urlsplit(origin).hostname in {"localhost", "127.0.0.1"}
-        except ValueError:
-            allowed = False
+        # Vite forwards the browser-facing Host, including its port. Direct
+        # browser requests from a different origin still require the same-origin proxy.
+        allowed = origin is None or has_own_origin(request)
         response = (failure(request, 403, "forbidden", "This application is available to local browser origins.")
                     if cross_site or not allowed else await call_next(request))
         response.headers["X-Request-ID"] = request.state.request_id
@@ -1050,7 +1051,7 @@ def create_app(settings=None):
                 return [row for row in events if row["body"].get("verdict") == "supported"]
 
     dist = DIST_ROOT
-    if (dist / "index.html").is_file():
+    if os.getenv("VIDEO_SERVE_FRONTEND", "1") == "1" and (dist / "index.html").is_file():
         app.mount("/", StaticFiles(directory=dist, html=True), name="dashboard")
     return app
 

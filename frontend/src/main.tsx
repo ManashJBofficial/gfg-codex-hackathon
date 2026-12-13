@@ -395,7 +395,7 @@ function App() {
                 }
               }}
               onError={() => setPlaybackError('The browser could not play this source. Check the file and its browser codec support.')}
-            /> : <p className="missing-source">The original file moved or changed. Register its current path to continue.</p>}
+            /> : <p className="missing-source">The original file moved or changed. Restore the original or relocate the index to the unchanged file.</p>}
           </div>
           {playbackError && <p role="status" className="error">{playbackError}</p>}
           <div className="timeline" aria-label="Observation timeline">

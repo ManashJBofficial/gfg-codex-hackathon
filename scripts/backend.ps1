@@ -1,6 +1,7 @@
 param(
     [ValidateRange(1024, 65535)][int]$Port = 8000,
-    [string]$Database
+    [string]$Database,
+    [switch]$Reload
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -30,7 +31,9 @@ try {
             $env:VIDEO_WHISPER_DIR = $approved
         }
     }
-    & $python -B -m uvicorn backend.app:app --host 127.0.0.1 --port $Port
+    $server = @('-B', '-m', 'uvicorn', 'backend.app:app', '--host', '127.0.0.1', '--port', $Port)
+    if ($Reload) { $server += @('--reload', '--reload-dir', (Join-Path $root 'backend')) }
+    & $python @server
     exit $LASTEXITCODE
 } finally {
     Pop-Location

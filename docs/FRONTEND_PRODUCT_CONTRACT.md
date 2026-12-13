@@ -1,7 +1,9 @@
 # Frontend product contract
 
-Use same-origin `/api` requests and hash routes such as `/#/library`. The
-launcher binds to loopback. The existing host and origin guards apply. A missing
+Use same-origin `/api` requests from the frontend at `127.0.0.1:4280` and hash
+routes such as `/#/library`. Vite forwards the browser-facing Host and Origin
+to FastAPI on `127.0.0.1:4281`. Both services bind to loopback. Browser requests
+to a different origin or port are rejected. A missing
 API or asset retains its normal error response. Do not expose the port remotely.
 The [OpenAPI snapshot](api/openapi.json) describes request and response shapes.
 
@@ -35,6 +37,11 @@ The [OpenAPI snapshot](api/openapi.json) describes request and response shapes.
   or unrestricted filesystem browser.
 
 ## Projects, chat and conversations
+
+One backend serves every project in `runtime/workspaces/library.sqlite3`.
+Switch project IDs in the client and fetch that project's membership and
+conversations. The workspace continues ingesting in the background. A source
+can belong to multiple projects through the same stable video ID.
 
 - `GET/POST /api/projects` lists and creates projects. Create with
   `{"name":"Field notes","auto_ingest":true,"automatic_reasoning":false}`.

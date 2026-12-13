@@ -22,7 +22,7 @@ MODALITIES = {"findings", "context", "frames", "transcripts"}
 
 class DashboardMCP:
     def __init__(self):
-        url = os.getenv("VIDEO_MCP_URL", "http://127.0.0.1:8004/api").rstrip("/")
+        url = os.getenv("VIDEO_MCP_URL", "http://127.0.0.1:4281/api").rstrip("/")
         parsed = urlsplit(url)
         if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "::1"}
                 or parsed.path != "/api" or parsed.username or parsed.password or parsed.query or parsed.fragment):

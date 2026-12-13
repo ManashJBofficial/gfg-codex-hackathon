@@ -18,13 +18,13 @@ descoped or built later.
 
 ## 1. Runtime and hosting contract
 
-- The backend binds to `127.0.0.1` and serves the built frontend from
-  `frontend/dist` at `/`. Every API route is under `/api`.
+- The backend binds to `127.0.0.1:4281`. Vite serves the frontend on port 4280
+  in dev or preview. Every API route is under `/api`.
 - There is no authentication. Loopback plus trusted-host/origin checks are the
   security boundary. Do not deploy behind a remote proxy or expose the port.
 - Use same-origin relative URLs (`fetch('/api' + path)`). Vite proxies `/api`
   during development to `ASKYOURFOOTAGE_API_URL` (default
-  `http://127.0.0.1:8000`).
+  `http://127.0.0.1:4281`). The proxy preserves the browser-facing Host.
 - One backend process owns one SQLite workspace. Do not open the SQLite file
   from the browser or a second writer.
 - `GET /api/health` may probe a local model server. Use

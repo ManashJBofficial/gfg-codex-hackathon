@@ -78,8 +78,9 @@ configured research root. Normal operation does not require it.
 `frontend/` is the existing React/Vite development UI. `index.html` loads
 `/src/main.tsx`; Vite proxies `/api` to `ASKYOURFOOTAGE_API_URL`, with
 `DASHBOARD_BACKEND` retained as a compatibility name. The default proxy target
-is `http://127.0.0.1:8000`. `npm run build` writes `frontend/dist`, which the
-backend mounts at `/` when present. The next product milestone is a production
+is `http://127.0.0.1:4281`. Vite serves the frontend on port 4280.
+`npm run build` writes `frontend/dist`, which Vite serves with `-Preview`.
+The next product milestone is a production
 frontend; this migration only relocates and preserves the current one.
 
 ## Security and authorization
@@ -104,7 +105,7 @@ frontend; this migration only relocates and preserves the current one.
 
 ## Startup
 
-`Start.ps1` selects `library`, `series` or `roundtable`, sets repository paths,
-and runs `uvicorn backend.app:app` on port 8000 by default. The workspace lease
+`Start.ps1` starts Vite and FastAPI. The API defaults to the shared library
+database, and the frontend selects projects by ID. The workspace lease
 (`<database>.runtime.lock`) prevents two processes from serving one database.
 `Setup.ps1` creates the isolated environment and frontend build.

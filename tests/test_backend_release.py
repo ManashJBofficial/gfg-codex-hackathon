@@ -51,6 +51,25 @@ class BackendReleaseTests(unittest.TestCase):
             sleep(.07)
         self.fail("The fixture did not reach the expected release state.")
 
+    def test_vite_proxy_preserves_the_origin_for_sensitive_routes(self):
+        backend = Engine(replace(self.settings, auto_index=False), encoder=Encoder())
+        with (patch("backend.app.Engine", return_value=backend),
+              patch("backend.app.select_local_recordings", return_value=[]) as picker,
+              TestClient(create_app(backend.settings), base_url="http://127.0.0.1:4281") as client):
+            path = "/api/projects/library/import/local-picker"
+            ui = {"Origin": "http://127.0.0.1:4280", "Sec-Fetch-Site": "same-origin"}
+            self.assertEqual(client.post(path, json={}, headers=ui).status_code, 403)
+            self.assertEqual(client.post(path, json={}, headers=ui | {
+                "X-Forwarded-Host": "127.0.0.1:4280"}).status_code, 403)
+            self.assertEqual(client.get("/api/projects", headers={"Origin": "null"}).status_code, 403)
+            self.assertEqual(client.get("/api/projects", headers={"Sec-Fetch-Site": "cross-site"}).status_code, 403)
+            self.assertEqual(client.get("/api/projects", headers={"Host": "evil.invalid"}).status_code, 400)
+            picker.assert_not_called()
+            good = client.post(path, json={}, headers=ui | {"Host": "127.0.0.1:4280"})
+            self.assertEqual(good.status_code, 202, good.text)
+            self.assertTrue(good.json()["canceled"])
+            self.assertEqual(client.get("/api/projects").status_code, 200)
+
     def test_native_picker_checks_origin_and_preserves_changed_source_history(self):
         first = self.video("Vidéo one.mp4", "red")
         replacement = self.video("new contents.mp4", "blue")

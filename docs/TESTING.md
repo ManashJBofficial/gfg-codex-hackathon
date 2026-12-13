@@ -114,7 +114,7 @@ $env:VIDEO_AUTO_INDEX = '0'
 $env:VIDEO_MODEL_PROVIDER = 'llama.cpp'
 Remove-Item Env:VIDEO_CLOUD_MODALITIES -ErrorAction SilentlyContinue
 $database = Join-Path 'runtime\acceptance\product-integration' (([guid]::NewGuid()).ToString() + '.sqlite3')
-.\Start.ps1 -Port 8065 -Database $database
+.\Start-Backend.ps1 -Port 8065 -Database $database
 ```
 
 In the second window, cancel the first chooser and select one or two disposable
@@ -149,6 +149,76 @@ library with paused processing, external source permissions false and zero
 provider attempts. Repeat a selection to check index reuse. The focused
 FFmpeg fixtures check changed-file rejection and guarded index removal. Share
 test totals, the build result, and sanitized HTTP status and result fields.
+
+## Split startup and unified workspace
+
+Run these from the repository. They cover catalog rollback, preserved evidence
+and conversation scope, FTS, origin protection, lifecycle and recovery,
+recommendation responses and mocked provider revocation.
+
+```powershell
+Set-Location 'D:\Projects\gfg\askyourfootage'
+$env:PYTHONPATH = (Resolve-Path .\tests).Path
+Remove-Item Env:VIDEO_ACCEPTANCE_LEDGER -ErrorAction SilentlyContinue
+$python = '.\.venv\Scripts\python.exe'
+& $python -B -m unittest -v test_consolidate_catalogs test_backend_release test_projects test_conversational test_ingestion test_editorial_concepts test_evidence_provider test_task5
+& $python -B -m unittest discover -s tests -v
+Push-Location frontend
+try { npm run build } finally { Pop-Location }
+```
+
+For an isolated launch, open three PowerShell windows from the repository:
+
+```powershell
+# Window 1
+$env:VIDEO_CLOUD_ENABLED = '0'
+$env:VIDEO_AUTO_INDEX = '0'
+$fixture = Join-Path 'runtime\acceptance' ('split-' + ([guid]::NewGuid()).ToString() + '.sqlite3')
+.\Start-Backend.ps1 -Port 4281 -Database $fixture
+```
+
+```powershell
+# Window 2
+.\Start-Frontend.ps1 -Port 4280 -BackendPort 4281
+```
+
+```powershell
+# Window 3
+$ui = 'http://127.0.0.1:4280'
+$api = "$ui/api"
+Invoke-RestMethod "$api/projects"
+curl.exe -sS -o NUL -w '%{http_code}' -H "Origin: $ui" "$api/projects"
+curl.exe -sS -o NUL -w '%{http_code}' -H "Origin: $ui" 'http://127.0.0.1:4281/api/projects'
+curl.exe -sS -o NUL -w '%{http_code}' -H 'Sec-Fetch-Site: cross-site' "$api/projects"
+$picker = @{ Uri = "$api/projects/library/import/local-picker"; Method = 'Post'
+             Headers = @{ Origin = $ui }; ContentType = 'application/json'
+             Body = '{"start_ingestion":false}'; TimeoutSec = 180 }
+Invoke-RestMethod @picker # Cancel once
+Invoke-RestMethod @picker # Pick one disposable recording
+Invoke-RestMethod "$api/system/provider-usage"
+```
+
+The expected origin statuses are **200, 403, 403**. The picker should report
+cancellation and then return the selected file's source ID. Repeat import to
+check ID reuse. In the browser, create two projects and add the same source
+to both, including a second short synthetic source in only one project.
+Switch between them during a fixture's processing. Verify member lists,
+conversations and evidence stay scoped, and that cited media seeks to the
+displayed time. After restart using the same isolated path, check both
+projects and the conversation history. Provider attempts should remain zero.
+Use Ctrl+C in each service window, then try the combined launcher with the
+same isolated database and verify both ports close on Ctrl+C.
+
+For SQLite checks after the approved merge and after shutting down the
+backend:
+
+```powershell
+& .\.venv\Scripts\python.exe -B -c "from pathlib import Path; import sqlite3; p=Path('runtime/workspaces/library.sqlite3').resolve(strict=True); db=sqlite3.connect(p.as_uri()+'?mode=ro',uri=True); print(db.execute('PRAGMA integrity_check').fetchall(),db.execute('PRAGMA foreign_key_check').fetchall()); db.close()"
+```
+
+Expect `[('ok',)] []`. Review the [consolidation commands](SETUP.md#import-existing-catalogs-without-indexing)
+before any real destination write. Share test totals, the dry-run plan and
+sanitized HTTP statuses.
 
 ## Interpreting acceptance results
 

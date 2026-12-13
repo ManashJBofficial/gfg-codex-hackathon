@@ -48,13 +48,9 @@ Set-Location <path-to-askyourfootage>
 .\Start.ps1
 ```
 
-Open <http://127.0.0.1:8000>. The default fresh database is
-`runtime/workspaces/library.sqlite3`. To serve a migrated catalog:
-
-```powershell
-.\Start.ps1 -Catalog series       # runtime/workspaces/series.sqlite3
-.\Start.ps1 -Catalog roundtable   # runtime/workspaces/roundtable.sqlite3
-```
+Open <http://127.0.0.1:4280>. FastAPI listens on port 4281 and owns
+`runtime/workspaces/library.sqlite3`. See the [setup guide](docs/SETUP.md)
+for separate launchers and for importing existing catalogs into one library.
 
 `Setup.ps1` creates an isolated `.venv` (never system-site-packages), installs
 `requirements.txt` and the optional MCP SDK, verifies `pip check`, checks

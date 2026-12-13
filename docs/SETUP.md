@@ -83,9 +83,43 @@ IDs and fingerprints unchanged. The catalogs still reference the original media
 at absolute paths; access is read-only. Media relocation is a separate future
 procedure.
 
-A fresh install with no catalog creates
-`runtime/workspaces/library.sqlite3` on first start. It does not open an old
-benchmark catalog by default.
+A fresh install creates `runtime/workspaces/library.sqlite3` on first start.
+The frontend switches among projects in that workspace.
+
+### Import existing catalogs without indexing
+
+Stop backends using the destination or either input catalog. From the repository:
+
+```powershell
+$python = '.\.venv\Scripts\python.exe'
+$catalogs = @('--series', '.\runtime\workspaces\series.sqlite3',
+              '--roundtable', '.\runtime\workspaces\roundtable.sqlite3',
+              '--destination', '.\runtime\workspaces\library.sqlite3')
+& $python -B .\scripts\consolidate_catalogs.py --dry-run @catalogs
+# Run only after reviewing the dry run and approving the destination write.
+& $python -B .\scripts\consolidate_catalogs.py --apply @catalogs --backup-dir .\runtime\consolidation
+```
+
+The dry run executes the same checks against an isolated temporary copy.
+Apply takes the workspace lease, creates a verified SQLite backup of an
+existing destination, and commits both catalogs together. Leave room for
+the backup and SQLite journal. Original catalogs are attached read-only.
+Source IDs, native timestamps, vectors, transcripts, observations, evidence
+and conversation history stay intact. The reserved input `library` projects
+become separate named projects so previous project-scoped turns retain their
+original membership. Colliding project or conversation identifiers can be
+remapped and are listed in the report. Identical evidence rows are reused.
+Conflicting source identities or evidence stop the transaction for review.
+Existing pending input jobs are held when necessary. Import receipts prevent
+duplicates on a repeat of the same catalog paths. This is a one-time snapshot
+import, so changes made to the inputs afterward are not synced automatically.
+
+The tool does not copy source or workspace consent, outbound usage, or
+derived conversational caches. A destination with an active workspace grant
+must have that grant revoked before import. Run local-only for post-merge
+inspection and check the originals remain available at their registered paths.
+If needed, select the reported backup as the database in an isolated backend
+to inspect the prior state before any restore.
 
 ## Configuration
 
@@ -127,17 +161,35 @@ operation.
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-Start:
+Start both services in one PowerShell window:
 
 ```powershell
 .\Start.ps1
-# or
-.\Start.ps1 -Port 8014 -Catalog series
+# Built frontend with the same proxy:
+.\Start.ps1 -Preview
+# Optional alternate ports and backend reload:
+.\Start.ps1 -FrontendPort 4282 -BackendPort 4283 -Reload
 ```
 
-Then open `http://127.0.0.1:8000/` or run
-`GET /api/system/capabilities`. `models.whisper_snapshot` and
-`models.clip_cache_directory` must both be `true` for speech and visual search.
+Or start independently in two PowerShell windows:
+
+```powershell
+# Window 1
+.\Start-Backend.ps1 -Port 4281
+# Window 2
+.\Start-Frontend.ps1 -Port 4280 -BackendPort 4281
+```
+
+Open `http://127.0.0.1:4280/`. Vite reloads frontend changes and proxies
+relative `/api` requests to the backend at `127.0.0.1:4281`. Use
+`-Reload` on the backend for source development between ingestion runs.
+Use Ctrl+C to stop the foreground service or both services under the combined
+launcher. Occupied ports are reported rather than silently changed.
+
+Open `http://127.0.0.1:4280/api/system/capabilities` to check models.
+The browser should stay on the frontend origin for API calls. The backend
+rejects direct cross-origin or opaque-origin requests such as pages opened
+with `file://`. There is no unrestricted CORS policy.
 
 ## Troubleshooting
 
@@ -150,5 +202,5 @@ Then open `http://127.0.0.1:8000/` or run
   `model.bin`, `config.json` and `tokenizer.json`.
 - **`workspace is already served`** — one backend per database; use another
   catalog or stop the other instance.
-- **Frontend 404** — run `npm run build` in `frontend/`; the backend serves
-  `frontend/dist` only when `index.html` exists.
+- **Frontend unavailable** — start Vite with `.\Start-Frontend.ps1`. If you
+  selected `-Preview`, build first with `npm run build` in `frontend/`.
