@@ -128,12 +128,17 @@ export function Shell({ route, project, projects, chats, chatsLoading, videos, c
 function SearchChats({ projects, project, onClose }: { projects: Project[]; project: string; onClose: () => void }) {
   const [selected, setSelected] = useState(project)
   const [text, setText] = useState('')
-  const chats = useResource<Conversation[]>(selected ? chatPath(selected) : null)
-  const matches = chats.data?.filter(chat => chat.name.toLowerCase().includes(text.trim().toLowerCase()))
+  const [query, setQuery] = useState('')
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuery(text.trim()), 180)
+    return () => window.clearTimeout(timer)
+  }, [text])
+  const chats = useResource<Conversation[]>(selected ? chatPath(selected) + (query ? '?q=' + encodeURIComponent(query) : '') : null)
+  const matches = chats.data
   return <Dialog title="Search chats" onClose={onClose}>
     <div className="search-controls">
       <SearchField autoFocus value={text} onChange={event => setText(event.target.value)}
-        placeholder="Search conversation titles" aria-label="Search conversation titles" />
+        placeholder="Search titles and questions" aria-label="Search titles and questions" maxLength={200} />
       <ProjectSelect projects={projects} project={selected} onChange={setSelected} />
     </div>
     <Problem message={chats.error} />

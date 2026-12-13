@@ -166,6 +166,39 @@ class Task5Tests(unittest.TestCase):
                 self.assertEqual(item["preview_frame"]["time"], item["start"])
                 self.assertTrue(item["preview_frame"]["cited"])
 
+    def test_conversation_creation_retry_search_and_history_after_restart(self):
+        settings = replace(self.settings("chat-url-recovery"), cloud_enabled=False, api_key="", decode_backend="cpu")
+        with self.dashboard(settings) as (engine, client):
+            project, isolated, first, second, _, _ = self.populate(engine, client)
+            prefix = f"/api/projects/{project}/conversations"
+            new_id = "ab" * 16
+            route = f"{prefix}/{new_id}"
+            create = {"name": "Review initial footage", "scope": "video", "video_ids": [first]}
+            self.assertEqual(client.get(prefix).json(), [])
+            for _ in range(2):
+                result = client.put(route, json=create)
+                self.assertEqual(result.status_code, 201, result.text)
+                self.assertEqual(result.json()["id"], new_id)
+            self.assertEqual(len(client.get(prefix).json()), 1)
+            self.assertEqual(client.put(route, json=create | {"video_ids": [second]}).status_code, 409)
+            self.assertEqual(client.put(f"/api/projects/{isolated}/conversations/{new_id}", json=create).status_code, 404)
+            payload = {"text": "Find the studio monitor.", "request_id": "stable-first-message", "cloud": False}
+            for _ in range(2):
+                result = client.post(route + "/messages", json=payload)
+                self.assertEqual(result.status_code, 201, result.text)
+                self.assertEqual(result.json()["turn"], 1)
+            self.assertEqual(client.patch(route, json={"name": "Monitor notes"}).status_code, 200)
+            self.assertEqual(client.get(prefix, params={"q": "find the studio"}).json()[0]["id"], new_id)
+        with self.dashboard(settings) as (engine, client):
+            saved = client.get(route).json()
+            self.assertEqual(saved["name"], "Monitor notes")
+            self.assertEqual(saved["video_ids"], [first])
+            original, = saved["turns"]
+            self.assertEqual(original["request_id"], payload["request_id"])
+            self.assertEqual(client.get(f"/api/projects/{isolated}/conversations/{new_id}").status_code, 404)
+            self.assertEqual(client.delete(route).status_code, 204)
+            self.assertEqual(client.get(route).status_code, 404)
+
     def test_discovery_workspace_restores_reviewed_moments_and_rechecks_evidence(self):
         from backend.evidence import evidence_record
 

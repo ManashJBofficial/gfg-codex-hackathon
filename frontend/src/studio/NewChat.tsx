@@ -1,8 +1,7 @@
 import { useState } from 'react'
-import type { ProjectDetails, Scope } from '../api'
-import { api, errorMessage } from '../api'
-import { chatPath } from './data'
-import type { Conversation } from './data'
+import type { ProjectDetails } from '../api'
+import { errorMessage } from '../api'
+import { beginChat, chatRequest, discardChatRequest, pendingCreation, runChatRequest, useChatRequests } from './chatRequests'
 import { Composer, ReasoningMode } from './Composer'
 import { SourceScope, SourceChooser } from './SourceChooser'
 import { Icon, Problem, Tooltip } from './ui'
@@ -18,17 +17,14 @@ const prompts = [
   { label: 'Suggest Shorts', prompt: 'Suggest three distinct Shorts of 30 to 55 seconds with a hook and payoff.' },
 ]
 
-export type FirstMessage = { chatId: string; text: string; cloud: boolean }
-
-export function NewChat({ active, addFootage, created, initialText = '', initialSources = [], allowCloud = false }: {
-  active: ProjectDetails; addFootage: () => void; created: (first: FirstMessage) => void;
+export function NewChat({ active, addFootage, created, onChange, initialText = '', initialSources = [], allowCloud = false }: {
+  active: ProjectDetails; addFootage: () => void; created: (id: string) => void; onChange: () => void;
   initialText?: string; initialSources?: string[]; allowCloud?: boolean
 }) {
   const [text, setText] = useState(initialText)
   const [ids, setIds] = useState(initialSources)
   const [whole, setWhole] = useState(!initialSources.length)
   const [cloud, setCloud] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [choosing, setChoosing] = useState(false)
   const [preview, setPreview] = useState<string>()
@@ -41,24 +37,27 @@ export function NewChat({ active, addFootage, created, initialText = '', initial
   const attached = whole ? readyVideos : videos.filter(source => ids.includes(source.id))
   const selected = attached.filter(source => readyIds.has(source.id)).map(source => source.id)
   const excluded = whole ? videos.length - readyVideos.length : attached.length - selected.length
-  const scope: Scope = whole && !excluded ? 'project' : selected.length === 1 ? 'video' : 'selected'
-  const selectionTooLarge = scope !== 'project' && selected.length > 64
+  const selectionTooLarge = selected.length > 500
+  useChatRequests()
+  const pending = pendingCreation(active.id)
+  const busy = Boolean(pending && chatRequest(active.id, pending.id).running)
   const playable = (video: ProjectDetails['videos'][number]) => jobs[video.id]?.capabilities?.playback ?? video.original_available !== false
   const explorerSource = (previewSource && playable(previewSource) ? previewSource : undefined)
     ?? attached.find(playable) ?? videos.find(playable)
   const explorerOpen = Boolean(previewOpen && previewSource)
 
-  async function submit() {
+  function submit() {
     const query = text.trim()
-    if (!query || !selected.length || selectionTooLarge || busy) return
-    setBusy(true)
+    if ((!pending && (!query || !selected.length || selectionTooLarge)) || busy) return
     setError('')
     try {
-      const name = query.split('\n')[0].slice(0, 88).trim()
-      const chat = await api<Conversation>(chatPath(active.id), { name, scope, video_ids: scope === 'project' ? [] : selected })
-      created({ chatId: chat.id, text: query, cloud: allowCloud && cloud })
+      const locationAtSubmit = location.href
+      const id = pending?.id ?? beginChat(active.id, selected, query, allowCloud && cloud)
+      void runChatRequest(active.id, id, conversation => {
+        onChange()
+        if (location.href === locationAtSubmit) created(conversation)
+      })
     } catch (error) { setError(errorMessage(error)) }
-    finally { setBusy(false) }
   }
 
   function toggle(id: string) {
@@ -93,8 +92,8 @@ export function NewChat({ active, addFootage, created, initialText = '', initial
         : 'Add a recording to search it, ask questions, and jump to the evidence.'}</p>
     </header>
     <div className="new-composer">
-      <Composer inputId="new-question" text={text} setText={setText} submit={() => void submit()} busy={busy}
-        disabled={!selected.length || selectionTooLarge} placeholder="What would you like to find?"
+      <Composer inputId="new-question" text={pending?.question.text ?? text} setText={setText} submit={submit} busy={busy}
+        disabled={Boolean(pending) || !selected.length || selectionTooLarge} placeholder="What would you like to find?"
         mode={<ReasoningMode allowed={allowCloud} cloud={cloud} onChange={setCloud} disabled={busy} />}>
         <Tooltip label="Add footage">
           <button type="button" className={'composer-control' + (videos.length ? ' composer-add' : '')}
@@ -104,7 +103,17 @@ export function NewChat({ active, addFootage, created, initialText = '', initial
           onRemove={id => setIds(values => values.filter(value => value !== id))} />}
       </Composer>
       <Problem message={error} />
-      {selectionTooLarge ? <p className="workspace-note" role="status">Select up to 64 ready recordings.</p>
+      {pending && !busy && <div className="chat-readiness">
+        <Problem message={pending.error || 'Conversation creation was interrupted.'} />
+        <div className="row wrap">
+          <button type="button" className="studio-button" onClick={submit}>Retry starting chat</button>
+          <button type="button" className="studio-button" onClick={() => {
+            setText(pending.question.text)
+            discardChatRequest(pending.id)
+          }}>Start a different question</button>
+        </div>
+      </div>}
+      {selectionTooLarge ? <p className="workspace-note" role="status">Select up to 500 ready recordings.</p>
         : excluded > 0 ? <p className="workspace-note" role="status">
           {excluded} {excluded === 1 ? 'recording is' : 'recordings are'} excluded until ready.
           {' '}<button type="button" className="scope-link" onClick={choose}>View sources</button>

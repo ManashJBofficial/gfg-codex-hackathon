@@ -43,7 +43,7 @@ try {
   await create.getByLabel('Description (optional)').fill('Isolated acceptance')
   await create.getByRole('button', { name: 'Create project' }).click()
   await main.getByRole('heading', { name: 'Browser selects' }).waitFor()
-  const project = new URL(page.url()).hash.split('/').at(-1)
+  const project = new URL(page.url()).pathname.split('/')[2]
 
   await main.getByRole('button', { name: 'Add from Library' }).click()
   const library = page.getByRole('dialog', { name: 'Add from Library' })
@@ -70,10 +70,66 @@ try {
   const candidates = await json('/api/projects/' + project + '/discovery/workspace')
   assert.ok(candidates.items.every(item => [first, second].includes(item.video_id)))
   await sidebar.getByRole('link', { name: 'New chat', exact: true }).click()
-  await main.getByRole('textbox', { name: 'Ask about your footage' }).fill('Did they finish it?')
+  const chats = '/api/projects/' + project + '/conversations'
+  assert.deepEqual(await json(chats), [], 'New Chat created an empty conversation.')
+  const chatName = 'Find the studio monitor.'
+  await page.route('**/projects/' + project + '/conversations/*', async route => {
+    assert.equal(route.request().method(), 'PUT')
+    assert.equal((await route.fetch()).status(), 201)
+    await route.abort()
+  }, { times: 1 })
+  await main.getByRole('textbox', { name: 'Ask about your footage' }).fill(chatName)
   await main.getByRole('button', { name: 'Send question', exact: true }).click()
+  await main.getByRole('button', { name: 'Retry starting chat' }).waitFor()
+  await page.reload()
+  await main.getByRole('button', { name: 'Retry starting chat' }).click()
   await main.locator('.answer-block').first().waitFor()
-  const chatName = 'Did they finish it?'
+  const chatURL = page.url()
+  const chatId = new URL(chatURL).pathname.split('/').at(-1)
+  assert.match(new URL(chatURL).pathname, new RegExp('^/projects/' + project + '/c/[a-f0-9]{32}$'))
+  assert.equal((await json(chats)).length, 1)
+  assert.deepEqual(new Set((await json(chats + '/' + chatId)).video_ids), new Set([first, second]))
+  await page.reload()
+  await main.locator('.answer-block').first().waitFor()
+  const jump = main.getByRole('button', { name: /^Jump to .* at / }).last()
+  await jump.click()
+  await page.locator('video[data-recording="' + first + '"]').waitFor()
+
+  await page.route('**/conversations/' + chatId + '/messages', route => route.fulfill({
+    status: 503, json: { detail: 'Interrupted test request' },
+  }), { times: 1 })
+  await main.getByRole('textbox', { name: 'Ask about your footage' }).fill('What happened next?')
+  await main.getByRole('button', { name: 'Send question', exact: true }).click()
+  await main.getByRole('button', { name: 'Retry message' }).waitFor()
+  await page.reload()
+  await main.getByRole('button', { name: 'Retry message' }).click()
+  await main.locator('.answer-block').nth(1).waitFor()
+  assert.equal((await json(chats + '/' + chatId)).turns.length, 2)
+
+  let requestSent
+  let continueRequest
+  const sent = new Promise(resolve => { requestSent = resolve })
+  const proceed = new Promise(resolve => { continueRequest = resolve })
+  await page.route('**/conversations/' + chatId + '/messages', async route => {
+    requestSent()
+    await proceed
+    await route.continue()
+  }, { times: 1 })
+  await main.getByRole('textbox', { name: 'Ask about your footage' }).fill('What happened before that?')
+  await main.getByRole('button', { name: 'Send question', exact: true }).click()
+  await sent
+  await sidebar.getByRole('link', { name: 'Library', exact: true }).click()
+  const settled = page.waitForResponse(response => response.url().endsWith('/' + chatId + '/messages'))
+  continueRequest()
+  assert.equal((await settled).status(), 201)
+  await page.goBack()
+  await main.locator('.answer-block').nth(2).waitFor()
+  assert.equal(page.url(), chatURL)
+  await page.goForward()
+  await main.getByRole('heading', { name: 'Library', exact: true }).waitFor()
+  await page.goto(chatURL)
+  await main.locator('.answer-block').nth(1).waitFor()
+
   await switchProject('Studio')
   await main.getByRole('heading', { name: 'Ask about your footage' }).waitFor()
   assert.equal(await sidebar.getByRole('link', { name: chatName, exact: true }).count(), 0)
@@ -83,6 +139,38 @@ try {
   await selector.getByText('Browser renamed', { exact: true }).waitFor()
   await sidebar.getByRole('link', { name: chatName, exact: true }).click()
   await main.locator('.answer-block').first().waitFor()
+
+  await main.getByLabel('Conversation actions').click()
+  await main.getByRole('button', { name: 'Rename conversation' }).click()
+  await page.getByLabel('Conversation title').fill('Studio monitor review')
+  await page.getByRole('button', { name: 'Save title' }).click()
+  await sidebar.getByRole('link', { name: 'Studio monitor review' }).waitFor()
+  await sidebar.getByRole('button', { name: 'Search chats' }).click()
+  await page.getByLabel('Search titles and questions').fill('What happened next?')
+  await page.getByRole('dialog').getByRole('link', { name: 'Studio monitor review' }).click()
+  await main.getByLabel('Conversation actions').click()
+  await main.getByRole('button', { name: 'Delete conversation' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete conversation' }).click()
+  await main.getByRole('heading', { name: 'Ask about your footage' }).waitFor()
+  await page.goto(chatURL)
+  await main.getByRole('heading', { name: 'Conversation not found' }).waitFor()
+  assert.equal((await page.request.get(new URL('/api/unknown-chat-test', origin).href)).status(), 404)
+  assert.equal((await page.request.get(new URL('/assets/missing-chat.js', origin).href)).status(), 404)
+
+  const standalone = 'ec'.repeat(16)
+  const standaloneApi = new URL('/api/projects/library/conversations/' + standalone, origin).href
+  const librarySource = await page.request.post(new URL('/api/projects/library/videos', origin).href, {
+    data: { video_id: first },
+  })
+  assert.equal(librarySource.status(), 201, await librarySource.text())
+  const standaloneChat = await page.request.put(standaloneApi, {
+    data: { name: 'Library conversation', scope: 'video', video_ids: [first] },
+  })
+  assert.equal(standaloneChat.status(), 201, await standaloneChat.text())
+  await page.goto(new URL('/c/' + standalone, origin).href)
+  await main.getByRole('heading', { name: 'Library conversation', exact: true }).waitFor()
+  assert.equal((await page.request.delete(standaloneApi)).status(), 204)
+  await switchProject('Browser renamed')
 
   await sidebar.getByRole('link', { name: 'Projects', exact: true }).click()
   await main.getByRole('button', { name: 'Remove ' + secondRecording.filename + ' from project' }).click()

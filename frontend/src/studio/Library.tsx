@@ -6,7 +6,7 @@ import { clock, projectPath, recordingName, sourcePath, useResource } from './da
 import type { Recording, Seek } from './data'
 import { RecordingStatus, RecordingTile } from './Recordings'
 import { Empty, Icon, Problem, SearchField, Skeleton, SkeletonCards, SkeletonRows } from './ui'
-import { page } from './route'
+import { openPage, page } from './route'
 import { VideoWorkspace } from './VideoWorkspace'
 import { chatReadiness, useProcessing, useWatchProcessing } from './processingState'
 import { AddToProject } from './ProjectMembership'
@@ -67,7 +67,7 @@ export function Library({ project, projects, add, create, refresh }: {
     {!unique.length && !library.loading && !library.error && <Empty title={search ? 'No matching recordings' : 'No recordings here'}>
       {!search && <button type="button" className="studio-button" onClick={add}>Import recordings</button>}</Empty>}
     <div className="library-grid">{unique.map(recording => <div key={recording.id} className="project-recording">
-      <RecordingTile recording={recording} onClick={() => { location.hash = page('recording', project.id, recording.id) }} />
+      <RecordingTile recording={recording} onClick={() => openPage('recording', project.id, recording.id)} />
       {hasProjects && <button type="button" className="studio-button" onClick={() => setAdding(recording)}
         aria-label={'Add ' + recordingName(recording) + ' to project'}>Add to project</button>}
     </div>)}</div>

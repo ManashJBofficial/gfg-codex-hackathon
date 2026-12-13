@@ -139,6 +139,7 @@ def public_turn(db, row, snapshot, *, include_discoveries=False):
         answer.pop("discovered_moments", None)
     return dict(turn=row["turn"], user={"role": "user", "text": row["user_text"]},
                 assistant={"role": "assistant", **answer, "stale": stale}, created=row["created"],
+                request_id=row["request_key"],
                 scope_source_ids=snapshot["ids"])
 
 
@@ -450,20 +451,31 @@ class Conversations:
         self.engine = engine
         self.store = engine.store
 
-    def list(self, project):
+    def list(self, project, query=""):
         with self.store.connect() as db:
             project_row(db, project)
-            rows = db.execute("""SELECT c.id,c.name,c.scope,c.created,COUNT(t.turn) AS turns FROM conversation c
+            rows = db.execute("""SELECT c.id,c.name,c.scope,c.created,COUNT(t.turn) AS turns,
+                                 COALESCE(MAX(t.created),c.created) AS updated FROM conversation c
                                  LEFT JOIN conversation_turn t ON t.conversation=c.id WHERE c.project=?
-                                 GROUP BY c.id ORDER BY c.created DESC,c.id LIMIT 100""", (project,))
+                                 GROUP BY c.id HAVING ?='' OR instr(lower(c.name),lower(?))>0
+                                 OR MAX(instr(lower(t.user_text),lower(?)))>0
+                                 ORDER BY updated DESC,c.rowid DESC LIMIT 100""", (project, query, query, query))
             return [dict(row) for row in rows]
 
-    def create(self, project, name, scope, ids, include_speech):
+    def create(self, project, name, scope, ids, include_speech, conversation_id=None):
         ids = scope_ids(scope, ids)
-        conversation = uuid4().hex
+        if conversation_id is not None and not re.fullmatch(r"[0-9a-f]{32}", conversation_id):
+            raise ValueError("Use a UUID without separators for a new conversation ID.")
+        conversation = conversation_id or uuid4().hex
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             project_row(db, project)
+            if conversation_id and db.execute("SELECT 1 FROM conversation WHERE id=?", (conversation,)).fetchone():
+                existing = conversation_row(db, project, conversation)
+                if (existing["name"], existing["scope"], existing["video_ids"], existing["include_speech"]) != (
+                        name, scope, ids, include_speech):
+                    raise TurnChanged("This conversation ID was already used with different settings.")
+                return existing
             row = dict(project=project, scope=scope, video_ids=ids)
             if set(ids) - set(coverage_snapshot(db, row)["ids"]):
                 raise KeyError("Conversation scopes must contain videos in the project.")

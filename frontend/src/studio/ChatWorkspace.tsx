@@ -5,15 +5,15 @@ import { AnswerText } from '../AnswerText'
 import { Composer, ReasoningMode } from './Composer'
 import { chatPath, clock, recordingName, useResource } from './data'
 import type { Citation, Seek, Session, Turn } from './data'
-import type { FirstMessage } from './NewChat'
-import { Empty, Icon, Problem, Skeleton, SkeletonRows, Tooltip } from './ui'
+import { Confirm, Dialog, Empty, Icon, Problem, Skeleton, SkeletonRows, Tooltip } from './ui'
 import { VideoWorkspace, VideoWorkspaceLoading } from './VideoWorkspace'
 import { chatReadiness, useProcessing } from './processingState'
-import { page } from './route'
+import { openPage, page } from './route'
 import { MediaFrame } from './MediaFrame'
 import { ExplorerSplit } from './ExplorerSplit'
 
-type Anchor = { turn: number; index: number }
+import { chatRequest, discardChatRequest, queueQuestion, runChatRequest, stopChatRequest, useChatRequests } from './chatRequests'
+import type { Anchor } from './chatRequests'
 
 function CiteTile({ cite, seek, follow, focused }: {
   cite: Citation; seek: (target: Seek) => void; follow?: () => void; focused: boolean
@@ -87,27 +87,28 @@ function ChatTurn({ turn, anchor, seek, focus }: {
   </article>
 }
 
-export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCloud = false, chatWithReady }: {
-  project: ProjectDetails; id: string; first?: FirstMessage; usedFirst: () => void; onChange: () => void;
+export function ChatWorkspace({ project, id, onChange, allowCloud = false, chatWithReady }: {
+  project: ProjectDetails; id: string; onChange: () => void;
   allowCloud?: boolean; chatWithReady: (ids: string[]) => void
 }) {
   const path = chatPath(project.id, id)
   const history = useResource<Session>(path)
-  const [text, setText] = useState(first?.text ?? '')
-  const [cloud, setCloud] = useState(first?.cloud ?? false)
+  const [text, setText] = useState('')
+  const [cloud, setCloud] = useState(false)
   const [anchor, setAnchor] = useState<Anchor>()
   const [seek, setSeek] = useState<Seek>()
   const [explorer, setExplorer] = useState<'closed' | 'open' | 'hidden'>('closed')
   const [earlier, setEarlier] = useState<Session>()
-  const [sent, setSent] = useState<Turn[]>([])
   const [error, setError] = useState('')
-  const [pendingText, setPendingText] = useState('')
   const [paging, setPaging] = useState(false)
+  const [editingTitle, setEditingTitle] = useState<string>()
+  const [deleting, setDeleting] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [actionError, setActionError] = useState('')
   const scrolling = useRef<HTMLDivElement>(null)
   const explorerToggle = useRef<HTMLButtonElement>(null)
-  const sending = useRef<AbortController | undefined>(undefined)
-  const previousRequest = useRef<{ payload: string; id: string } | undefined>(undefined)
-  const initial = useRef(false)
+  useChatRequests()
+  const { pending, running, completed } = chatRequest(project.id, id)
   const session = history.data
   const sources = project.videos.filter(item => session?.scope === 'project' || session?.video_ids.includes(item.id))
   const { jobs } = useProcessing()
@@ -116,57 +117,77 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
   const ready = Boolean(session && sources.length && !blocker &&
     (session.scope === 'project' || session.video_ids.length === sources.length))
   const messages = new Map<number, Turn>()
-  for (const turn of [...(earlier?.turns ?? []), ...(session?.turns ?? []), ...sent]) messages.set(turn.turn, turn)
+  for (const turn of [...(earlier?.turns ?? []), ...(completed && session ? [completed] : []), ...(session?.turns ?? [])]) {
+    messages.set(turn.turn, turn)
+  }
   const turns = [...messages.values()].sort((a, b) => a.turn - b.turn)
   const latest = turns.at(-1)?.turn
   const evidence = turns.filter(turn => !turn.assistant.stale).flatMap(turn => [
     ...(turn.contract?.evidence ?? []), ...(turn.contract?.suggested_cuts ?? []),
   ])
 
-  useEffect(() => () => sending.current?.abort(), [])
   useEffect(() => {
     const panel = scrolling.current
     if (panel) panel.scrollTop = panel.scrollHeight
-  }, [latest, pendingText])
+  }, [latest, pending?.question.text])
 
-  async function send(query: string, requestedCloud = cloud) {
+  useEffect(() => {
+    if (completed) { history.refresh(); onChange() }
+  }, [completed, history.refresh, onChange])
+
+  useEffect(() => {
+    if (pending && !running && session?.turns.some(turn => turn.request_id === pending.question.request_id)) {
+      discardChatRequest(id)
+    }
+  }, [pending, running, session, id])
+
+  function send(query: string) {
     const question = query.trim()
-    if (!question || !ready || sending.current) return
-    const abort = new AbortController()
-    const useCloud = allowCloud && requestedCloud
-    const memo = JSON.stringify([question, anchor, useCloud])
-    const cachedRequest = previousRequest.current
-    const request = cachedRequest?.payload === memo ? cachedRequest :
-      { payload: memo, id: crypto.randomUUID() }
-    previousRequest.current = request
-    sending.current = abort
-    setPendingText(question)
+    if (!question || !ready || running || pending) return
     setError('')
     try {
-      const turn = await api<Turn>(path + '/messages', { text: question, anchor, cloud: useCloud,
-        request_id: request.id }, 'POST', abort.signal)
-      setSent(previous => [...previous, turn])
+      queueQuestion(project.id, id, question, allowCloud && cloud, anchor)
       setText('')
       setAnchor(undefined)
-      previousRequest.current = undefined
-      onChange()
+      void runChatRequest(project.id, id)
     } catch (error) {
-      if (!abort.signal.aborted) setError(errorMessage(error))
-    } finally {
-      sending.current = undefined
-      setPendingText('')
+      setError(errorMessage(error))
     }
   }
 
-  useEffect(() => {
-    if (first?.chatId === id && ready && !initial.current) {
-      initial.current = true
-      usedFirst()
-      if (text === first.text) void send(first.text, first.cloud)
+  async function changeTitle() {
+    if (!editingTitle?.trim() || saving) return
+    setSaving(true)
+    setActionError('')
+    try {
+      await api(path, { name: editingTitle.trim() }, 'PATCH')
+      setEditingTitle(undefined)
+      history.refresh()
+      onChange()
+    } catch (error) { setActionError(errorMessage(error)) }
+    finally { setSaving(false) }
+  }
+
+  async function remove() {
+    if (saving || running) return
+    setDeleting(false)
+    setSaving(true)
+    setError('')
+    const locationAtDelete = location.href
+    try {
+      await api(path, undefined, 'DELETE')
+      discardChatRequest(id)
+      onChange()
+      if (location.href === locationAtDelete) openPage('chat', project.id)
+    } catch (error) { setError(errorMessage(error)) }
+    finally { setSaving(false) }
+  }
+
+  function retry() {
+    if (pending && !running && (pending.creation || session)) {
+      void runChatRequest(project.id, id)
     }
-  // First-message handoff runs once for each mounted conversation.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [first, id, ready])
+  }
 
   async function loadEarlier(before: number) {
     setPaging(true)
@@ -203,6 +224,20 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
       <span>{project.name}</span><span aria-hidden="true">/</span><h1>{session?.name ?? 'Conversation'}</h1></div>
       <div className="row workspace-header-actions">
         <span className="scope-pill"><Icon name="film" size={15} />{sources.length} {sources.length === 1 ? 'recording' : 'recordings'}</span>
+        {session && <details className="chat-actions">
+          <summary className="icon-button" aria-label="Conversation actions"><span aria-hidden="true">···</span></summary>
+          <div>
+            <button type="button" className="studio-button" onClick={event => {
+              event.currentTarget.closest('details')?.removeAttribute('open')
+              setActionError('')
+              setEditingTitle(session.name)
+            }}>Rename conversation</button>
+            <button type="button" className="studio-button" disabled={running || saving} onClick={event => {
+              event.currentTarget.closest('details')?.removeAttribute('open')
+              setDeleting(true)
+            }}>Delete conversation</button>
+          </div>
+        </details>}
         <Tooltip label={explorerOpen ? 'Hide video explorer' : 'Show video explorer'}>
           <button type="button" className="icon-button" ref={explorerToggle} aria-controls="chat-video-explorer"
             aria-expanded={explorerOpen} aria-label={explorerOpen ? 'Hide video explorer' : 'Show video explorer'}
@@ -217,14 +252,27 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
         <div className="chat-scroll" ref={scrolling} aria-live="polite">
           {history.loading && <div className="conversation-loading">
             <Skeleton className="skeleton-question" /><SkeletonRows label="Loading conversation" rows={4} /></div>}
-          <Problem message={history.error} />
+          {history.status === 404 && !pending ? <Empty icon="chat" title="Conversation not found">
+            <a href={page('chat', project.id)}>Start a new chat</a>
+          </Empty> : <Problem message={history.error} />}
           {typeof before === 'number' && <button type="button" className="studio-button" disabled={paging}
             onClick={() => void loadEarlier(before)}>{paging ? 'Loading…' : 'Load earlier messages'}</button>}
-          {!history.loading && !history.error && !turns.length && !pendingText &&
+          {!history.loading && !history.error && !turns.length && !pending &&
             <Empty icon="chat" title="Start the conversation"><p>Ask a question about this footage to see the answer and its sources.</p></Empty>}
           {turns.map(turn => <ChatTurn key={turn.turn} turn={turn} anchor={anchor} seek={showEvidence} focus={useCitation} />)}
-          {pendingText && <article className="chat-turn"><p className="user-question">{pendingText}</p>
-            <p className="inline-activity" role="status"><Icon name="activity" size={15} />Searching the selected recordings…</p></article>}
+          {pending && <article className="chat-turn"><p className="user-question">{pending.question.text}</p>
+            {running ? <p className="inline-activity" role="status"><Icon name="activity" size={15} />Searching the selected recordings…</p>
+              : <div className="chat-readiness"><Problem message={pending.error || 'The response was interrupted.'} />
+                <div className="row wrap">
+                  <button className="studio-button" type="button" disabled={!pending.creation && !session}
+                    onClick={retry}>Retry message</button>
+                  <button className="studio-button" type="button" onClick={() => {
+                    discardChatRequest(id)
+                    history.refresh()
+                  }}>Dismiss pending message</button>
+                </div>
+              </div>}
+          </article>}
         </div>
         <div className="follow-up-box">
           <Problem message={error} />
@@ -242,11 +290,21 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
             <button type="button" className="studio-button" onClick={() => setText('What happened next?')}>What happened next?</button>
             <button type="button" className="icon-button" aria-label="Clear follow-up reference" onClick={() => setAnchor(undefined)}>
               <Icon name="close" size={15} /></button></div>}
-          <Composer text={text} setText={setText} submit={() => void send(text)} disabled={!ready} busy={Boolean(pendingText)}
-            cancel={() => sending.current?.abort()} placeholder="Ask a follow-up about this footage…"
-            mode={<ReasoningMode allowed={allowCloud} cloud={cloud} disabled={Boolean(pendingText)} onChange={setCloud} />} />
+          <Composer text={text} setText={setText} submit={() => send(text)} disabled={!ready || Boolean(pending)} busy={running}
+            cancel={() => stopChatRequest(id)} placeholder="Ask a follow-up about this footage…"
+            mode={<ReasoningMode allowed={allowCloud} cloud={cloud} disabled={running} onChange={setCloud} />} />
         </div>
       </section>
     </ExplorerSplit>
+    {editingTitle !== undefined && <Dialog title="Rename conversation" busy={saving} onClose={() => setEditingTitle(undefined)}>
+      <form className="dialog-inner" onSubmit={event => { event.preventDefault(); void changeTitle() }}>
+        <label>Conversation title<input autoFocus value={editingTitle} maxLength={100}
+          onChange={event => setEditingTitle(event.target.value)} /></label>
+        <Problem message={actionError} />
+        <button className="studio-button primary" disabled={saving || !editingTitle.trim()}>Save title</button>
+      </form>
+    </Dialog>}
+    {deleting && <Confirm title="Delete conversation?" message="This deletes the saved messages and their citations from this chat."
+      action="Delete conversation" destructive onClose={() => setDeleting(false)} onAccept={() => void remove()} />}
   </div>
 }

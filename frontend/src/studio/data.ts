@@ -10,12 +10,12 @@ export type Recording = Pick<Source, 'id' | 'filename' | 'duration' | 'status' |
   original_available?: boolean
   reused_registration?: boolean
 }
-export type Conversation = { id: string; name: string; scope: Scope; created: string; turns?: number }
+export type Conversation = { id: string; name: string; scope: Scope; created: string; updated?: string; turns?: number }
 export type Citation = { id: string; video_id: string; filename: string; start: number; end: number;
   text: string; label?: string | null; evidence: Evidence[]; playback_available: boolean }
 export type Cut = { video_id: string; start: number; end: number; title: string; description?: string;
   hook?: string; why?: string; payoff?: string; editorial_status?: string; evidence?: Evidence[] }
-export type Turn = { turn: number; user: { text: string }; contract?: ResultMetadata;
+export type Turn = { turn: number; request_id?: string | null; user: { text: string }; contract?: ResultMetadata;
   assistant: { answer: string; stale?: boolean; notice?: string; uncertainty?: string;
     citations: Citation[]; recommendations?: Cut[] } }
 export type Session = Omit<Conversation, 'turns'> & { video_ids: string[]; include_speech: boolean; turns: Turn[];

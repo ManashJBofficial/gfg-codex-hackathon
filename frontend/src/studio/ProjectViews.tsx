@@ -4,7 +4,7 @@ import type { Project, ProjectDetails } from '../api'
 import { projectPath, recordingName } from './data'
 import type { Conversation, Recording } from './data'
 import { RecordingTile } from './Recordings'
-import { page } from './route'
+import { openPage, page } from './route'
 import { Confirm, Empty, Icon, Problem } from './ui'
 import { useFeedback } from './feedback'
 import { chatReadiness, useProcessing } from './processingState'
@@ -71,7 +71,7 @@ export function Projects({ project, projects, chats, choose, create, refresh, de
       </div>
       {project.videos.length ? <div className="library-grid">{project.videos.map(recording =>
         <div className="project-recording" key={recording.id}>
-          <RecordingTile recording={recording} onClick={() => { location.hash = page('recording', project.id, recording.id) }} />
+          <RecordingTile recording={recording} onClick={() => openPage('recording', project.id, recording.id)} />
           <button type="button" className="studio-button" disabled={busy} onClick={() => setRemoving(recording)}
             aria-label={'Remove ' + recordingName(recording) + ' from project'}>Remove from project</button>
         </div>)}</div>

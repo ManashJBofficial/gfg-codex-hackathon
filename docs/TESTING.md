@@ -190,7 +190,10 @@ restart after its ingestion job row is removed.
 Run from the repository root with Microsoft Edge installed. This uses three
 short synthetic recordings, an isolated SQLite catalog, and a loopback
 backend. It builds the frontend, tests membership and conversation
-persistence across backend restart, then drives the real browser UI.
+persistence across backend restart, then drives the real browser UI. The
+browser check covers clean project and Library links, a lost creation reply,
+message retry after reload, navigation during a request, older citation
+playback, search, rename and deletion.
 
 ```powershell
 npm --prefix .\frontend run build
@@ -199,7 +202,7 @@ $env:VIDEO_CLOUD_ENABLED = '0'
 $env:VIDEO_SERVE_FRONTEND = '1'
 $env:ASKYOURFOOTAGE_PROJECT_BROWSER = '1'
 try {
-    .\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_project_management_preserves_shared_sources_and_history -v
+    .\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_conversation_creation_retry_search_and_history_after_restart test_task5.Task5Tests.test_project_management_preserves_shared_sources_and_history -v
 } finally {
     Remove-Item Env:ASKYOURFOOTAGE_PROJECT_BROWSER
 }

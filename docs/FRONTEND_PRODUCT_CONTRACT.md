@@ -1,7 +1,9 @@
 # Frontend product contract
 
-Use same-origin `/api` requests from the frontend at `127.0.0.1:4280` and hash
-routes such as `/#/library`. Vite forwards the browser-facing Host and Origin
+Use same-origin `/api` requests from the frontend at `127.0.0.1:4280`. Use
+`/projects/{project}/c/{conversation}` for project chats and
+`/c/{conversation}` for Library chats. Old hash links redirect in the browser.
+Vite forwards the browser-facing Host and Origin
 to FastAPI on `127.0.0.1:4281`. Both services bind to loopback. Browser requests
 to a different origin or port are rejected. A missing
 API or asset retains its normal error response. Do not expose the port remotely.
@@ -90,11 +92,19 @@ can belong to multiple projects through the same stable video ID.
   Retry when knowledge preparation clears. Source media or processing blockers
   need repair or action.
 - `GET/POST /api/projects/{id}/conversations` lists or starts sessions.
+  The list accepts `q` to search titles and previously submitted questions.
   Create with `{"name":"Demo review","scope":"video","video_ids":["source-a"]}`.
+  The studio uses `PUT .../{conversation}` with a client-generated UUID
+  (32 lowercase hexadecimal characters) on first submit. Repeat the same
+  request after a lost response to retrieve the same session. New studio chats
+  use explicit ready source IDs to preserve the selected recordings.
   `GET .../{conversation}` loads persisted turns. `PATCH`, `DELETE` and
   `PATCH .../{conversation}/scope` manage the session.
   `POST .../{conversation}/messages` accepts `{"text":"What happened next?","request_id":"turn-2","cloud":false}`.
   An optional `anchor` such as `{"turn":1,"index":0}` selects a prior citation.
+  Saved turns return `request_id` so the studio can reconcile an interrupted
+  request with a committed answer. Pending messages and stable retry IDs are
+  kept in the current browser. A reload offers retry for uncommitted messages.
   If a turn is stale, keep its history visible and suppress obsolete playback.
 
 ## Evidence, transcripts and discovery

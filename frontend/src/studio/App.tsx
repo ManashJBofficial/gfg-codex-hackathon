@@ -3,12 +3,11 @@ import type { Project, ProjectDetails } from '../api'
 import type { WorkspaceConsentStatus } from '../../../docs/api/contracts'
 import { chatPath, projectPath, useResource } from './data'
 import type { Conversation, Seek } from './data'
-import { page, useRoute } from './route'
+import { useRoute } from './route'
 import { Shell } from './Shell'
 import { ImportDialog, importErrors } from './Recordings'
 import type { Imported } from './Recordings'
 import { NewChat } from './NewChat'
-import type { FirstMessage } from './NewChat'
 import { ChatWorkspace } from './ChatWorkspace'
 import { Explorer, Library } from './Library'
 import { Discover } from './Discover'
@@ -38,7 +37,6 @@ export function App() {
   const consent = useResource<WorkspaceConsentStatus>('/system/cloud-consent', 12000)
   const allowCloudContext = Boolean(caps.data?.credentials_configured && consent.data?.effective_modalities.includes('context'))
   const allowCloud = allowCloudContext && Boolean(consent.data?.effective_modalities.includes('transcripts'))
-  const [first, setFirst] = useState<FirstMessage>()
   const [draft, setDraft] = useState<Draft>()
   const [importing, setImporting] = useState<string>()
   const [recentImport, setRecentImport] = useState<RecentImport>()
@@ -49,12 +47,12 @@ export function App() {
 
   useEffect(() => { if (active) localStorage.setItem('studio-project', active.id) }, [active?.id])
   useEffect(() => {
-    if (project.status !== 404 || !projects.data || projects.data.some(item => item.id === projectId)) return
+    if (route.project || project.status !== 404 || !projects.data || projects.data.some(item => item.id === projectId)) return
     const fallback = projects.data.find(item => item.id === remembered)?.id || preferred
     if (!fallback || fallback === projectId) return
     localStorage.setItem('studio-project', fallback)
     navigate({ screen: route.screen === 'recording' ? 'library' : route.screen, project: fallback }, true)
-  }, [project.status, projects.data, projectId, remembered, preferred, route.screen, navigate])
+  }, [project.status, projects.data, projectId, remembered, preferred, route.project, route.screen, navigate])
   useEffect(() => {
     const sync = () => { project.refresh(); projects.refresh() }
     window.addEventListener('focus', sync)
@@ -67,7 +65,6 @@ export function App() {
     if (id === projectId && !screen) return
     localStorage.setItem('studio-project', id)
     setDraft(undefined)
-    setFirst(undefined)
     setExplore(undefined)
     navigate({ screen: screen ?? (route.screen === 'recording' ? 'library' : route.screen), project: id })
   }
@@ -89,12 +86,12 @@ export function App() {
 
   function startDraft(text = '', sources: string[] = []) {
     setDraft(previous => ({ project: projectId, text, sources, revision: (previous?.revision ?? 0) + 1 }))
-    location.hash = page('chat', projectId)
+    navigate({ screen: 'chat', project: projectId })
   }
 
   function openExplorer(target: Seek) {
     setExplore({ projectId, target })
-    location.hash = page('recording', projectId, target.sourceId)
+    navigate({ screen: 'recording', project: projectId, item: target.sourceId })
   }
 
   function importFootage() { setImporting(projectId) }
@@ -109,20 +106,21 @@ export function App() {
     setProcessingInvalidation(value => value + 1)
     refresh()
     notify(reused ? message + ' · ' + reused + ' already in library' : message)
-    location.hash = page('processing', importing, unique[0])
+    navigate({ screen: 'processing', project: importing, item: unique[0] })
   }
 
-  function created(message: FirstMessage) {
+  function created(id: string) {
     setDraft(undefined)
-    setFirst(message)
-    chats.refresh()
-    location.hash = page('chat', projectId, message.chatId)
+    navigate({ screen: 'chat', project: projectId, item: id })
   }
 
   const startupError = project.error || projects.error
   const currentDraft = draft?.project === projectId ? draft : undefined
   let view
-  if (!active) view = <div className="studio-page">
+  if (route.notFound || project.status === 404 && route.project) view = <div className="studio-page">
+    <Empty title={route.notFound ? 'Page not found' : 'Project not found'}><a href="/">Back to workspace</a></Empty>
+  </div>
+  else if (!active) view = <div className="studio-page">
     <Problem message={startupError} />
     {startupError ? <button type="button" className="studio-button" onClick={refresh}>Retry connection</button>
       : projects.loading || project.loading ? <div className="workspace-loading">
@@ -133,8 +131,7 @@ export function App() {
       </div> : <Empty title="No projects available" />}
   </div>
   else if (route.screen === 'chat' && route.item) view = <ChatWorkspace key={projectId + '/' + route.item}
-    project={active} id={route.item} first={first?.chatId === route.item ? first : undefined}
-    usedFirst={() => setFirst(undefined)} onChange={chats.refresh} allowCloud={allowCloud}
+    project={active} id={route.item} onChange={chats.refresh} allowCloud={allowCloud}
     chatWithReady={sources => startDraft('', sources)} />
   else if (route.screen === 'library') view = <Library key={projectId} project={active} projects={all} add={importFootage}
     create={() => setCreatingProject(true)} refresh={refresh} />
@@ -153,7 +150,8 @@ export function App() {
   else if (route.screen === 'settings') view = <Settings consent={consent.data} capabilities={caps.data}
     refresh={() => { consent.refresh(); caps.refresh(); project.refresh() }} />
   else view = <NewChat key={projectId + ':' + (currentDraft?.revision ?? 0)} active={active} addFootage={importFootage}
-    created={created} initialText={currentDraft?.text} initialSources={currentDraft?.sources} allowCloud={allowCloud} />
+    created={created} onChange={chats.refresh} initialText={currentDraft?.text} initialSources={currentDraft?.sources}
+    allowCloud={allowCloud} />
 
   return <ProcessingProvider projectSources={active?.videos.map(video => video.id) ?? []} invalidation={processingInvalidation}>
   <Shell route={route} project={projectId} projects={all} chats={chats.data ?? []} videos={active?.videos ?? []}

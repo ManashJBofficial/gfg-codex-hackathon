@@ -225,7 +225,7 @@ class ConversationName(BaseModel):
 
 class ConversationCreate(ConversationName):
     scope: Literal["video", "selected", "project"] = "project"
-    video_ids: list[str] = Field(default_factory=list, max_length=64)
+    video_ids: list[str] = Field(default_factory=list, max_length=500)
     include_transcripts: bool = True
 
 
@@ -657,13 +657,18 @@ def create_app(settings=None):
                      stages=json.loads(row["stages"] or "{}")) for row in rows]
 
     @app.get("/api/projects/{project_id}/conversations")
-    def list_conversations(project_id: str, request: Request):
-        return Conversations(engine(request)).list(project_id)
+    def list_conversations(project_id: str, request: Request, q: str = Query("", max_length=200)):
+        return Conversations(engine(request)).list(project_id, q.strip())
 
     @app.post("/api/projects/{project_id}/conversations", status_code=201)
     def create_conversation(project_id: str, body: ConversationCreate, request: Request):
         return Conversations(engine(request)).create(project_id, body.name, body.scope, body.video_ids,
                                                      body.include_transcripts)
+
+    @app.put("/api/projects/{project_id}/conversations/{conversation_id}", status_code=201)
+    def create_conversation_once(project_id: str, conversation_id: str, body: ConversationCreate, request: Request):
+        return Conversations(engine(request)).create(project_id, body.name, body.scope, body.video_ids,
+                                                     body.include_transcripts, conversation_id)
 
     @app.patch("/api/projects/{project_id}/conversations/{conversation_id}")
     def rename_conversation(project_id: str, conversation_id: str, body: ConversationName, request: Request):
@@ -1089,6 +1094,18 @@ def create_app(settings=None):
 
     dist = DIST_ROOT
     if os.getenv("VIDEO_SERVE_FRONTEND", "1") == "1" and (dist / "index.html").is_file():
+        @app.get("/c/{item}", include_in_schema=False)
+        def studio_library_chat(item: str):
+            return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
+
+        @app.get("/projects/{project_id}/{screen}", include_in_schema=False)
+        @app.get("/projects/{project_id}/{screen}/{item}", include_in_schema=False)
+        def studio_project(project_id: str, screen: str, item: str | None = None):
+            allowed = {"new", "library", "discover", "overview", "processing", "settings"}
+            if (item is None and screen in allowed) or (item and screen in {"recording", "processing", "c"}):
+                return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
+            raise HTTPException(404, "Workspace page was not found.")
+
         app.mount("/", StaticFiles(directory=dist, html=True), name="dashboard")
     return app
 

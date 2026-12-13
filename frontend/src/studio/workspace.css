@@ -9,6 +9,11 @@
 .launch-context > span:last-child { white-space: nowrap; }
 .launch-context-divider { flex: none; width: 1px; height: 13px; background: var(--strong-line); }
 .launch-explorer-toggle[aria-expanded="true"] { color: var(--accent); background: var(--accent-surface); }
+.chat-actions { position: relative; }
+.chat-actions > summary { display: grid; place-items: center; cursor: pointer; font-size: 19px; }
+.chat-actions > div { display: grid; position: absolute; z-index: 3; top: calc(100% + 4px); right: 0;
+  min-width: max-content; padding: 4px; border: 1px solid var(--strong-line); border-radius: 8px; background: var(--surface); }
+.chat-actions > div > button { text-align: left; justify-content: flex-start; }
 
 .new-workspace {
   width: min(100%, 744px); margin-inline: auto;
