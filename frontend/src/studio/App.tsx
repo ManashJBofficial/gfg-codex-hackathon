@@ -121,8 +121,7 @@ export function App() {
     dismissWarning={() => setRecentImport(undefined)} />
   else if (route.screen === 'settings') view = <Settings consent={consent.data} capabilities={caps.data}
     refresh={() => { consent.refresh(); caps.refresh(); project.refresh() }} />
-  else view = <NewChat key={projectId + ':' + (currentDraft?.revision ?? 0)} project={projectId}
-    projects={all} active={active} selectProject={changeProject} addFootage={importFootage}
+  else view = <NewChat key={projectId + ':' + (currentDraft?.revision ?? 0)} active={active} addFootage={importFootage}
     created={created} initialText={currentDraft?.text} initialSources={currentDraft?.sources} allowCloud={allowCloud} />
 
   return <ProcessingProvider projectSources={active?.videos.map(video => video.id) ?? []}>
