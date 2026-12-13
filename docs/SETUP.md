@@ -23,9 +23,10 @@ check requests the model list. The compatibility check requires separate
 approval for one possibly billed text-and-vision request with a generated
 image. It counts toward the workspace provider budget.
 
-After validation, select the evidence types to share. Restart the backend
-to apply new provider credentials or a changed model. Use the same catalog
-when restarting:
+Connect & Continue combines the approved compatibility check, sharing consent,
+and provider activation. The new configuration applies immediately. Detailed
+privacy and MCP settings are available separately in Settings. Launch the
+workspace as usual:
 
 ```powershell
 .\Start.ps1 -Catalog library

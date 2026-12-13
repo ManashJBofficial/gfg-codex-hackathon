@@ -7,7 +7,7 @@ import re
 from threading import Event
 
 from .config import ConfigurationError, encode, key
-from .conversations import Conversations, TurnChanged, conversation_row, coverage_snapshot, public_turn
+from .conversations import Conversations, HybridUnavailable, TurnChanged, conversation_row, coverage_snapshot, public_turn
 from .readiness import ScopeNotReady
 from .reasoner import ModelError
 from .telemetry import observe_progress
@@ -117,7 +117,12 @@ class ChatStreams:
                        (conversation, request_id, digest, encode(question), encode(retry_keys)))
             return None
 
-    async def start(self, project, conversation, question, retry, contract):
+    async def start(self, project, conversation, question, retry, contract, provider=None):
+        runtime = self.engine.providers
+        with runtime.scope() if provider is None else runtime.bind(provider):
+            return await self._start(project, conversation, question, retry, contract)
+
+    async def _start(self, project, conversation, question, retry, contract):
         identity = project, conversation, question["request_id"]
         async with self.admission:
             live = self.runs.get(identity)
@@ -133,7 +138,10 @@ class ChatStreams:
                 return live
             run = StreamRun()
             self.runs[identity] = run
-            run.task = asyncio.create_task(self._work(identity, question, run, contract))
+            loop = asyncio.get_running_loop()
+            work = self.engine.providers.job(
+                self._work_sync, identity, question, run, lambda name: loop.call_soon_threadsafe(run.phase, name), contract)
+            run.task = asyncio.create_task(self._work(identity, run, work))
             return run
 
     @staticmethod
@@ -142,11 +150,15 @@ class ChatStreams:
             return error_body("cancelled", "Generation stopped.")
         if isinstance(error, ScopeNotReady):
             return error_body("scope_not_ready", str(error), retryable=error.retryable)
+        if isinstance(error, HybridUnavailable):
+            return error_body("hybrid_unavailable", str(error))
         if isinstance(error, TurnChanged):
             return error_body("conflict", str(error))
         if isinstance(error, KeyError):
             return error_body("not_found", "This conversation or its evidence is no longer available.", retryable=False)
-        if isinstance(error, (ConfigurationError, ModelError)):
+        if isinstance(error, ConfigurationError):
+            return error_body("hybrid_unavailable", str(error))
+        if isinstance(error, ModelError):
             return error_body("provider_unavailable", "The model could not complete this request.")
         if isinstance(error, ValueError):
             return error_body("invalid_request", "The message could not be processed with this scope.", retryable=False)
@@ -158,7 +170,7 @@ class ChatStreams:
             with observe_progress(notify):
                 saved = Conversations(self.engine).send(
                     project, conversation, question["text"], question["anchor"], run.cancel,
-                    cloud=question["cloud"], require_ready=True, request_key=request_id, streaming=True)
+                    cloud=question["cloud"], require_ready=True, request_key=request_id, streaming=True, strict_cloud=True)
             # A legacy request may have committed the same key while this stream was waiting.
             with self.store.connect() as db:
                 db.execute("""UPDATE conversation_stream_request SET state='complete',error=NULL,updated=CURRENT_TIMESTAMP
@@ -176,11 +188,9 @@ class ChatStreams:
                            (state, detail["message"], conversation, request_id))
             return None, detail
 
-    async def _work(self, identity, question, run, contract):
-        loop = asyncio.get_running_loop()
+    async def _work(self, identity, run, work):
         try:
-            run.result, run.failed = await asyncio.to_thread(
-                self._work_sync, identity, question, run, lambda name: loop.call_soon_threadsafe(run.phase, name), contract)
+            run.result, run.failed = await asyncio.to_thread(work)
         except Exception:
             logging.getLogger(__name__).exception("Could not finalize conversation request %s.", identity[2])
             run.failed = error_body("internal_error", "The backend could not finalize this request.")

@@ -14,13 +14,21 @@ The [OpenAPI snapshot](api/openapi.json) describes request and response shapes.
 - `GET /api/system/setup` reports workspace progress, safe provider metadata,
   verification and restart status, sharing, and the effective reasoning default.
   `PUT /api/system/setup` saves progress, completion, and default preference.
-- `/api/system/setup/provider` saves the profile. Only the write request can
-  contain a key. `POST /api/system/setup/provider-test` requires explicit
-  network approval. Setting `approve_paid_inference` adds one synthetic
-  compatibility inference to the provider ledger.
+- `POST /api/system/setup/connect` requires explicit sharing authorization.
+  A new provider identity also requires `approve_paid_inference` for one
+  synthetic vision and structured response check. Successful connection
+  activates the provider for newly admitted requests. The response never
+  contains a credential.
+- `PUT /api/system/setup/provider` with `source: local` removes the managed
+  credential and restores local search. Existing configuration and model-test
+  routes remain available to earlier clients.
 - `/api/system/setup/privacy` applies disclosure choices independently of key
   storage. `/api/system/setup/diagnostics` checks the local installation.
   `/api/system/setup/mcp` manages the separate local stdio recipient grant.
+
+Persistent chat returns `hybrid_unavailable` when a hybrid turn cannot complete
+and would otherwise publish a local fallback. JSON responses use HTTP 503 and
+SSE sends an error event. The caller can retry or explicitly submit a local turn.
 
 ## Production workspace
 

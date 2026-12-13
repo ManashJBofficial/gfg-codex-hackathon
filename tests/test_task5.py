@@ -219,7 +219,7 @@ class Task5Tests(unittest.TestCase):
             if request.method == "GET":
                 return httpx.Response(200, json={"data": [{"id": "fixture-multimodal"}]})
             data = json.loads(request.content)
-            self.assertEqual(data["model"], "fixture-multimodal")
+            self.assertIn(data["model"], {"fixture-multimodal", "fixture-replacement"})
             self.assertEqual(data["response_format"]["type"], "json_schema")
             prompt = data["messages"][-1]["content"][0]["text"]
             if "AYF-17" in prompt:
@@ -241,7 +241,7 @@ class Task5Tests(unittest.TestCase):
                 candidates = json.loads(prompt.rsplit(" Evidence: ", 1)[1])
                 alias, row = next(iter(candidates.items()))
                 answer = dict(claims=[{"text": row["text"], "refs": [alias]}], uncertainty="", more=[])
-            return httpx.Response(200, json={"model": "fixture-multimodal-reported",
+            return httpx.Response(200, json={"model": data["model"] + "-reported",
                 "usage": {"prompt_tokens": 36, "completion_tokens": 10},
                 "choices": [{"finish_reason": "stop", "message": {"content": encode(answer)}}]})
 
@@ -280,25 +280,27 @@ class Task5Tests(unittest.TestCase):
                 self.assertEqual(client.put(root + "/privacy", json={"cloud": True}, headers=origin).status_code, 503)
                 self.assertEqual(client.post(root + "/provider-test", json={}, headers=origin).status_code, 503)
                 connect_test = {"authorize_network": True}
-                paid = connect_test | {"approve_paid_inference": True}
+                guided = {key: value for key, value in provider.items() if key != "api_key"}
+                guided |= {"authorize_sharing": True, "approve_paid_inference": True}
                 self.assertEqual(client.post(root + "/provider-test", json=connect_test, headers=origin).status_code, 503)
                 provider_mode["state"] = "unsupported"
                 self.assertTrue(client.post(root + "/provider-test", json=connect_test, headers=origin).json()["model_listed"])
-                self.assertEqual(client.post(root + "/provider-test", json=paid, headers=origin).status_code, 503)
+                self.assertEqual(client.post(root + "/connect", json=guided | {"approve_paid_inference": False},
+                                             headers=origin).status_code, 503)
+                self.assertEqual(client.get("/api/system/provider-usage").json()["attempts"], 0)
+                self.assertEqual(client.post(root + "/connect", json=guided, headers=origin).status_code, 503)
                 self.assertFalse(client.get(root).json()["provider"]["verified"])
                 provider_mode["state"] = "valid"
-                self.assertTrue(client.post(root + "/provider-test", json=paid, headers=origin).json()["compatible"])
+                activated = client.post(root + "/connect", json=guided, headers=origin)
+                self.assertEqual(activated.status_code, 200, activated.text)
+                self.assertFalse(activated.json()["provider"]["restart_required"])
+                self.assertEqual(activated.json()["provider"]["active_model"], "fixture-multimodal")
                 self.assertEqual(client.get("/api/system/provider-usage").json()["attempts"], 2)
-                privacy = client.put(root + "/privacy", json={"cloud": True, "transcripts": True}, headers=origin).json()
-                self.assertEqual(privacy["privacy"], ["context", "transcripts"])
-                client.put(root, json={"step": 5, "completed": True}, headers=origin).raise_for_status()
-                self.assertFalse(client.get(root).json()["default_cloud"])
+                self.assertEqual(activated.json()["privacy"], ["context", "transcripts", "frames"])
+                client.put(root, json={"step": 3, "completed": True}, headers=origin).raise_for_status()
+                self.assertTrue(client.get(root).json()["default_cloud"])
                 self.assertNotIn(secret.encode(), settings.database.read_bytes())
                 self.assertTrue(all(secret.encode() not in file.read_bytes() for file in self.root.glob("*.dpapi")))
-            with TestClient(create_app(settings), base_url="http://127.0.0.1") as client:
-                state = client.get(root).json()
-                self.assertTrue(state["default_cloud"])
-                self.assertFalse(state["provider"]["restart_required"])
                 route = f"/api/projects/{project}/conversations"
                 session = client.post(route, json={"name": "Setup acceptance", "scope": "video", "video_ids": [first]}).json()
                 request = dict(text="What is this recording about? Give me a brief overview.", request_id="setup-question")
@@ -310,15 +312,36 @@ class Task5Tests(unittest.TestCase):
                 streamed = client.post(route + "/" + session["id"] + "/messages/stream", json=request)
                 self.assertIn("event: complete", streamed.text)
                 self.assertIn("fixture-multimodal-reported", streamed.text)
+                provider_mode["state"] = "unsupported"
+                rejected = client.post(root + "/connect", json=guided | {"model": "fixture-replacement"}, headers=origin)
+                self.assertEqual(rejected.status_code, 503, rejected.text)
+                self.assertEqual(client.get(root).json()["provider"]["active_model"], "fixture-multimodal")
+                provider_mode["state"] = "valid"
+                swapped = client.post(root + "/connect", json=guided | {"model": "fixture-replacement"}, headers=origin)
+                self.assertEqual(swapped.status_code, 200, swapped.text)
+                self.assertEqual(swapped.json()["provider"]["active_model"], "fixture-replacement")
+                changed = client.post(route + "/" + session["id"] + "/messages/stream", json={
+                    "text": "What is this recording about?", "request_id": "setup-second-model"})
+                self.assertIn("event: complete", changed.text)
+                self.assertIn("fixture-replacement-reported", changed.text)
                 provider_mode["state"] = "failed"
                 fallback = client.post(route + "/" + session["id"] + "/messages", json={
                     "text": "Give me a short overview of this recording.", "cloud": True})
-                self.assertEqual(fallback.json()["assistant"]["execution"]["mode"], "local")
-                self.assertTrue(fallback.json()["assistant"]["execution"]["fallback"])
+                self.assertEqual(fallback.status_code, 503, fallback.text)
+                self.assertEqual(fallback.json()["error"]["code"], "hybrid_unavailable")
                 provider_mode["state"] = "auth"
                 auth = client.post(route + "/" + session["id"] + "/messages", json={
                     "text": "Summarize the footage with a brief timestamped guide.", "cloud": True})
-                self.assertIn("http_401", auth.json()["assistant"]["execution"]["fallback"])
+                self.assertIn("http_401", auth.json()["error"]["details"]["fallback"])
+                stream_failure = client.post(route + "/" + session["id"] + "/messages/stream", json={
+                    "text": "What is this recording about? Give me a brief high-level summary.",
+                    "cloud": True, "request_id": "setup-auth-failure"})
+                self.assertIn("hybrid_unavailable", stream_failure.text)
+                self.assertNotIn("event: complete", stream_failure.text)
+            with TestClient(create_app(settings), base_url="http://127.0.0.1") as client:
+                state = client.get(root).json()
+                self.assertTrue(state["default_cloud"])
+                self.assertEqual(state["provider"]["active_model"], "fixture-replacement")
                 client.put(root + "/privacy", json={"cloud": False}, headers=origin).raise_for_status()
                 self.assertFalse(client.get(root).json()["default_cloud"])
                 calls = len(network)
@@ -327,6 +350,27 @@ class Task5Tests(unittest.TestCase):
                 self.assertEqual(len(network), calls)
                 client.put(root + "/provider", json={"source": "local"}, headers=origin).raise_for_status()
                 self.assertEqual(list(self.root.glob("*.dpapi")), [])
+
+    def test_provider_change_drains_admitted_work_with_its_original_client(self):
+        from unittest.mock import Mock
+        from backend.provider_runtime import ProviderRuntime
+
+        before, after = Mock(), Mock()
+        runtime = ProviderRuntime("first-model", before)
+        with runtime.scope():
+            work = runtime.job(lambda: (runtime.active.settings, runtime.active.reasoner))
+            with patch("backend.provider_runtime.Reasoner", return_value=after):
+                runtime.replace("next-model", None)
+            before.close.assert_not_called()
+            self.assertEqual(runtime.active.settings, "first-model")
+        before.close.assert_not_called()
+        self.assertEqual(runtime.active.settings, "next-model")
+        self.assertIs(after.authorization_lock, before.authorization_lock)
+        self.assertEqual(work(), ("first-model", before))
+        before.close.assert_called_once()
+        after.close.assert_not_called()
+        runtime.close()
+        after.close.assert_called_once()
 
     def test_conversation_creation_retry_search_and_history_after_restart(self):
         settings = replace(self.settings("chat-url-recovery"), cloud_enabled=False, api_key="", decode_backend="cpu")

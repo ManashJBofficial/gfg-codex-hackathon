@@ -60,6 +60,28 @@ npm run build
 The build runs TypeScript checking and writes Vite assets to `frontend/dist`.
 `node_modules` and `dist` are ignored.
 
+## Setup and provider activation
+
+From the repository root, run the mocked provider and API lifecycle checks.
+They use temporary SQLite catalogs and make no billed inference requests.
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path .\tests).Path
+$env:VIDEO_CLOUD_ENABLED = '0'
+$env:VIDEO_SERVE_FRONTEND = '1'
+$env:ASKYOURFOOTAGE_PROJECT_BROWSER = '1'
+.\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_setup_provider_consent_restart_and_chat_attribution test_task5.Task5Tests.test_provider_change_drains_admitted_work_with_its_original_client -v
+```
+
+For visual acceptance, start the workspace and use **Settings → Reopen setup**.
+Check the four steps, then skip setup and verify that the composer opens in
+local mode. To perform live acceptance, explicitly approve the synthetic
+connection check, complete setup, then submit a hybrid question only if you
+also approve sharing evidence from that recording. Inspect the turn's
+execution metadata and the Settings usage ledger for the requested model,
+provider-reported model, and usage. Changing the provider, revoking sharing,
+and removing credentials take effect in the open session.
+
 ## Production workspace acceptance
 
 Run from the repository root in PowerShell. The following starts an isolated

@@ -13,7 +13,7 @@ export type SetupState = {
 }
 type Changed = () => void
 const endpoint = '/system/setup'
-const steps = ['Welcome', 'System check', 'AI configuration', 'Privacy', 'MCP', 'Complete']
+const steps = ['Welcome', 'System Check', 'Connect AI', 'Complete']
 
 export function Diagnostics() {
   const check = useResource<{ database_ready: boolean; ffmpeg: boolean; cpu_threads: number;
@@ -28,7 +28,8 @@ export function Diagnostics() {
     ['Backend', 'Connected'], ['Workspace database', database_ready ? 'Ready' : 'Unavailable'],
     ['FFmpeg and FFprobe', ffmpeg ? 'Available' : 'Missing'], ['CPU', cpu_threads ? cpu_threads + ' logical cores' : 'Unavailable'],
     ['GPU', gpu?.total_mib ? gpu.total_mib + ' MiB detected' : 'No compatible GPU reported'],
-    ...Object.entries(dependencies).map(([name, ready]): [string, string] => [name, ready ? 'Available' : 'Missing']),
+    ['Required dependencies', Object.values(dependencies).every(Boolean) ? 'Available' :
+      Object.keys(dependencies).filter(name => !dependencies[name]).join(', ') + ' missing'],
     ['Faster Whisper files', models.whisper_snapshot ? 'Found' : 'Missing'],
     ['CLIP cache directory', models.clip_cache_directory ? 'Found' : 'Missing'],
   ]
@@ -36,20 +37,28 @@ export function Diagnostics() {
     <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
 }
 
-export function ProviderSetup({ state, changed }: { state: SetupState; changed: Changed }) {
+export function ProviderSetup({ state, changed, onConnected }: {
+  state: SetupState; changed: Changed; onConnected?: Changed
+}) {
   const current = state.provider
-  const [source, setSource] = useState(current.source)
-  const [provider, setProvider] = useState(current.provider === 'llama.cpp' ? 'openai-compatible' : current.provider)
-  const [url, setUrl] = useState(current.provider === 'llama.cpp' ? '' : current.endpoint)
-  const [model, setModel] = useState(current.provider === 'llama.cpp' ? '' : current.model)
+  const preset = state.presets[0]
+  const [source, setSource] = useState<SourceMode>(() =>
+    (current.source === 'environment' && current.has_key) || !state.secure_storage ? 'environment' : 'managed')
+  const [provider, setProvider] = useState(current.provider === 'llama.cpp'
+    ? preset?.provider ?? 'openai-compatible' : current.provider)
+  const [url, setUrl] = useState(current.provider === 'llama.cpp' ? preset?.endpoint ?? '' : current.endpoint)
+  const [model, setModel] = useState(current.provider === 'llama.cpp' ? preset?.model ?? '' : current.model)
   const [secret, setSecret] = useState('')
-  const [models, setModels] = useState<string[]>([])
+  const [advanced, setAdvanced] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(false)
-  const editing = source !== current.source || (source === 'managed' && (
-    provider !== current.provider || url !== current.endpoint || model !== current.model || Boolean(secret)))
+  const sameEndpoint = source === current.source && provider === current.provider && url.trim() === current.endpoint
+  const alreadyChecked = current.verified && !secret && (
+    source === 'environment' ? current.source === source : sameEndpoint && model.trim() === current.model)
+  const savedKeyAvailable = sameEndpoint && current.has_key
+  const ready = source === 'environment' ? true : Boolean(url.trim() && model.trim() && (secret.trim() || savedKeyAvailable))
 
   async function perform(action: () => Promise<void>) {
     setBusy(true)
@@ -59,64 +68,69 @@ export function ProviderSetup({ state, changed }: { state: SetupState; changed: 
     catch (error) { setError(errorMessage(error)) }
     finally { setBusy(false) }
   }
-  function save() {
-    return perform(async () => {
-      await api(endpoint + '/provider', { source, provider, endpoint: url, model, api_key: secret || undefined }, 'PUT')
-      setSecret('')
-      setModels([])
-      changed()
-      setNotice('Provider settings saved. Compatibility and sharing are checked separately.')
-    })
-  }
-  function test(paid: boolean) {
+  function connect(approved: boolean) {
     setConfirm(false)
     return perform(async () => {
-      const result = await api<{models?: string[]; model_listed?: boolean; compatible?: boolean}>(endpoint + '/provider-test',
-        { authorize_network: true, approve_paid_inference: paid }, 'POST')
-      if (result.models) setModels(result.models)
-      setNotice(result.compatible ? 'Text, vision, and structured output passed.'
-        : result.model_listed ? 'Connection works. The model is listed.' : 'Connection works. The model was absent from the discovery list.')
+      const result = await api<SetupState>(endpoint + '/connect', {
+        source, provider, endpoint: url, model, api_key: secret.trim() || undefined,
+        authorize_sharing: true, approve_paid_inference: approved,
+      }, 'POST')
+      setSecret('')
       changed()
+      setNotice(result.provider.active_model + ' is connected.')
+      onConnected?.()
     })
   }
-  return <div className="setup-fields">
-    <Select label="Credential source" value={source} onChange={value => setSource(value as SourceMode)} options={[
-      { id: 'environment', name: 'Launcher environment' },
-      ...(state.secure_storage ? [{ id: 'managed', name: 'Configure provider' }] : []),
-      { id: 'local', name: 'Local only · remove saved key' },
-    ]} />
+  function remove() {
+    return perform(async () => {
+      await api(endpoint + '/provider', { source: 'local' }, 'PUT')
+      changed()
+      setSecret('')
+      setNotice('Saved credential removed. Local search is active.')
+    })
+  }
+  return <form className="setup-fields connect-fields" onSubmit={event => {
+    event.preventDefault()
+    if (ready && !busy) alreadyChecked ? void connect(false) : setConfirm(true)
+  }}>
     {source === 'managed' && <>
-      <Select label="Provider adapter" value={provider} onChange={value => {
+      <div className="connect-field"><span>Provider</span><Select label="Provider" value={provider} disabled={busy} onChange={value => {
         setProvider(value)
-        const preset = state.presets.find(item => item.provider === value)
-        setUrl(preset?.endpoint ?? '')
-        setModel(preset?.model ?? '')
+        const selected = state.presets.find(item => item.provider === value)
+        setUrl(selected?.endpoint ?? '')
+        setModel(selected?.model ?? '')
         setSecret('')
+        setAdvanced(!selected)
       }} options={[{ id: 'openai-compatible', name: 'OpenAI-compatible API' },
-        ...state.presets.map(item => ({ id: item.provider, name: item.provider === 'deepseek' ? 'DeepSeek' : item.provider }))]} />
-      <label>HTTPS base URL<input value={url} onChange={event => setUrl(event.target.value)} spellCheck={false} /></label>
-      <label>Model ID<input value={model} onChange={event => setModel(event.target.value)} spellCheck={false} /></label>
-      {!!models.length && <Select label="Discovered models" placeholder="Select a discovered model" value={models.includes(model) ? model : ''}
-        options={models.map(id => ({ id, name: id }))} onChange={setModel} />}
-      <label>API key<input type="password" autoComplete="off" value={secret} onChange={event => setSecret(event.target.value)}
-        placeholder={current.has_key && current.source === 'managed' ? 'Enter only to replace the saved key' : 'Enter provider key'} /></label>
+        ...state.presets.map(item => ({ id: item.provider, name: item.provider === 'deepseek' ? 'DeepSeek' : item.provider }))]} /></div>
+      <label className="connect-field">API key<input type="password" autoComplete="off" disabled={busy} value={secret}
+        onChange={event => setSecret(event.target.value)} placeholder={savedKeyAvailable ? 'Saved key · enter only to replace' : 'Enter provider key'} /></label>
+      <label className="connect-field">Model<input value={model} disabled={busy}
+        readOnly={state.presets.some(item => item.provider === provider)} onChange={event => setModel(event.target.value)} spellCheck={false} /></label>
     </>}
-    {source === 'environment' && <p className="studio-muted">{current.provider} · {current.model}</p>}
-    <div className="row wrap">
-      <button className="studio-button primary" type="button" disabled={busy || !editing} onClick={() => void save()}>Save provider</button>
-      <button className="studio-button" type="button" disabled={busy || editing || !current.has_key}
-        onClick={() => void test(false)}>Check connection</button>
-      <button className="studio-button" type="button" disabled={busy || editing || !current.has_key}
-        onClick={() => setConfirm(true)}>Verify model capabilities</button>
-    </div>
+    {source === 'environment' && <p className="studio-muted">Using the provider configured by your launcher.</p>}
+    <details className="connect-advanced" open={advanced} onToggle={event => setAdvanced(event.currentTarget.open)}>
+      <summary>Advanced configuration</summary>
+      <div className="setup-fields">
+        {source === 'managed' && !state.presets.some(item => item.provider === provider) &&
+          <label className="connect-field">HTTPS base URL<input value={url} disabled={busy}
+            onChange={event => setUrl(event.target.value)} spellCheck={false} placeholder="https://provider.example/v1" /></label>}
+        {state.secure_storage && <Checkbox checked={source === 'environment'}
+          onChange={value => setSource(value ? 'environment' : 'managed')}>Use launcher configuration</Checkbox>}
+      </div>
+    </details>
+    <p className="connect-disclosure"><Icon name="shield" size={16} /><span>Connecting authorizes relevant transcript excerpts and sampled frames for reasoning. Original recordings stay on this device. You can revoke sharing in Settings.</span></p>
     <Problem message={error || current.problem} />
-    {(busy || notice) && <p role="status" className="workspace-note">{busy ? 'Working…' : notice}</p>}
-    {current.restart_required && <p className="workspace-note">Restart the backend to apply the saved provider. Active model: {current.active_model}.</p>}
-    <p className="workspace-note">{current.verified ? 'This model passed the compatibility check.' : 'Hybrid chat defaults require a verified model.'}</p>
+    {(busy || notice) && <p role="status" className="workspace-note">{busy ? 'Checking text, image understanding and answer format…' : notice}</p>}
+    <div className="row wrap connect-actions">
+      <button className="studio-button primary" type="submit" disabled={busy || !ready}>{onConnected ? 'Connect & Continue' : 'Connect provider'}</button>
+      {!onConnected && current.source !== 'local' && <button type="button" className="studio-button"
+        disabled={busy} onClick={() => void remove()}>Remove credentials</button>}
+    </div>
     {confirm && <Confirm title="Authorize one synthetic provider request?"
-      message="This sends a generated color swatch and a short test string to the configured provider. It can incur a charge. No recording-derived information is included."
-      action="Run paid capability check" onClose={() => setConfirm(false)} onAccept={() => void test(true)} />}
-  </div>
+      message="We’ll send a generated image and test text to verify model compatibility. This single request may incur a charge. It uses no footage or transcripts."
+      action="Approve test & connect" onClose={() => setConfirm(false)} onAccept={() => void connect(true)} />}
+  </form>
 }
 
 export function PrivacySetup({ state, changed }: { state: SetupState; changed: Changed }) {
@@ -199,19 +213,20 @@ export function MCPSetup({ projects }: { projects: Project[] }) {
   </div>
 }
 
-export function Setup({ state, error, retry, projects, close, changed, reopening }: {
-  state?: SetupState; error?: string; retry: Changed; projects: Project[]; close: Changed; changed: Changed; reopening: boolean
+export function Setup({ state, error, retry, close, changed, reopening }: {
+  state?: SetupState; error?: string; retry: Changed; close: Changed; changed: Changed; reopening: boolean
 }) {
-  const [step, setStep] = useState(reopening ? 0 : state?.step ?? 0)
+  const lastStep = Math.min(state?.step ?? 0, state?.provider.has_key && !state.provider.verified ? 2 : 3)
+  const [step, setStep] = useState(reopening ? 0 : lastStep)
   const [problem, setProblem] = useState('')
   const [busy, setBusy] = useState(false)
-  async function go(next: number, complete = false, local = false) {
+  async function go(next: number, complete = false, choice?: 'local' | 'auto') {
     if (!state || busy) return
     setBusy(true)
     setProblem('')
     try {
       await api(endpoint, { step: next, completed: complete || state.completed,
-        default_mode: local ? 'local' : state.default_mode }, 'PUT')
+        default_mode: choice ?? state.default_mode }, 'PUT')
       changed()
       setStep(next)
       if (complete) close()
@@ -219,41 +234,34 @@ export function Setup({ state, error, retry, projects, close, changed, reopening
     finally { setBusy(false) }
   }
   return <main className="studio setup-shell">
-    <aside className="setup-rail">
+    <header className="setup-rail">
       <div className="row setup-brand"><span className="studio-mark"><Icon name="play" size={19} /></span>AskYourFootage</div>
       <ol>{steps.map((name, i) => <li key={name} aria-current={i === step ? 'step' : undefined}>
         <span>{i < step ? <Icon name="check" size={14} /> : i + 1}</span>{name}
       </li>)}</ol>
-      <p>Your footage stays on your machine.</p>
-    </aside>
+    </header>
     <section className="setup-main">
       <div className="setup-card">
-        <header><p className="setup-step">{steps[step]}</p>
-          <h1>{['A workspace for your footage', 'Check this machine', 'Connect a reasoning provider',
-            'Choose what to share', 'Connect an MCP client', 'Your workspace is ready'][step]}</h1>
+        <header>
+          <h1>{['A workspace for your footage', 'Check this machine', 'Connect AI', 'Your workspace is ready'][step]}</h1>
         </header>
         {!state ? error ? <><Problem message={error} /><button className="studio-button" onClick={retry}>Retry connecting</button></>
           : <SkeletonRows label="Connecting to the workspace" /> : <>
           {step === 0 && <p className="studio-muted">Search your recordings, ask questions, and jump to the evidence. Local search works without a provider. Hybrid reasoning can synthesize indexed context with your permission.</p>}
           {step === 1 && <Diagnostics />}
-          {step === 2 && <ProviderSetup state={state} changed={changed} />}
-          {step === 3 && <PrivacySetup key={String(state.provider.verified)} state={state} changed={changed} />}
-          {step === 4 && <MCPSetup projects={projects} />}
-          {step === 5 && <dl className="setup-checks">
-            <div><dt>Configured model</dt><dd>{state.provider.has_key ? state.provider.model : 'Local search'}</dd></div>
-            <div><dt>Compatibility</dt><dd>{state.provider.verified ? 'Verified' : 'No verified cloud model'}</dd></div>
-            <div><dt>Sharing</dt><dd>{state.privacy.join(', ') || 'Private to this device'}</dd></div>
-            <div><dt>Active default</dt><dd>{state.default_cloud ? 'Hybrid reasoning' : 'Local search'}</dd></div>
-            {state.provider.restart_required && <div><dt>Saved provider</dt><dd>Restart required</dd></div>}
+          {step === 2 && <ProviderSetup state={state} changed={changed} onConnected={() => void go(3, false, 'auto')} />}
+          {step === 3 && <dl className="setup-checks">
+            <div><dt>Chat mode</dt><dd>{state.provider.verified && !state.provider.restart_required && state.privacy.includes('context')
+              ? 'Hybrid reasoning' : 'Local search'}</dd></div>
+            {state.provider.verified && !state.provider.restart_required && <div><dt>Active model</dt><dd>{state.provider.active_model}</dd></div>}
           </dl>}
           <Problem message={problem} />
           <footer className="row wrap setup-footer">
             {step > 0 && <button className="studio-button" type="button" disabled={busy} onClick={() => void go(step - 1)}>Back</button>}
-            {step < 5 && <button className="studio-button" type="button" disabled={busy}
-              onClick={() => void go(5, true, true)}>Skip setup and use local search</button>}
-            <button className="studio-button primary" type="button" disabled={busy} onClick={() => void go(Math.min(step + 1, 5), step === 5)}>
-              {step === 5 ? 'Open workspace' : 'Continue'}
-            </button>
+            {step < 3 && <button className="studio-button setup-skip" type="button" disabled={busy}
+              onClick={() => void go(3, true, 'local')}>Skip setup and use local search</button>}
+            {step !== 2 && <button className="studio-button primary" type="button" disabled={busy}
+              onClick={() => void go(Math.min(step + 1, 3), step === 3)}>{step === 3 ? 'Open workspace' : 'Continue'}</button>}
           </footer>
         </>}
       </div>

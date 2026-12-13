@@ -37,6 +37,7 @@ try {
   await page.goto(new URL('/#/chat/' + fixture, origin).href)
   await page.getByRole('heading', { name: 'A workspace for your footage' }).waitFor()
   assert.equal(await sidebar.count(), 0)
+  assert.equal(await page.locator('.setup-rail li').count(), 4)
   if (process.env.ASKYOURFOOTAGE_SETUP_SCREENSHOT) {
     await page.screenshot({ path: process.env.ASKYOURFOOTAGE_SETUP_SCREENSHOT })
   }

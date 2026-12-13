@@ -46,8 +46,9 @@ export function App() {
     context: allowCloudContext,
     transcripts: allowCloud,
     defaultCloud: Boolean(setup.data?.default_cloud),
+    needsConnection: Boolean(setup.data?.provider.has_key && !allowCloudContext),
     unavailable: !caps.data || !consent.data ? 'Cloud availability is being checked.'
-      : !consent.data.cloud_enabled ? 'This backend is running in local mode. Launch it with a configured cloud provider to enable cloud reasoning.'
+      : !consent.data.cloud_enabled ? 'Connect and verify a provider in Settings to enable hybrid reasoning.'
         : !caps.data.credentials_configured ? 'The configured cloud provider has no credentials.'
           : !providerReady ? 'Verify and apply the configured model in Settings.'
             : 'Allow indexed context sharing in Settings to enable cloud reasoning.',
@@ -171,7 +172,7 @@ export function App() {
 
   if (showSetup || (setup.status !== 404 && !setup.data?.completed)) {
     return <Setup key={showSetup ? 'reopen' : setup.data ? 'first' : 'connecting'} state={setup.data}
-      error={setup.error} retry={refreshSetup} projects={all} changed={refreshSetup} reopening={showSetup}
+      error={setup.error} retry={refreshSetup} changed={refreshSetup} reopening={showSetup}
       close={() => { setShowSetup(false); navigate({ screen: 'chat', project: projectId }, true) }} />
   }
   return <ProcessingProvider projectSources={active?.videos.map(video => video.id) ?? []} invalidation={processingInvalidation}>

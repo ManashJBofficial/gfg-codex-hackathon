@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import os
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, nullcontext
 from datetime import date
 from threading import Event, Lock
 from mimetypes import guess_type
@@ -24,7 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .config import ConfigurationError, DEEPSEEK_MODEL, DEEPSEEK_URL, DIST_ROOT, ROOT, Settings, key
 from .contracts import (AnswerEnvelope, Chapters, ErrorEnvelope, KnowledgeSnapshot, LibraryPage,
                         Processing, Readiness, SourceSummary, TranscriptPage, answer_contract, processing)
-from .conversations import Conversations, TurnChanged
+from .conversations import Conversations, HybridUnavailable, TurnChanged
 from .chat_streams import ChatStreams
 from . import credential_vault, setup_mcp, setup_profile
 from .conversational import converse
@@ -284,6 +284,11 @@ class SetupProbe(BaseModel):
     approve_paid_inference: bool = False
 
 
+class SetupConnect(SetupProvider):
+    authorize_sharing: bool = False
+    approve_paid_inference: bool = False
+
+
 class SetupPrivacy(BaseModel):
     cloud: bool
     transcripts: bool = False
@@ -357,8 +362,13 @@ def create_app(settings=None):
         # Vite forwards the browser-facing Host, including its port. Direct
         # browser requests from a different origin still require the same-origin proxy.
         allowed = origin is None or has_own_origin(request)
-        response = (failure(request, 403, "forbidden", "This application is available to local browser origins.")
-                    if cross_site or not allowed else await call_next(request))
+        runtime = getattr(getattr(request.app.state, "engine", None), "providers", None)
+        changes_provider = request.method in {"PUT", "POST"} and request.url.path in {
+            "/api/system/setup/provider", "/api/system/setup/provider-test", "/api/system/setup/connect",
+        }
+        with runtime.scope() if runtime and not changes_provider else nullcontext():
+            response = (failure(request, 403, "forbidden", "This application is available to local browser origins.")
+                        if cross_site or not allowed else await call_next(request))
         response.headers["X-Request-ID"] = request.state.request_id
         return response
 
@@ -395,6 +405,10 @@ def create_app(settings=None):
     @app.exception_handler(SourceChangedError)
     async def changed_source(request, error):
         return failure(request, 409, "source_changed", str(error))
+
+    @app.exception_handler(HybridUnavailable)
+    async def hybrid_unavailable(request, error):
+        return failure(request, 503, "hybrid_unavailable", str(error), details=error.execution, retryable=True)
 
     @app.exception_handler(ConfigurationError)
     @app.exception_handler(ModelError)
@@ -487,7 +501,19 @@ def create_app(settings=None):
     def save_setup_provider(body: SetupProvider, request: Request):
         require_own_origin(request, browser_only=True)
         with setup_lock:
-            setup_profile.save_profile(engine(request), body)
+            local = engine(request)
+            setup_profile.save_profile(local, body)
+            if body.source != "managed":
+                setup_profile.apply_profile(local, request.app.state.environment)
+        return setup_state(request)
+
+    @app.post("/api/system/setup/connect")
+    def connect_setup_provider(body: SetupConnect, request: Request):
+        require_own_origin(request, browser_only=True)
+        if not body.authorize_sharing:
+            raise ConfigurationError("Explicitly authorize sharing transcript excerpts and sampled frames to connect AI.")
+        with setup_lock:
+            setup_profile.connect_profile(engine(request), request.app.state.environment, body, body.approve_paid_inference)
         return setup_state(request)
 
     @app.post("/api/system/setup/provider-test")
@@ -508,6 +534,7 @@ def create_app(settings=None):
                 probe.close()
             if result.get("compatible"):
                 setup_profile.mark_verified(local.store, row, candidate)
+                setup_profile.apply_profile(local, request.app.state.environment)
         return result
 
     @app.put("/api/system/setup/privacy")
@@ -779,9 +806,9 @@ def create_app(settings=None):
         cancelled = Event()
         local = engine(request)
         cloud = setup_profile.default_for_scope(local, project_id, ids or None, body.include_transcripts) if body.cloud is None else body.cloud
-        work = asyncio.create_task(asyncio.to_thread(
+        work = asyncio.create_task(asyncio.to_thread(local.providers.job(
             converse, local, project_id, ids or None, query, body.include_transcripts,
-            cloud, cancelled, persist=not body.read_only, require_ready=True))
+            cloud, cancelled, persist=not body.read_only, require_ready=True)))
         try:
             while not work.done():
                 if await request.is_disconnected():
@@ -867,8 +894,8 @@ def create_app(settings=None):
         sessions = Conversations(local)
         cloud = (setup_profile.default_for_scope(local, project_id, conversation=conversation_id, request_id=body.request_id)
                  if body.cloud is None else body.cloud)
-        work = asyncio.create_task(asyncio.to_thread(sessions.send, project_id, conversation_id, text, anchor,
-                                                     cancelled, cloud=cloud, require_ready=True, request_key=body.request_id))
+        work = asyncio.create_task(asyncio.to_thread(local.providers.job(sessions.send, project_id, conversation_id, text,
+             anchor, cancelled, cloud=cloud, require_ready=True, request_key=body.request_id, strict_cloud=True)))
         try:
             while not work.done():
                 if await request.is_disconnected():
@@ -894,7 +921,8 @@ def create_app(settings=None):
         def contract(result):
             return contracted(request, result, result["scope_source_ids"], project=project_id, conversation=conversation_id)
 
-        run = await asyncio.shield(streams.start(project_id, conversation_id, question, body.retry_id, contract))
+        provider = engine(request).providers.retain()
+        run = await asyncio.shield(streams.start(project_id, conversation_id, question, body.retry_id, contract, provider))
         return StreamingResponse(streams.events(run, body.request_id), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 

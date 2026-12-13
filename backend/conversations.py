@@ -31,6 +31,33 @@ class TurnChanged(RuntimeError):
     pass
 
 
+class HybridUnavailable(RuntimeError):
+    def __init__(self, execution):
+        self.execution = execution
+        reasons = execution.get("fallback") or []
+        explanations = {
+            "http_401": "The provider rejected the API key.",
+            "http_403": "The provider denied access to this model.",
+            "http_402": "The provider reports insufficient balance.",
+            "http_404": "The provider endpoint or configured model was not found.",
+            "authorization": "Sharing permissions do not cover this request.",
+            "local_mode": "Cloud reasoning is disabled.",
+            "provider_configuration": "There is no active cloud provider.",
+            "provider_timeout": "The provider timed out.",
+            "deadline": "The hybrid request exceeded its deadline.",
+            "rate_limit": "The provider rate limited the request.",
+            "budget_exhausted": "The workspace provider budget is exhausted.",
+            "provider_transport": "The provider is unavailable.",
+            "citation_validation": "The model did not return valid supporting evidence.",
+            "malformed_output": "The model returned an incompatible response.",
+        }
+        reason = next((explanations[code] for code in reversed(reasons) if code in explanations), None)
+        if not reason:
+            reason = ("The provider is unavailable." if any(code.startswith("http_5") for code in reasons)
+                      else "Hybrid reasoning could not produce a supported answer.")
+        super().__init__(reason + " Retry hybrid reasoning or choose Local search.")
+
+
 def scope_ids(scope, ids):
     unique = list(dict.fromkeys(ids))
     if (scope == "project" and unique or scope == "video" and len(unique) != 1
@@ -529,14 +556,14 @@ class Conversations:
                                next_before=rows[limit-1]["turn"] if len(rows) > limit else None)
 
     def send(self, project, conversation, text, anchor, cancelled, *, cloud=False, require_ready=False,
-             request_key=None, streaming=False):
+             request_key=None, streaming=False, strict_cloud=False):
         if request_key is not None:
             lock = self.engine.query_locks[hash(conversation) % len(self.engine.query_locks)]
             with lock:
-                return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, request_key, streaming)
-        return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, None, streaming)
+                return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, request_key, streaming, strict_cloud)
+        return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, None, streaming, strict_cloud)
 
-    def _send(self, project, conversation, text, anchor, cancelled, cloud, require_ready, request_key, streaming):
+    def _send(self, project, conversation, text, anchor, cancelled, cloud, require_ready, request_key, streaming, strict_cloud):
         from .conversational import FOLLOWUP, UNRESOLVED_SUBJECT, converse
         from .production_planning import global_event_request
 
@@ -619,6 +646,9 @@ class Conversations:
         else:
             result = converse(self.engine, project, convo["video_ids"] or None, text, convo["include_speech"],
                               cloud, cancelled, focus=focus, observe_validation=checks.append, require_ready=require_ready)
+            if (strict_cloud and cloud and result.get("outcome") != "clarification_required"
+                    and (execution := result.get("execution")) and execution["mode"] == "local"):
+                raise HybridUnavailable(execution)
             message, items, links, mode = result["answer"], result["findings"], [], result["mode"]
             extras = {key: result[key] for key in ("ranges", "notice", "uncertainty", "attempts",
                                                   "provider_usage", "elapsed_seconds", "failures",

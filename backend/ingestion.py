@@ -375,6 +375,10 @@ class Ingestion:
         self.audio(source)
 
     def run(self, source_id):
+        with self.engine.providers.scope():
+            return self._run(source_id)
+
+    def _run(self, source_id):
         source = self.store.source(source_id)
         assert_original(source)
         self.stage(source_id, "media", "ready")
@@ -408,11 +412,11 @@ class Ingestion:
         source_id = source["id"]
         with self.store.connect() as db:
             rule = db.execute("SELECT reasoning FROM ingestion_job WHERE source=?", (source_id,)).fetchone()[0]
-        if not self.settings.ingest_reasoning or rule == 0:
+        if not self.engine.settings.ingest_reasoning or rule == 0:
             for name in ("semantic", "overview", "discovery"):
                 self.stage(source_id, name, "disabled", "Automatic reasoning is disabled.")
             return "local_only"
-        if self.settings.cloud and not self.settings.cloud_enabled:
+        if self.engine.settings.cloud and not self.engine.settings.cloud_enabled:
             for name in ("semantic", "overview", "discovery"):
                 self.stage(source_id, name, "disabled", "External reasoning is disabled in local mode.")
             return "local_only"

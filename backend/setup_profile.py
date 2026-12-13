@@ -39,12 +39,13 @@ def verified(record, settings):
     return bool(record["verified_identity"] and record["verified_identity"] == identity(settings))
 
 
-def model_settings(environment, profile):
+def model_settings(environment, profile, secret=None):
     if not profile or profile["source"] == "environment":
         return environment
     if profile["source"] == "local":
         return replace(environment, cloud_enabled=False, cloud_modalities=(), api_key="", ingest_reasoning=False)
-    secret = vault.read(profile["credential_id"])
+    if secret is None:
+        secret = vault.read(profile["credential_id"])
     return replace(environment, provider=profile["provider"], reasoner_url=profile["endpoint"],
                    reasoner_model=profile["model"], reasoner_version=profile["version"],
                    api_key=secret, cloud_enabled=True, cloud_modalities=(), ingest_reasoning=False,
@@ -79,8 +80,7 @@ def validate_endpoint(endpoint):
         raise ConfigurationError("Use a public HTTPS provider base URL without credentials, queries or fragments.") from None
 
 
-def save_profile(engine, body):
-    old = profile_metadata(read(engine.store))
+def prepare_profile(old, body):
     fresh_id = None
     if body.source == "managed":
         endpoint = (body.endpoint or "").strip().rstrip("/")
@@ -101,28 +101,68 @@ def save_profile(engine, body):
                        credential_id=fresh_id or old["credential_id"])
     else:
         profile = {"source": body.source}
-    if profile == old:
+    secret = body.api_key.get_secret_value().strip() if fresh_id else None
+    return profile, secret
+
+
+def write_profile(engine, old, profile, secret=None, *, connection=None):
+    if profile == old and connection is None:
         return
+    fresh_id = profile.get("credential_id") if secret is not None else None
     if fresh_id:
-        vault.save(fresh_id, body.api_key.get_secret_value().strip())
+        vault.save(fresh_id, secret)
     try:
         with engine.reasoner.authorization_lock, engine.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("""INSERT INTO application_setup(slot,provider_profile) VALUES(1,?)
+            stamp = identity(connection) if connection else None
+            db.execute("""INSERT INTO application_setup(slot,provider_profile,verified_identity) VALUES(1,?,?)
                           ON CONFLICT(slot) DO UPDATE SET provider_profile=excluded.provider_profile,
-                          verified_identity=NULL,default_mode=CASE WHEN ? THEN 'auto' ELSE default_mode END""",
-                       (encode(profile), body.source != "local"))
-            # A saved replacement or removal blocks old credentials for newly admitted requests.
-            if engine.settings.cloud:
-                db.execute("""INSERT OR REPLACE INTO workspace_cloud_consent VALUES (1,?,?,?,?, '[]')""",
-                           (engine.settings.provider, engine.settings.reasoner_url.rstrip("/"),
-                            engine.settings.reasoner_model, engine.settings.reasoner_version))
+                          verified_identity=excluded.verified_identity,
+                          default_mode=CASE WHEN ? THEN 'auto' ELSE default_mode END""",
+                       (encode(profile), stamp, profile["source"] != "local"))
+            recipient = connection or engine.settings
+            if recipient.cloud:
+                modalities = ["context", "transcripts", "frames"] if connection else []
+                db.execute("""INSERT OR REPLACE INTO workspace_cloud_consent VALUES (1,?,?,?,?,?)""",
+                           (recipient.provider, recipient.reasoner_url.rstrip("/"), recipient.reasoner_model,
+                            recipient.reasoner_version, encode(modalities)))
     except Exception:
         if fresh_id:
             vault.remove(fresh_id)
         raise
     if old.get("credential_id") != profile.get("credential_id"):
         vault.remove(old.get("credential_id"))
+
+
+def save_profile(engine, body):
+    old = profile_metadata(read(engine.store))
+    profile, secret = prepare_profile(old, body)
+    write_profile(engine, old, profile, secret)
+
+
+def connect_profile(engine, environment, body, approve_paid):
+    from .reasoner import Reasoner
+
+    record = read(engine.store)
+    old = profile_metadata(record)
+    profile, secret = prepare_profile(old, body)
+    candidate = model_settings(environment, profile, secret)
+    if not candidate.cloud_enabled or not candidate.api_key:
+        raise ConfigurationError("Enable the external provider and supply its API key.")
+    if not verified(record, candidate):
+        if not approve_paid:
+            raise ConfigurationError("Approve one potentially billed synthetic compatibility check to connect this model.")
+        probe = Reasoner(candidate, engine.store)
+        try:
+            probe.setup_probe(True)
+        finally:
+            probe.close()
+    write_profile(engine, old, profile, secret, connection=candidate)
+    apply_profile(engine, environment)
+
+
+def apply_profile(engine, environment):
+    engine.providers.replace(startup_settings(environment, read(engine.store)), engine.store)
 
 
 def mark_verified(store, record, candidate):

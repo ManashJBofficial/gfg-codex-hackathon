@@ -10,6 +10,7 @@ import { chatReadiness, useProcessing } from './processingState'
 import { ExplorerSplit } from './ExplorerSplit'
 import { VideoWorkspace } from './VideoWorkspace'
 import { projectLabel } from './ProjectEditor'
+import { page } from './route'
 
 const prompts = [
   { label: 'Find key moments', prompt: 'Find three distinct turning points and cite the evidence for each.' },
@@ -106,6 +107,9 @@ export function NewChat({ active, addFootage, created, onChange, initialText = '
           onRemove={id => setIds(values => values.filter(value => value !== id))} />}
       </Composer>
       <Problem message={error} />
+      {cloudAccess?.needsConnection && <p className="workspace-note">
+        Finish connecting your saved provider in <a className="scope-link" href={page('settings', active.id)}>Settings</a>.
+      </p>}
       {pending && !busy && <div className="chat-readiness">
         <Problem message={pending.error || 'Conversation creation was interrupted.'} />
         <div className="row wrap">

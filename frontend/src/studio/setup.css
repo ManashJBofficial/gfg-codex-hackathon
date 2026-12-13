@@ -1,31 +1,38 @@
-.studio.setup-shell { display: grid; min-height: 100dvh; grid-template-columns: minmax(220px, 25%) 1fr; color: var(--text); }
-.setup-rail { display: flex; flex-direction: column; gap: 48px; padding: 40px clamp(24px, 4vw, 60px);
-  border-right: 1px solid var(--line); background: var(--surface); }
-.setup-brand { font-size: 16px; font-weight: 620; }
-.setup-rail ol { display: grid; gap: 4px; list-style: none; margin: 0; padding: 0; }
-.setup-rail li { display: flex; gap: 12px; align-items: center; color: var(--muted); padding: 8px 0; }
-.setup-rail li > span { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--line);
+.studio.setup-shell { display: block; min-height: 100dvh; color: var(--text); }
+.setup-rail { max-width: 1100px; margin-inline: auto; display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: space-between; gap: 18px 28px; padding: 26px clamp(20px, 4vw, 48px); border-bottom: 1px solid var(--line); }
+.setup-brand { font-size: 15px; font-weight: 620; }
+.setup-rail ol { display: flex; flex-wrap: wrap; gap: 10px 20px; list-style: none; margin: 0; padding: 0; }
+.setup-rail li { display: flex; gap: 7px; align-items: center; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.setup-rail li > span { display: grid; place-items: center; width: 21px; height: 21px; border: 1px solid var(--line);
   border-radius: 50%; font-size: 11px; }
 .setup-rail li[aria-current="step"] { color: var(--text); font-weight: 620; }
 .setup-rail li[aria-current="step"] > span { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.setup-rail > p { margin-top: auto; color: var(--muted); font-size: 13px; }
-.setup-main { padding: clamp(42px, 10vh, 100px) clamp(24px, 7vw, 100px); }
-.setup-card { display: grid; max-width: 610px; margin-inline: auto; gap: 22px; }
-.setup-card h1 { font-size: clamp(28px, 4vw, 42px); line-height: 1.12; letter-spacing: -.035em; }
-.setup-step { color: var(--accent); font-size: 13px; margin-bottom: 8px; }
-.setup-card .studio-muted { line-height: 1.6; max-width: 60ch; }
-.setup-footer { padding-top: 16px; border-top: 1px solid var(--line); }
+.setup-main { padding: clamp(36px, 9vh, 88px) 22px 40px; }
+.setup-card { display: grid; max-width: 500px; margin-inline: auto; gap: 19px; }
+.setup-card h1 { font-size: clamp(26px, 4vw, 34px); line-height: 1.16; letter-spacing: -.03em; }
+.setup-card .studio-muted { line-height: 1.6; max-width: 55ch; }
+.setup-footer { padding-top: 13px; border-top: 1px solid var(--line); }
 .setup-footer > .primary:last-child { margin-left: auto; }
+.setup-footer .setup-skip { background: transparent; border-color: transparent; color: var(--muted); padding-inline: 4px; }
 .setup-fields { display: grid; justify-items: start; gap: 12px; }
-.setup-fields > label:not(.studio-check) { width: min(100%, 460px); display: grid; gap: 5px; }
+.connect-fields { width: min(100%, 480px); }
+.connect-field { display: grid; gap: 6px; width: 100%; font-size: 13px; color: var(--text); }
+.connect-field > .studio-select, .connect-field > input { width: 100%; min-height: 39px; }
+.connect-advanced { width: 100%; border-top: 1px solid var(--line); padding-top: 9px; }
+.connect-advanced summary { color: var(--muted); cursor: pointer; font-size: 13px; padding-block: 4px; }
+.connect-advanced > div { margin-top: 9px; }
+.connect-disclosure { display: flex; align-items: flex-start; gap: 8px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.connect-disclosure > svg { flex: none; color: var(--accent); margin-top: 2px; }
+.connect-actions { width: 100%; }
 .setup-checks { width: 100%; margin: 0; }
 .setup-checks > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 20px; padding: 10px 0;
   border-bottom: 1px solid var(--line); }
 .setup-checks dd { margin: 0; color: var(--muted); }
 .setup-config { padding: 10px; max-width: min(580px, 80vw); overflow: auto; border: 1px solid var(--line); }
 .setup-mcp-recordings { display: grid; gap: 6px; max-height: 150px; overflow: auto; }
-@media (max-width: 670px) {
-  .studio.setup-shell { grid-template-columns: minmax(0,1fr); }
-  .setup-rail { padding: 16px 24px; gap: 0; border-right: 0; border-bottom: 1px solid var(--line); }
-  .setup-rail ol, .setup-rail > p { display: none; }
+@media (max-width: 570px) {
+  .setup-rail ol { width: 100%; gap: 9px 12px; }
+  .setup-rail li { gap: 4px; font-size: 11px; }
+  .setup-rail li > span { width: 17px; height: 17px; }
 }

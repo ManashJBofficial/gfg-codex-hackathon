@@ -23,6 +23,7 @@ from PIL import Image
 from src.pipeline import prefetched
 from .query import claim_text, investigate
 from .reasoner import ModelError, Reasoner
+from .provider_runtime import ProviderRuntime
 from .store import Store, cache_semantic_evidence, db_asset, revise, save_frames
 from .temporal_sampling import indexed_selection
 
@@ -37,7 +38,6 @@ class SourceChangedError(ValueError):
 
 class Engine:
     def __init__(self, settings, encoder=None, reasoner=None):
-        self.settings = settings
         self.store = Store(settings.database)
         if settings.cloud_modalities:
             self.store.set_workspace_cloud_consent(settings, seed=True)
@@ -45,7 +45,7 @@ class Engine:
         self.project_knowledge = ProjectKnowledge(self.store)
         resources = IngestionResources.choose(settings)
         self.encoder = encoder or ClipEncoder(settings.clip_cache, resources.clip_batch, resources.clip_device)
-        self.reasoner = reasoner or Reasoner(settings, self.store)
+        self.providers = ProviderRuntime(settings, reasoner or Reasoner(settings, self.store))
         self.stop = Event()
         self.guard = RLock()
         self.worker = ThreadPoolExecutor(max_workers=2, thread_name_prefix="video-index")
@@ -76,7 +76,30 @@ class Engine:
         self.stop.set()
         self.ingestion.close()
         self.worker.shutdown(wait=True, cancel_futures=True)
-        self.reasoner.close()
+        self.providers.close()
+
+    @property
+    def settings(self):
+        return self.providers.active.settings
+
+    @property
+    def reasoner(self):
+        return self.providers.active.reasoner
+
+    def _provider_job(self, callback, *args):
+        provider = self.providers.retain()
+
+        def run():
+            with self.providers.bind(provider):
+                return callback(*args)
+
+        try:
+            future = self.worker.submit(run)
+        except BaseException:
+            self.providers.release(provider)
+            raise
+        future.add_done_callback(lambda completed: self.providers.release(provider) if completed.cancelled() else None)
+        return future
 
     def busy(self, source_id):
         if source_id in self.jobs or self.ingestion.active == source_id:
@@ -229,7 +252,7 @@ class Engine:
                     with self.guard:
                         status["phase"] = "idle"
 
-            future = self.worker.submit(run)
+            future = self._provider_job(run)
             self.jobs[source_id] = future
 
             def done(completed):
@@ -268,7 +291,7 @@ class Engine:
             pause = Event()
             self.context_pauses[source_id] = pause
             self.store.update(source_id, context_status="working", context_error=None)
-            future = self.worker.submit(self._run_semantic, source, pause)
+            future = self._provider_job(self._run_semantic, source, pause)
             self.jobs[source_id] = future
             future.add_done_callback(lambda completed: self._clear(source_id, completed))
 
@@ -306,7 +329,7 @@ class Engine:
             self.reasoner.authorize(source, {"frames", "context"})
             pause = Event()
             self.context_pauses[source_id] = pause
-            future = self.worker.submit(self._preview_context, source, pause, limit)
+            future = self._provider_job(self._preview_context, source, pause, limit)
             self.jobs[source_id] = future
             future.add_done_callback(lambda completed: self._clear(source_id, completed))
         return future.result()

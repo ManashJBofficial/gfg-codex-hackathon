@@ -127,6 +127,7 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
   const [editingTitle, setEditingTitle] = useState<string>()
   const [deleting, setDeleting] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [switchingMode, setSwitchingMode] = useState(false)
   const [actionError, setActionError] = useState('')
   const scrolling = useRef<HTMLDivElement>(null)
   const explorerToggle = useRef<HTMLButtonElement>(null)
@@ -224,6 +225,21 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
     } catch (error) { setError(errorMessage(error)) }
   }
 
+  async function retryLocally() {
+    if (!pending || running || switchingMode || !ready) return
+    setSwitchingMode(true)
+    setError('')
+    try {
+      await dismissChatRequest(project.id, id)
+      rememberReasoning(project.id, id, false)
+      setCloud(false)
+      queueQuestion(project.id, id, pending.question.text, false, pending.question.anchor)
+      void runChatRequest(project.id, id)
+    } catch (error) {
+      setError(errorMessage(error))
+    } finally { setSwitchingMode(false) }
+  }
+
   async function stop() {
     try { await stopChatRequest(project.id, id) }
     catch (error) { setError(errorMessage(error)) }
@@ -315,8 +331,11 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
             : <div className="chat-readiness"><Problem message={pending.error || 'The response was interrupted.'} />
                 <div className="row wrap">
                   {pending.retryable !== false && <button className="studio-button" type="button"
-                    disabled={!pending.creation && !session} onClick={retry}>Retry message</button>}
-                  <button className="studio-button" type="button" onClick={() => void dismiss()}>Dismiss pending message</button>
+                    disabled={switchingMode || (!pending.creation && !session)} onClick={retry}>Retry message</button>}
+                  {pending.question.cloud && !pending.creation && <button className="studio-button" type="button"
+                    disabled={!ready || switchingMode} onClick={() => void retryLocally()}>Use Local search</button>}
+                  <button className="studio-button" type="button" disabled={switchingMode}
+                    onClick={() => void dismiss()}>Dismiss pending message</button>
                 </div>
               </div>} />}
         </div>
