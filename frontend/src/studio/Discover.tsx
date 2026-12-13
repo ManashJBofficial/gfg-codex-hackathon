@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { Evidence, ProjectVideo, ProjectDetails } from '../api'
-import { clockPrecise, projectPath, recordingName, useResource } from './data'
+import { clockPrecise, projectPath, recordingName, sourcePath, useResource } from './data'
 import type { PlaybackInterval, Seek } from './data'
 import { MediaFrame, MediaTime } from './MediaFrame'
 import type { FramePreview } from './MediaFrame'
@@ -22,6 +22,11 @@ type Item = {
   why?: string; angle?: string; hook?: string; payoff?: string; conversation_id?: string
 }
 type Entry = { item: Item; recording: ProjectVideo }
+type LegacyMoment = Omit<Item, 'description'> & { text: string }
+type LegacyDiscovery = { significant: { record: LegacyMoment }[]; short_form: {
+  title: string; why: string; angle?: string; citations: LegacyMoment[]
+}[] }
+type TranscriptMatch = { id: string; start: number; end: number; text: string; track: number }
 const allRecordings = 'all'
 const entryKey = (item: Item) => JSON.stringify([item.video_id, item.id, item.start, item.end])
 
@@ -149,10 +154,34 @@ export function Discover({ project, open, draft }: {
   if (isSpeech) params.set('q', query)
   const route = ready.length && (!isSpeech || (selected !== allRecordings && query))
     ? projectPath(project.id) + '/discovery/workspace?' + params : null
-  const result = useResource<{ items: Item[] }>(route, 0, ready.map(video => video.id).sort().join(','))
-  const entries = (result.data?.items ?? []).flatMap(item => {
+  const readyKey = ready.map(video => video.id).sort().join(',')
+  const result = useResource<{ items: Item[] }>(route, 0, readyKey)
+  const legacy = result.status === 404
+  const legacyDiscovery = useResource<LegacyDiscovery>(legacy && (mode === 'moments' || mode === 'ideas')
+    ? projectPath(project.id) + '/discovery?limit=20' : null, 0, readyKey)
+  const legacySpeech = useResource<{ items: TranscriptMatch[] }>(legacy && isSpeech && selected !== allRecordings && query
+    ? sourcePath(selected) + '/transcript?' + new URLSearchParams({ q: query, limit: '20' }) : null)
+  function legacyItem(row: LegacyMoment) {
+    const frame = row.evidence.find(ref => ref.kind === 'frame' && ref.time !== undefined &&
+      row.start <= ref.time && ref.time < row.end)
+    return { ...row, description: row.text, preview_frame: frame && { ...frame, cited: true } }
+  }
+  let items = result.data?.items ?? []
+  if (legacy) {
+    if (mode === 'moments') items = (legacyDiscovery.data?.significant ?? []).map(({ record }) => legacyItem(record))
+    if (mode === 'ideas') items = (legacyDiscovery.data?.short_form ?? []).flatMap(({ title, why, angle, citations }) => {
+      const [record] = citations
+      return record ? [{ ...legacyItem(record), title, why, angle }] : []
+    })
+    if (isSpeech) items = (legacySpeech.data?.items ?? []).map(line => ({
+      ...line, video_id: selected, kind: 'transcript_match', description: line.text,
+      evidence: [{ ...line, kind: 'transcript' }],
+    }))
+  }
+  const entries = items.flatMap(item => {
     const recording = readyById.get(item.video_id)
-    return recording ? [{ item, recording }] : []
+    return recording && (selected === allRecordings || selected === item.video_id)
+      && !['transcript', 'source_utterances'].includes(item.kind) ? [{ item, recording }] : []
   })
   const visible = entries.filter(({ item }) => isSpeech || evidenceFilter === 'all' || item.evidence.some(ref => ref.kind === evidenceFilter))
   if (sort === 'time') visible.sort((a, b) => a.recording.position - b.recording.position || a.item.start - b.item.start)
@@ -199,8 +228,11 @@ export function Discover({ project, open, draft }: {
       ]} onChange={setSort} />
     </div>}
     {mode === 'ideas' && ready.length > 0 && <p className="workspace-note">Ideas point to source intervals. Ask for Shorts to request reviewed cuts.</p>}
-    <Problem message={result.error} />
-    {result.loading && <DiscoverySkeleton />}
+    <Problem message={legacy ? legacyDiscovery.error || legacySpeech.error : result.error} />
+    {legacy && mode === 'reviewed' && <p className="workspace-note">
+      Reviewed cuts need the current backend. You can open saved chats from the sidebar.
+    </p>}
+    {(result.loading || legacyDiscovery.loading || legacySpeech.loading) && <DiscoverySkeleton />}
     {featured && <DiscoveryCard entry={featured} mode={mode} featured onPreview={() => setPreviewId(entryKey(featured.item))} />}
     {!!visible.length && <div className="discovery-grid">
       {visible.filter(entry => entry !== featured).map(entry => <DiscoveryCard key={entryKey(entry.item)}
@@ -208,7 +240,7 @@ export function Discover({ project, open, draft }: {
     </div>}
     {!ready.length ? <Empty title={project.videos.length ? 'Discovery is waiting for ready recordings' : 'No recordings in this project'} />
       : !route ? <Empty icon="search" title="Search a recording’s transcript"><p>Choose a recording and enter words to find.</p></Empty>
-        : result.data && !visible.length && <Empty icon={isSpeech ? 'search' : 'film'} title={
+        : (result.data || legacyDiscovery.data || legacySpeech.data) && !visible.length && <Empty icon={isSpeech ? 'search' : 'film'} title={
           entries.length ? 'No results match the evidence filter' : mode === 'reviewed' ? 'No current reviewed cuts'
             : isSpeech ? 'No transcript matches' : mode === 'ideas' ? 'No indexed Shorts ideas' : 'No indexed moments'
         }>{mode === 'reviewed' && <p>Reviewed cuts from saved chats appear here while their evidence is current.</p>}</Empty>}
