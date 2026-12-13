@@ -74,14 +74,14 @@ function TechnicalDetails({ job }: { job: ProcessingSnapshot }) {
 }
 
 function JobCard({ recording, project, focused }: { recording: Recording; project: string; focused: boolean }) {
-  const { jobs, refresh } = useProcessing()
+  const { jobs, activeIds, refresh } = useProcessing()
   const job = jobs[recording.id]
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [confirm, setConfirm] = useState(false)
   const notify = useFeedback()
   const status = job?.state
-  const running = status === 'processing'
+  const running = activeIds.has(recording.id)
   const active = running ? job?.active_stages ?? [] : []
   const indexed = numberValue(job?.coverage.indexed_us)
   const visual = ratio(indexed, recording.duration)
@@ -155,7 +155,7 @@ function JobCard({ recording, project, focused }: { recording: Recording; projec
           value={visual} running={active.includes('visual')} />
         <Stage name="Audio transcription" text={speechState} value={speechFraction} running={active.includes('speech')} />
         <Stage name="Search preparation" text={searchText} value={searchRatio}
-          running={Boolean(searchStage || searchBlocker?.stage === 'knowledge')} />
+          running={Boolean(searchStage)} />
       </div>
       <dl className="job-metrics">
         {elapsed !== undefined && <div><dt>Elapsed</dt><dd>{clock(elapsed * 1_000_000)}</dd></div>}

@@ -210,6 +210,7 @@ textarea::placeholder, input::placeholder { color: var(--quiet); }
 .skeleton-job { margin-block: 5px; width: 112px; }
 .inline-activity { display: flex; align-items: center; gap: 7px; color: var(--accent); font-size: 12px; }
 .inline-activity > svg { animation: spin .9s linear infinite; }
+.processing-active > svg { animation: spin .9s linear infinite; color: var(--accent); }
 .studio-notices { position: fixed; z-index: 85; inset: auto 16px 16px auto; width: min(370px, calc(100vw - 32px)); pointer-events: none; }
 .studio-toast { display: flex; align-items: center; gap: 9px; background: var(--raised); border: 1px solid var(--accent-line);
   border-radius: var(--radius); box-shadow: var(--shadow-overlay); color: var(--text); padding: 7px 8px 7px 12px;

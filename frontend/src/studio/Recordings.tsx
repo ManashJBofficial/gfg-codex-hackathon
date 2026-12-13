@@ -38,14 +38,16 @@ export function Thumbnail({ recording }: { recording: Recording }) {
 }
 
 export function RecordingStatus({ recording }: { recording: Recording }) {
-  const job = useProcessing().jobs[recording.id]
+  const { jobs, activeIds } = useProcessing()
+  const job = jobs[recording.id]
   const ready = chatReadiness(recording, job)
   const unavailable = job?.capabilities?.playback === false || (!job && recording.original_available === false)
   const status = unavailable ? 'Original unavailable' : processingCaption(recording, job)
-  const working = job?.state === 'processing'
-  return <span className={'recording-status' + (ready?.ready ? ' ready' : working ? ' inline-activity' : '')}
+  const working = activeIds.has(recording.id)
+  return <span className={'recording-status' + (working ? ' inline-activity' : ready?.ready ? ' ready' : '')}
     title={ready?.blockers[0]?.reason}>
-    <Icon name={ready?.ready ? 'check' : working ? 'activity' : unavailable || job?.state === 'failed' ? 'alert' : 'clock'} size={13} />
+    <Icon name={working ? 'activity' : unavailable || job?.state === 'failed' ? 'alert'
+      : ready?.ready ? 'check' : 'clock'} size={13} />
     <span className="truncate">{status}</span></span>
 }
 

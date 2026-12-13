@@ -8,13 +8,13 @@ import { chatPath, useResource } from './data'
 import type { Conversation, Recording } from './data'
 import { page } from './route'
 import type { Route, Screen } from './route'
-import { chatReadiness, isWorking, processingCaption, useProcessing } from './processingState'
+import { chatReadiness, processingCaption, useProcessing } from './processingState'
 
 const primary: [Screen, IconName, string][] = [
   ['library', 'film', 'Library'], ['discover', 'spark', 'Discover'], ['projects', 'layers', 'Projects'],
 ]
 const secondary: [Screen, IconName, string][] = [
-  ['processing', 'activity', 'Processing'], ['settings', 'settings', 'Settings'],
+  ['processing', 'queue', 'Processing'], ['settings', 'settings', 'Settings'],
 ]
 
 export function ProjectSelect({ projects, project, onChange }: {
@@ -33,9 +33,12 @@ export function Shell({ route, project, projects, chats, chatsLoading, videos, c
     (localStorage.getItem('studio-sidebar') === null && window.matchMedia('(max-width: 760px)').matches))
   const [search, setSearch] = useState(false)
   const current = projects.find(item => item.id === project)
-  const { jobs } = useProcessing()
+  const { jobs, activeIds, error } = useProcessing()
   const ready = videos.filter(video => chatReadiness(video, jobs[video.id])?.ready).length
-  const working = videos.filter(video => jobs[video.id] && isWorking(jobs[video.id]))
+  const working = videos.filter(video => activeIds.has(video.id))
+  const summary = error ? 'Last status: ' + ready + ' of ' + videos.length + ' ready'
+    : working.length ? processingCaption(working[0], jobs[working[0].id])
+      : ready === videos.length ? 'All recordings ready' : ready + ' of ' + videos.length + ' ready'
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -58,11 +61,14 @@ export function Shell({ route, project, projects, chats, chatsLoading, videos, c
 
   function nav([target, icon, label]: [Screen, IconName, string]) {
     const active = target === route.screen || target === 'library' && route.screen === 'recording'
-    const link = <a key={target} href={page(target, project)} className="nav-link" aria-label={label}
-      onClick={dismissMobileSidebar} aria-current={active ? 'page' : undefined}><Icon name={icon} /><span>{label}</span>
-      {target === 'processing' && working.length > 0 && <span className="nav-count" aria-label={working.length + ' jobs in progress'}>{working.length}</span>}
+    const running = target === 'processing' ? working.length : 0
+    const description = running ? label + ', ' + running + (running === 1 ? ' active recording' : ' active recordings') : label
+    const link = <a key={target} href={page(target, project)} className={'nav-link' + (running ? ' processing-active' : '')}
+      aria-label={description} onClick={dismissMobileSidebar} aria-current={active ? 'page' : undefined}>
+      <Icon name={running ? 'activity' : icon} /><span>{label}</span>
+      {running > 0 && <span className="nav-count" aria-hidden="true">{running}</span>}
     </a>
-    return collapsed ? <Tooltip key={target} label={label}>{link}</Tooltip> : link
+    return collapsed ? <Tooltip key={target} label={description}>{link}</Tooltip> : link
   }
 
   return <div className={collapsed ? 'studio studio-collapsed' : 'studio'}>
@@ -84,7 +90,7 @@ export function Shell({ route, project, projects, chats, chatsLoading, videos, c
         <ProjectSelect projects={projects} project={project} onChange={id => { changeProject(id); dismissMobileSidebar() }} />
         {videos.length > 0 && <a className="sidebar-readiness" href={page('processing', project, working[0]?.id)} onClick={dismissMobileSidebar}>
           <Icon name={ready === videos.length ? 'check' : 'clock'} size={13} />
-          <span>{ready} of {videos.length} ready{working.length ? ' · ' + processingCaption(working[0], jobs[working[0].id]) : ''}</span>
+          <span>{summary}</span>
         </a>}
       </div>
       <a className="nav-link new-chat" href={page('chat', project)} aria-label="New chat" onClick={dismissMobileSidebar} title="New chat">

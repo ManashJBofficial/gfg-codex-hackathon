@@ -4,6 +4,7 @@ import type { WorkspaceConsentStatus } from '../../../docs/api/contracts'
 import { useResource } from './data'
 import { Checkbox, Confirm, Problem, SkeletonRows } from './ui'
 import { useFeedback } from './feedback'
+import { useProcessing } from './processingState'
 
 export type Capabilities = { mode: 'local' | 'cloud'; provider: string; model: string; credentials_configured: boolean;
   native_recording_picker: boolean; issues: string[]; authorized_modalities: string[] }
@@ -17,6 +18,7 @@ export function Settings({ consent, capabilities, refresh }: {
   const [transcriptChoice, setTranscripts] = useState<boolean>()
   const [confirm, setConfirm] = useState<'grant' | 'revoke'>()
   const notify = useFeedback()
+  const { refresh: refreshProcessing } = useProcessing()
   const frames = frameChoice ?? consent?.effective_modalities.includes('frames') ?? false
   const transcripts = transcriptChoice ?? consent?.effective_modalities.includes('transcripts') ?? false
   const usage = useResource<{ attempts: number; reported_input_tokens: number; reported_output_tokens: number }>(
@@ -33,6 +35,7 @@ export function Settings({ consent, capabilities, refresh }: {
       else await api(path, undefined, 'DELETE')
       if (!enable) { setFrames(false); setTranscripts(false) }
       refresh()
+      refreshProcessing()
       usage.refresh()
       notify(enable ? 'Workspace grant saved' : 'Workspace sharing revoked')
     } catch (error) { setError(errorMessage(error)) }
