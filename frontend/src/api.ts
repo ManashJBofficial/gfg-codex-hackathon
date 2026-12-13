@@ -44,6 +44,7 @@ type Summary = {
 export type Source = {
   id: string
   filename: string
+  display_name?: string | null
   path: string
   fingerprint: string
   visual_version: string
