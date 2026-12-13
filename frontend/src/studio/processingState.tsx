@@ -1,32 +1,88 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { api, errorMessage } from '../api'
+import { api, ApiError, errorMessage } from '../api'
 import type { Source } from '../api'
 import type { Processing } from '../../../docs/api/contracts'
+import { sourcePath } from './data'
 import type { Recording } from './data'
 
 export type ProcessingSnapshot = Processing & {
   width?: number | null; height?: number | null; size_bytes?: number; thumbnail_id?: string | null
-  has_audio?: boolean; audio_status: string; context_status: string
+  has_audio?: boolean; audio_status?: string; context_status?: string
   semantic_run?: Source['semantic_run'] | null
   fusion_progress?: NonNullable<Source['readiness']>['fusion_progress']
 }
 
+type StatusResult = { job?: ProcessingSnapshot; error?: string }
+
+function missingStatus() {
+  return 'This recording no longer has a source entry in the workspace. Check the Library and retry.'
+}
+
+function statusError(error: unknown) {
+  if (error instanceof ApiError) {
+    if (error.status === 404) return missingStatus()
+    return 'The backend could not return processing status (' + error.status + '). ' + error.message
+  }
+  return 'Could not reach processing status. Check the local backend and retry. ' + errorMessage(error)
+}
+
+async function fetchStatuses(ids: string[], transport: { current: 'batch' | 'source' }, signal: AbortSignal) {
+  const results: Record<string, StatusResult> = {}
+  for (let start = 0; start < ids.length && !signal.aborted; start += 64) {
+    const batch = ids.slice(start, start + 64)
+    if (transport.current === 'batch') {
+      try {
+        const query = new URLSearchParams(batch.map(id => ['source_id', id]))
+        const response = await api<{ items: ProcessingSnapshot[] }>('/processing?' + query, undefined, undefined, signal)
+        const returned = new Map(response.items.map(job => [job.source_id, job]))
+        for (const id of batch) {
+          const job = returned.get(id)
+          results[id] = job ? { job } : { error: missingStatus() }
+        }
+        continue
+      } catch (failure) {
+        if (signal.aborted) break
+        if (failure instanceof ApiError && failure.status === 404) transport.current = 'source'
+        else {
+          for (const id of batch) results[id] = { error: statusError(failure) }
+          continue
+        }
+      }
+    }
+    for (let offset = 0; offset < batch.length && !signal.aborted; offset += 4) {
+      await Promise.all(batch.slice(offset, offset + 4).map(async id => {
+        try {
+          const job = await api<ProcessingSnapshot>(sourcePath(id) + '/processing', undefined, undefined, signal)
+          results[id] = { job }
+        } catch (failure) {
+          if (!signal.aborted) results[id] = { error: statusError(failure) }
+        }
+      }))
+    }
+  }
+  return results
+}
+
 const ProcessingContext = createContext<{
   jobs: Readonly<Record<string, ProcessingSnapshot>>
+  errors: Readonly<Record<string, string>>
   activeIds: ReadonlySet<string>
   watch: (ids: string[]) => () => void
   refresh: () => void
-  error: string
-}>({ jobs: {}, activeIds: new Set(), watch: () => () => {}, refresh: () => {}, error: '' })
+}>({ jobs: {}, errors: {}, activeIds: new Set(), watch: () => () => {}, refresh: () => {} })
 
-export function ProcessingProvider({ projectSources, children }: { projectSources: string[]; children: ReactNode }) {
+export function ProcessingProvider({ projectSources, invalidation, children }: {
+  projectSources: string[]; invalidation: number; children: ReactNode
+}) {
   const [watched, setWatched] = useState<Record<string, number>>({})
-  const [jobs, setJobs] = useState<Record<string, ProcessingSnapshot>>({})
-  const [error, setError] = useState('')
+  const [results, setResults] = useState<Record<string, StatusResult>>({})
+  const cache = useRef<Record<string, StatusResult>>({})
+  const transport = useRef<'batch' | 'source'>('batch')
+  const lastRefresh = useRef('0:0')
   const [revision, setRevision] = useState(0)
   const keys = JSON.stringify([...new Set([...projectSources, ...Object.keys(watched)])].sort())
-  const refresh = useCallback(() => setRevision(value => value + 1), [])
+  const refresh = useCallback(() => { transport.current = 'batch'; setRevision(value => value + 1) }, [])
   useEffect(() => {
     window.addEventListener('focus', refresh)
     window.addEventListener('online', refresh)
@@ -54,35 +110,39 @@ export function ProcessingProvider({ projectSources, children }: { projectSource
   useEffect(() => {
     const ids: string[] = JSON.parse(keys)
     if (!ids.length) return
+    const refreshKey = revision + ':' + invalidation
+    const forced = lastRefresh.current !== refreshKey
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
-    async function poll() {
-      let interval = 12000
-      try {
-        const next: Record<string, ProcessingSnapshot> = {}
-        for (let start = 0; start < ids.length; start += 64) {
-          const query = new URLSearchParams(ids.slice(start, start + 64).map(id => ['source_id', id]))
-          const response = await api<{ items: ProcessingSnapshot[] }>('/processing?' + query, undefined, undefined, controller.signal)
-          for (const job of response.items) next[job.source_id] = job
-        }
-        if (controller.signal.aborted) return
-        setJobs(next)
-        setError('')
-        if (Object.values(next).some(item => needsQuickPoll(item) ||
-          item.readiness.blockers.some(blocker => blocker.stage === 'knowledge'))) interval = 3000
-      } catch (failure) {
-        if (!controller.signal.aborted) setError(errorMessage(failure))
-      } finally {
-        if (!controller.signal.aborted) timer = setTimeout(() => void poll(), interval)
+    async function poll(pending: string[]) {
+      if (pending.length === 0) return
+      const next = await fetchStatuses(pending, transport, controller.signal)
+      if (controller.signal.aborted) return
+      const updated = { ...cache.current }
+      for (const [id, result] of Object.entries(next)) {
+        updated[id] = result.error ? { ...updated[id], error: result.error } : result
       }
+      cache.current = updated
+      lastRefresh.current = refreshKey
+      setResults(updated)
+      const active = ids.filter(id => shouldPoll(updated[id]))
+      if (active.length) timer = setTimeout(() => void poll(active), 3000)
     }
-    void poll()
+    void poll(ids.filter(id => forced || !cache.current[id] || shouldPoll(cache.current[id])))
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [keys, revision])
+  }, [keys, revision, invalidation])
 
-  const activeIds = useMemo(() => new Set(error ? [] : Object.values(jobs)
-    .filter(job => job.state === 'processing').map(job => job.source_id)), [jobs, error])
-  return <ProcessingContext.Provider value={{ jobs, activeIds, watch, refresh, error }}>{children}</ProcessingContext.Provider>
+  const status = useMemo(() => {
+    const jobs: Record<string, ProcessingSnapshot> = {}, errors: Record<string, string> = {}
+    const activeIds = new Set<string>()
+    for (const [id, { job, error }] of Object.entries(results)) {
+      if (job) jobs[id] = job
+      if (error) errors[id] = error
+      if (!error && job?.state === 'processing') activeIds.add(id)
+    }
+    return { jobs, errors, activeIds }
+  }, [results])
+  return <ProcessingContext.Provider value={{ ...status, watch, refresh }}>{children}</ProcessingContext.Provider>
 }
 
 export function useProcessing() { return useContext(ProcessingContext) }
@@ -116,16 +176,20 @@ export const stageNames: Record<string, string> = {
   knowledge: 'Preparing search', media: 'Original recording',
 }
 
-function needsQuickPoll(job: ProcessingSnapshot) {
-  return ['processing', 'queued', 'retry_scheduled', 'pausing', 'canceling'].includes(job.state)
+function shouldPoll(result?: StatusResult) {
+  const job = result?.job
+  return !result?.error && job && (['processing', 'queued', 'retry_scheduled', 'pausing', 'canceling'].includes(job.state)
+    || (job.state === 'blocked' && job.readiness.blockers.length > 0
+      && job.readiness.blockers.every(blocker => blocker.stage === 'knowledge')))
 }
 
 export function chatReadiness(recording: Recording, job?: ProcessingSnapshot) {
   return job?.readiness ?? recording.readiness?.conversation
 }
 
-export function processingCaption(recording: Recording, job?: ProcessingSnapshot) {
+export function processingCaption(recording: Recording, job?: ProcessingSnapshot, error?: string) {
   const ready = chatReadiness(recording, job)
+  if (error && !job) return ready?.ready ? 'Ready to chat' : 'Status unavailable'
   const active = job?.state === 'processing' ? job.active_stages ?? [] : []
   if (ready?.ready && (!job || job.state === 'ready')) return 'Ready to chat'
   if (!active.length) {

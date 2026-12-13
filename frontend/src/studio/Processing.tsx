@@ -4,7 +4,7 @@ import type { ProjectDetails, Source } from '../api'
 import { clock, recordingName, sourcePath, useResource } from './data'
 import type { Recording } from './data'
 import { useFeedback } from './feedback'
-import { numberValue, ratio, stageNames, stateNames, useProcessing, useWatchProcessing } from './processingState'
+import { chatReadiness, numberValue, processingCaption, ratio, stageNames, useProcessing, useWatchProcessing } from './processingState'
 import type { ProcessingSnapshot } from './processingState'
 import { Thumbnail } from './Recordings'
 import { page } from './route'
@@ -74,8 +74,9 @@ function TechnicalDetails({ job }: { job: ProcessingSnapshot }) {
 }
 
 function JobCard({ recording, project, focused }: { recording: Recording; project: string; focused: boolean }) {
-  const { jobs, activeIds, refresh } = useProcessing()
+  const { jobs, activeIds, errors, refresh } = useProcessing()
   const job = jobs[recording.id]
+  const statusFailure = errors[recording.id]
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [confirm, setConfirm] = useState(false)
@@ -88,18 +89,21 @@ function JobCard({ recording, project, focused }: { recording: Recording; projec
   const visualSeconds = numberValue(job?.coverage.visual_seconds)
   const visualSpeed = indexed && visualSeconds ? indexed / 1_000_000 / visualSeconds : undefined
   const speech = job?.stages.speech?.progress as StageProgress | undefined
-  const audio = job?.audio_status ?? recording.audio_status
+  const speechStage = job?.stages.speech?.state
+  const audio = job?.audio_status ?? (speechStage === 'ready' ? 'complete'
+    : speechStage === 'skipped' ? 'silent' : speechStage === 'disabled' ? 'disabled' : recording.audio_status)
   const audioComplete = audio === 'complete'
   const speechFraction = audioComplete ? 1 : audio === 'silent' || audio === 'disabled' ? undefined : ratio(speech?.completed, speech?.total)
   const speechState = job?.has_audio === false ? 'No audio track' : audioComplete ? 'Complete' : audio === 'silent' ? 'No speech required'
     : audio === 'disabled' ? 'Unavailable in this setup' : speechFraction !== undefined
       ? speech?.completed + ' / ' + speech?.total + ' windows this run'
       : audio === 'error' ? 'Needs attention' : active.includes('speech') ? 'Processing' : audio === 'partial' ? 'Partial' : 'Pending'
-  const searchBlocker = job?.readiness.blockers[0]
+  const readiness = chatReadiness(recording, job)
+  const searchBlocker = readiness?.blockers[0]
   const searchStage = active.find(stage => ['semantic', 'overview', 'fusion', 'discovery', 'knowledge'].includes(stage))
   const searchRatio = searchStage === 'semantic' ? ratio(job?.coverage.observation_count, job?.coverage.planned_observations)
     : searchStage === 'fusion' ? ratio(job?.fusion_progress?.completed, job?.fusion_progress?.total) : undefined
-  const searchText = job?.readiness.ready ? 'Ready to chat' : searchStage ? stageNames[searchStage] :
+  const searchText = readiness?.ready ? 'Ready to chat' : searchStage ? stageNames[searchStage] :
     searchBlocker?.stage === 'knowledge' ? 'Building search index' : 'Waiting for required stages'
   const visualHardware = job?.stages.visual?.hardware as Hardware | undefined
   const speechHardware = job?.stages.speech?.hardware as Hardware | undefined
@@ -120,7 +124,9 @@ function JobCard({ recording, project, focused }: { recording: Recording; projec
   const elapsed = numberValue(job?.elapsed_wall_seconds)
   const activeSeconds = numberValue(job?.active_seconds)
   const banner = error || job?.error || (status === 'blocked' && searchBlocker?.stage !== 'knowledge' ? searchBlocker?.reason : undefined)
-  const resolution = job?.width && job.height ? job.width + ' × ' + job.height : undefined
+  const stream = recording.streams?.find(item => item.index === recording.video_stream)
+  const width = job?.width ?? stream?.width, height = job?.height ?? stream?.height
+  const resolution = width && height ? width + ' × ' + height : undefined
 
   async function action(suffix: string, result: string) {
     if (busy) return
@@ -138,20 +144,25 @@ function JobCard({ recording, project, focused }: { recording: Recording; projec
     <header className="processing-card-header">
       <Thumbnail recording={recording} />
       <div className="processing-card-name">
-        <div className={'job-status' + (running ? ' inline-activity' : '') + (job?.readiness.ready ? ' is-ready' : '')}>
-          <Icon name={running ? 'activity' : job?.readiness.ready ? 'check' : status === 'failed' ? 'alert' : 'clock'} size={15} />
-          {status ? (status === 'blocked' && searchBlocker?.stage === 'knowledge' ? 'Preparing search' : stateNames[status]) : 'Checking status'}
+        <div className={'job-status' + (running ? ' inline-activity' : '') + (readiness?.ready ? ' is-ready' : '')}>
+          <Icon name={running ? 'activity' : readiness?.ready ? 'check' : statusFailure || status === 'failed' ? 'alert' : 'clock'} size={15} />
+          {processingCaption(recording, job, statusFailure)}
         </div>
         <h2><a href={page('recording', project, recording.id)} title={recording.filename}>{recordingName(recording)}</a></h2>
         {recording.display_name?.trim() && recording.filename !== recordingName(recording) &&
           <p className="job-filename" title={recording.filename}>{recording.filename}</p>}
-        <p>{[clock(recording.duration), resolution, fileSize(job?.size_bytes)].filter(Boolean).join(' · ')}</p>
+        <p>{[clock(recording.duration), resolution, fileSize(job?.size_bytes ?? recording.size)].filter(Boolean).join(' · ')}</p>
       </div>
     </header>
-    {!job ? <SkeletonRows label="Loading recording processing details" /> : <>
+    {statusFailure && <div className="row wrap">
+      <Problem message={statusFailure} />
+      <button className="studio-button" type="button" onClick={refresh}>Retry status</button>
+    </div>}
+    {!job ? (!statusFailure && <SkeletonRows label="Loading recording processing details" />) : <>
       {active.length > 0 && <p className="active-job-stages">{active.map(stage => stageNames[stage] ?? stage).join(' · ')}</p>}
       <div className="processing-card-stages">
-        <Stage name="Visual indexing" text={visual === undefined ? 'No coverage measurement' : Math.floor(visual * 100) + '% scanned'}
+        <Stage name="Visual indexing" text={visual === 1 && (job.stages.visual?.state === 'ready' || readiness?.ready) ? 'Complete'
+          : visual === undefined ? 'No coverage measurement' : Math.floor(visual * 100) + '% scanned'}
           value={visual} running={active.includes('visual')} />
         <Stage name="Audio transcription" text={speechState} value={speechFraction} running={active.includes('speech')} />
         <Stage name="Search preparation" text={searchText} value={searchRatio}
@@ -172,12 +183,12 @@ function JobCard({ recording, project, focused }: { recording: Recording; projec
       </div>}
       <Problem message={banner} />
       <div className="row wrap job-actions">
-        {canPause && <button type="button" className="studio-button" disabled={busy}
+        {canPause && <button type="button" className="studio-button" disabled={busy || Boolean(statusFailure)}
           onClick={() => void action('/ingestion/pause', 'Pause requested')}><Icon name="pause" size={15} />Pause</button>}
-        {canResume && <button type="button" className="studio-button" disabled={busy}
+        {canResume && <button type="button" className="studio-button" disabled={busy || Boolean(statusFailure)}
           onClick={() => void action('/resume', 'Resume requested')}><Icon name={status === 'failed' || status === 'blocked' ? 'retry' : 'play'} size={15} />
           {status === 'failed' || status === 'blocked' ? 'Retry' : 'Resume'}</button>}
-        {canCancel && <button type="button" className="studio-button" disabled={busy} onClick={() => setConfirm(true)}>
+        {canCancel && <button type="button" className="studio-button" disabled={busy || Boolean(statusFailure)} onClick={() => setConfirm(true)}>
           <Icon name="stop" size={14} />Cancel</button>}
       </div>
       {(Object.keys(job.stages).length > 0 || job.retry_count) ? <TechnicalDetails job={job} /> : null}
@@ -193,7 +204,6 @@ export function Processing({ project, target, registered, importWarning, dismiss
   dismissWarning: () => void; add: () => void
 }) {
   const [limit, setLimit] = useState(12)
-  const { error } = useProcessing()
   const records = new Map<string, Recording>([...registered, ...project.videos].map(video => [video.id, video]))
   const missing = useResource<Source>(target && !records.has(target) ? sourcePath(target) : null)
   if (missing.data) records.set(missing.data.id, missing.data)
@@ -209,7 +219,8 @@ export function Processing({ project, target, registered, importWarning, dismiss
         <button type="button" className="icon-button" aria-label="Dismiss import issues" onClick={dismissWarning}><Icon name="close" size={16} /></button></div>
       <Problem message={importWarning} />
     </section>}
-    <Problem message={error ? 'Could not refresh processing status. ' + error : missing.error} />
+    {missing.error && <div className="row wrap"><Problem message={missing.error} />
+      <button className="studio-button" type="button" onClick={missing.refresh}>Retry recording</button></div>}
     {missing.loading && <SkeletonCards label="Loading selected recording" className="processing-grid" count={1} />}
     {!visible.length && !missing.loading && <Empty icon="clock" title="No recordings to process" />}
     <div className="processing-grid">{visible.slice(0, limit).map(recording =>

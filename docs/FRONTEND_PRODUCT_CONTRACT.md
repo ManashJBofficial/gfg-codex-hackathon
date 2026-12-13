@@ -137,6 +137,11 @@ long-form authoring are outside the production UI scope.
   available resolution, size, a frame ID, and recorded stage progress. Percentages
   refer to measured stages. Audio estimates apply to the current audio run and
   reasoning estimates apply to the current reasoning stage.
+- If that route returns HTTP 404 on an older running backend, the studio uses
+  `GET /api/sources/{id}/processing` for the same source IDs. A ready status
+  can have a null job ID. Periodic requests are scoped to active work, queued
+  jobs, scheduled retries and pending search preparation. Reloading, reconnecting,
+  importing or requesting a processing action refreshes the shared state.
 - The composer requires positive backend chat readiness. If a project is mixed,
   the studio lists excluded recordings and creates the conversation with explicit
   ready source IDs. An existing conversation keeps its saved scope.

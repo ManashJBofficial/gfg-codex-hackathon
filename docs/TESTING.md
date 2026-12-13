@@ -159,6 +159,22 @@ Only active jobs should appear in the count or animate. A queued or scheduled
 retry can update without a running indicator. Check the same recording in
 Library and in the source picker before and after completion.
 
+### Processing status compatibility
+
+With Vite serving the current frontend and an indexed recording available,
+run the read-only browser check from the repository root. It tests completed
+status, navigation, idle polling and recovery from an intercepted HTTP 503.
+It uses the local Microsoft Edge installation by default.
+
+```powershell
+node .\tests\processing_browser.mjs
+```
+
+The backend release test named
+`test_registration_readiness_playback_and_idempotent_chat_survive_restart`
+uses an isolated fixture to verify that a completed source stays ready across
+restart after its ingestion job row is removed.
+
 ## Backend and database acceptance
 
 The migration validation suite is stored outside the public repository in the

@@ -41,6 +41,7 @@ export function App() {
   const [draft, setDraft] = useState<Draft>()
   const [importing, setImporting] = useState<string>()
   const [recentImport, setRecentImport] = useState<RecentImport>()
+  const [processingInvalidation, setProcessingInvalidation] = useState(0)
   const [explore, setExplore] = useState<{ projectId: string; target: Seek }>()
   const active = project.data
 
@@ -78,6 +79,7 @@ export function App() {
     const message = unique.length === 1 ? '1 recording registered' : unique.length + ' recordings registered'
     setRecentImport({ ...result, project: importing })
     setImporting(undefined)
+    setProcessingInvalidation(value => value + 1)
     refresh()
     notify(reused ? message + ' · ' + reused + ' already in library' : message)
     location.hash = page('processing', importing, unique[0])
@@ -124,7 +126,7 @@ export function App() {
   else view = <NewChat key={projectId + ':' + (currentDraft?.revision ?? 0)} active={active} addFootage={importFootage}
     created={created} initialText={currentDraft?.text} initialSources={currentDraft?.sources} allowCloud={allowCloud} />
 
-  return <ProcessingProvider projectSources={active?.videos.map(video => video.id) ?? []}>
+  return <ProcessingProvider projectSources={active?.videos.map(video => video.id) ?? []} invalidation={processingInvalidation}>
   <Shell route={route} project={projectId} projects={all} chats={chats.data ?? []} videos={active?.videos ?? []}
     chatsLoading={chats.loading} changeProject={changeProject}>
     {startupError && active && <div className="workspace-problem"><Problem message={startupError} /></div>}

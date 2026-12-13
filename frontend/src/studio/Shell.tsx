@@ -33,10 +33,10 @@ export function Shell({ route, project, projects, chats, chatsLoading, videos, c
     (localStorage.getItem('studio-sidebar') === null && window.matchMedia('(max-width: 760px)').matches))
   const [search, setSearch] = useState(false)
   const current = projects.find(item => item.id === project)
-  const { jobs, activeIds, error } = useProcessing()
+  const { jobs, activeIds, errors } = useProcessing()
   const ready = videos.filter(video => chatReadiness(video, jobs[video.id])?.ready).length
   const working = videos.filter(video => activeIds.has(video.id))
-  const summary = error ? 'Last status: ' + ready + ' of ' + videos.length + ' ready'
+  const summary = videos.some(video => errors[video.id]) ? 'Last status: ' + ready + ' of ' + videos.length + ' ready'
     : working.length ? processingCaption(working[0], jobs[working[0].id])
       : ready === videos.length ? 'All recordings ready' : ready + ' of ' + videos.length + ' ready'
   useEffect(() => {

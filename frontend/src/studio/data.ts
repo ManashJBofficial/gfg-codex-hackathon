@@ -4,7 +4,8 @@ import type { Evidence, Scope, Source } from '../api'
 import type { PlaybackInterval, ResultMetadata } from '../../../docs/api/contracts'
 
 export type { PlaybackInterval, ResultMetadata }
-export type Recording = Pick<Source, 'id' | 'filename' | 'duration' | 'status' | 'audio_status' | 'context_status' | 'readiness'> & {
+export type Recording = Pick<Source, 'id' | 'filename' | 'duration' | 'status' | 'audio_status' | 'context_status' | 'readiness'
+  | 'size' | 'video_stream' | 'streams'> & {
   display_name?: string | null
   original_available?: boolean
   reused_registration?: boolean

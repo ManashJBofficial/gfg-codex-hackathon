@@ -49,6 +49,9 @@ export type Source = {
   fingerprint: string
   visual_version: string
   duration: number
+  size?: number
+  video_stream?: number
+  streams?: { index: number; codec_type: string; width?: number; height?: number }[]
   status: string
   visual_error: string | null
   context_status: string
@@ -240,6 +243,13 @@ export type Model = {
   message?: string
 }
 
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
 export async function api<T>(route: string, body?: unknown, method?: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch('/api' + route, {
     method: method ?? (body === undefined ? 'GET' : 'POST'),
@@ -251,7 +261,7 @@ export async function api<T>(route: string, body?: unknown, method?: string, sig
   if (!response.ok) {
     const payload = await response.json().catch(() => null)
     const detail = payload?.detail
-    throw new Error(typeof detail === 'string' ? detail : detail?.[0]?.msg ?? 'Request failed.')
+    throw new ApiError(response.status, typeof detail === 'string' ? detail : detail?.[0]?.msg ?? 'Request failed.')
   }
   return response.status === 204 ? undefined as T : response.json() as Promise<T>
 }
