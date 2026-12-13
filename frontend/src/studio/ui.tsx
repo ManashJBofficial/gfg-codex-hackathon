@@ -6,7 +6,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import * as SelectPrimitive from '@radix-ui/react-select'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import {
-  ArrowRight, ArrowUp, Check, ChevronDown, ChevronUp, CircleAlert, Clock, Film, Folder, Layers, ListTodo,
+  ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronUp, CircleAlert, Clock, Copy, Ellipsis, Film, Folder, Layers, ListTodo,
   Link, LoaderCircle, MessageSquare, PanelLeft, PanelRight, Pause, Play, Plus, RotateCcw, Scissors, Search, Send, Settings,
   ShieldCheck, Sparkles, Square, Upload, X,
 } from 'lucide-react'
@@ -16,7 +16,7 @@ const icons = {
   chat: MessageSquare, clock: Clock, activity: LoaderCircle, settings: Settings, panel: PanelLeft,
   chevron: ChevronDown, arrow: ArrowRight, send: Send, close: X, upload: Upload, check: Check,
   link: Link, scissors: Scissors, shield: ShieldCheck, alert: CircleAlert, stop: Square, pause: Pause, retry: RotateCcw, queue: ListTodo,
-  up: ArrowUp, explorer: PanelRight,
+  up: ArrowUp, down: ArrowDown, explorer: PanelRight, copy: Copy, more: Ellipsis,
 }
 export type IconName = keyof typeof icons
 

@@ -12,6 +12,7 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from av.error import FFmpegError
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -32,6 +33,7 @@ from .engine import BusyError, Engine, SourceChangedError
 from .evidence import evidence_record
 from .media import assert_original
 from .original_frames import load_original_frame
+from .playback_thumbnail import playback_thumbnail
 from .projects import project_row
 from .project_discovery import discovery, workspace_discovery
 from .project_search import search_project
@@ -1259,6 +1261,20 @@ def create_app(settings=None):
             path.suffix.lower().lstrip("."), guess_type(path.name)[0] or "application/octet-stream"
         )
         return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/sources/{source_id}/playback-thumbnail")
+    def source_thumbnail(source_id: str, request: Request, at: int = Query(ge=0)):
+        store = engine(request).store
+        source = store.source(source_id)
+        if at >= source["duration"]:
+            raise HTTPException(404, "The preview is outside the recording.")
+        try:
+            jpeg = playback_thumbnail(store, source, at)
+        except (OSError, ValueError, FFmpegError):
+            raise HTTPException(404, "A local preview is unavailable for this timestamp.") from None
+        if jpeg is None:
+            raise HTTPException(404, "A local preview is unavailable for this timestamp.")
+        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
 
     @app.get("/api/evidence/{frame_id}")
     def evidence(frame_id: str, request: Request, original: bool = False):

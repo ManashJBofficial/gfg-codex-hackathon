@@ -106,6 +106,39 @@ try {
   await jump.click()
   await page.locator('video[data-recording="' + first + '"]').waitFor()
 
+  // Use a longer synthetic evidence list to exercise the scroll layout.
+  const sessionPath = chats + '/' + chatId
+  const session = await json(sessionPath)
+  const answer = session.turns[0].assistant
+  answer.citations = Array.from({ length: 8 }, (_, index) => ({
+    id: 'layout-' + index, video_id: first, filename: recording.filename,
+    label: String(index + 1), start: index * 500000, end: (index + 1) * 500000,
+    text: 'Existing recording preview', playback_available: true,
+    evidence: [{ id: 'fixture-transcript', kind: 'transcript' }],
+  }))
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.route(new URL(sessionPath, origin).href, route => route.fulfill({ json: session }), { times: 1 })
+  await page.reload()
+  await main.getByRole('button', { name: 'Show all 8' }).click()
+  const fifth = main.locator('.evidence-card').nth(4)
+  await page.waitForFunction(() => {
+    const card = document.querySelectorAll('.evidence-card')[4]?.getBoundingClientRect()
+    const pane = document.querySelector('.chat-scroll').getBoundingClientRect()
+    return card && card.top >= pane.top && card.bottom <= pane.bottom
+  })
+  await fifth.locator('.frame-visible[src*="playback-thumbnail"]').waitFor()
+  await fifth.getByRole('button', { name: /^Jump to .* at / }).click()
+  await page.waitForFunction(source => {
+    const video = document.querySelector('video[data-recording="' + source + '"]')
+    return video && Math.abs(video.currentTime - 2) <= .1
+  }, first)
+  await main.getByRole('button', { name: 'Show fewer' }).click()
+  assert.equal(await main.locator('.evidence-card').count(), 4)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.reload()
+  await main.locator('.answer-block').first().waitFor()
+
   await page.route('**/conversations/' + chatId + '/messages/stream', route => route.fulfill({
     status: 503, json: { detail: 'Interrupted test request' },
   }), { times: 1 })
@@ -153,17 +186,27 @@ try {
   await sidebar.getByRole('link', { name: chatName, exact: true }).click()
   await main.locator('.answer-block').first().waitFor()
 
-  await main.getByLabel('Conversation actions').click()
-  await main.getByRole('button', { name: 'Rename conversation' }).click()
-  await page.getByLabel('Conversation title').fill('Studio monitor review')
+  const recent = sidebar.getByRole('link', { name: chatName, exact: true })
+  await recent.hover()
+  await page.getByRole('tooltip').filter({ hasText: chatName }).waitFor()
+  const actions = sidebar.locator('.chat-nav-row')
+    .filter({ has: page.getByRole('link', { name: chatName, exact: true }) }).getByLabel('Conversation actions')
+  await actions.click()
+  await sidebar.getByRole('button', { name: 'Rename conversation' }).click()
+  const longTitle = 'Studio monitor review and the other detailed moments discussed across both recordings'
+  await page.getByLabel('Conversation title').fill(longTitle)
   await page.getByRole('button', { name: 'Save title' }).click()
-  await sidebar.getByRole('link', { name: 'Studio monitor review' }).waitFor()
+  const renamed = sidebar.getByRole('link', { name: longTitle, exact: true })
+  await renamed.waitFor()
+  assert.equal(await renamed.locator('span').evaluate(label =>
+    label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === 'ellipsis'), true)
+  await main.getByRole('heading', { name: longTitle, exact: true }).waitFor()
   await sidebar.getByRole('button', { name: 'Search chats' }).click()
   await page.getByLabel('Search titles and questions').fill('What happened next?')
-  await page.getByRole('dialog').getByRole('link', { name: 'Studio monitor review' }).click()
+  await page.getByRole('dialog').getByRole('link', { name: longTitle }).click()
   await main.getByLabel('Conversation actions').click()
   await main.getByRole('button', { name: 'Delete conversation' }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete conversation' }).click()
+  await page.getByRole('dialog', { name: 'Delete conversation?' }).getByRole('button', { name: 'Delete conversation' }).click()
   await main.getByRole('heading', { name: 'Ask about your footage' }).waitFor()
   await page.goto(chatURL)
   await main.getByRole('heading', { name: 'Conversation not found' }).waitFor()

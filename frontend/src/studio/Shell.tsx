@@ -10,6 +10,7 @@ import { page } from './route'
 import type { Route, Screen } from './route'
 import { chatReadiness, processingCaption, useProcessing } from './processingState'
 import { projectCoverage, projectLabel } from './ProjectEditor'
+import { ConversationActions } from './ConversationActions'
 
 const primary: [Screen, IconName, string][] = [
   ['library', 'film', 'Library'], ['discover', 'spark', 'Discover'], ['projects', 'layers', 'Projects'],
@@ -28,9 +29,10 @@ export function ProjectSelect({ projects, project, onChange, onCreate, tooltip }
     onChange={id => id === createOption ? onCreate?.() : onChange(id)} />
 }
 
-export function Shell({ route, project, projects, chats, chatsLoading, videos, changeProject, createProject, children }: {
+export function Shell({ route, project, projects, chats, chatsLoading, videos, changeProject, createProject, chatsChanged, children }: {
   route: Route; project: string; projects: Project[]; chats: Conversation[];
-  chatsLoading: boolean; videos: Recording[]; changeProject: (id: string) => void; createProject: () => void; children: ReactNode
+  chatsLoading: boolean; videos: Recording[]; changeProject: (id: string) => void; createProject: () => void;
+  chatsChanged: () => void; children: ReactNode
 }) {
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('studio-sidebar') === 'collapsed' ||
     (localStorage.getItem('studio-sidebar') === null && window.matchMedia('(max-width: 760px)').matches))
@@ -99,7 +101,7 @@ export function Shell({ route, project, projects, chats, chatsLoading, videos, c
       </div>
       <div className="sidebar-project">
         <ProjectSelect projects={projects} project={project} onCreate={createProject}
-          tooltip={collapsed ? (current ? 'Switch project · ' + projectLabel(current) : 'Switch project') : undefined}
+          tooltip={current ? projectLabel(current) : 'Switch project'}
           onChange={id => { changeProject(id); dismissMobileSidebar() }} />
         {videos.length > 0 && <a className="sidebar-readiness" href={page('processing', project, working[0]?.id)} onClick={dismissMobileSidebar}>
           <Icon name={ready === videos.length ? 'check' : 'clock'} size={13} />
@@ -111,10 +113,15 @@ export function Shell({ route, project, projects, chats, chatsLoading, videos, c
       <nav aria-label="Workspace" className="nav-group">{primary.map(nav)}</nav>
       <nav aria-label="Recent chats" className="nav-group recent-chats">
         <span className="sidebar-heading" title={current?.name}>Recent chats</span>
-        {chats.slice(0, 7).map(chat => <a key={chat.id} href={page('chat', project, chat.id)}
-          className="nav-link chat-link" title={chat.name} aria-label={chat.name} onClick={dismissMobileSidebar}
-          aria-current={route.item === chat.id && route.screen === 'chat' ? 'page' : undefined}>
-          <Icon name="chat" size={15} /><span>{chat.name}</span></a>)}
+        {chats.slice(0, 7).map(chat => {
+          const active = route.item === chat.id && route.screen === 'chat'
+          return <div className="chat-nav-row" key={chat.id}>
+            <Tooltip label={chat.name} side="right"><a href={page('chat', project, chat.id)}
+              className="nav-link chat-link" aria-label={chat.name} onClick={dismissMobileSidebar}
+              aria-current={active ? 'page' : undefined}><Icon name="chat" size={15} /><span>{chat.name}</span></a></Tooltip>
+            <ConversationActions project={project} id={chat.id} name={chat.name} current={active} changed={chatsChanged} />
+          </div>
+        })}
         {chatsLoading && !collapsed && <SkeletonRows label="Loading recent chats" rows={2} />}
         {!chatsLoading && !chats.length && <p className="sidebar-empty">No chats in this project yet.</p>}
       </nav>

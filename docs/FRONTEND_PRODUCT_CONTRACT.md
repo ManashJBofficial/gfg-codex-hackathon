@@ -37,6 +37,11 @@ navigation and recent chats. Chat and the recording explorer share the same
 player. A citation opens its source ID and converts the stored microsecond
 timestamp to seconds after that recording's metadata loads. The workspace
 keeps a separate playhead and timeline for each recording in the chat scope.
+Chat evidence uses the cited JPEG when its timestamp is close to the jump
+point. Otherwise `GET /api/sources/{source_id}/playback-thumbnail?at=<us>`
+looks for a nearby indexed image or extracts a small preview from the local
+source. The preview leaves the citation's evidence identity and playback
+timestamp intact.
 
 New chats capture a single recording, an explicit selection or the current
 project. Existing conversations retain their saved scope. Discover presents

@@ -37,6 +37,8 @@ export const chatPath = (id: string, chat?: string) =>
 export const recordingName = (source: Recording) => source.display_name?.trim() || source.filename
 export const mediaPath = (id: string) => '/api' + sourcePath(id) + '/media'
 export const framePath = (id: string) => '/api/evidence/' + encodeURIComponent(id)
+export const playbackThumbnailPath = (id: string, at: number) =>
+  '/api' + sourcePath(id) + '/playback-thumbnail?at=' + Math.max(0, Math.round(at))
 
 export function clock(micros: number) {
   const total = Math.max(0, Math.floor(micros / 1_000_000))

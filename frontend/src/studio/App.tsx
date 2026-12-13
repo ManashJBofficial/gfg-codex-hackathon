@@ -148,7 +148,8 @@ export function App() {
       </div> : <Empty title="No projects available" />}
   </div>
   else if (route.screen === 'chat' && route.item) view = <ChatWorkspace key={projectId + '/' + route.item}
-    project={active} id={route.item} onChange={chats.refresh} cloudAccess={cloudAccess}
+    project={active} id={route.item} title={chats.data?.find(chat => chat.id === route.item)?.name}
+    onChange={chats.refresh} cloudAccess={cloudAccess}
     chatWithReady={sources => startDraft('', sources)} />
   else if (route.screen === 'library') view = <Library key={projectId} project={active} projects={all} add={importFootage}
     create={() => setCreatingProject(true)} refresh={refresh} />
@@ -177,7 +178,8 @@ export function App() {
   }
   return <ProcessingProvider projectSources={active?.videos.map(video => video.id) ?? []} invalidation={processingInvalidation}>
   <Shell route={route} project={projectId} projects={all} chats={chats.data ?? []} videos={active?.videos ?? []}
-    chatsLoading={chats.loading} changeProject={changeProject} createProject={() => setCreatingProject(true)}>
+    chatsLoading={chats.loading} chatsChanged={chats.refresh}
+    changeProject={changeProject} createProject={() => setCreatingProject(true)}>
     {startupError && active && <div className="workspace-problem"><Problem message={startupError} /></div>}
     {view}
     {importing && <ImportDialog project={importing} destination={active && active.id === importing ? projectLabel(active) : undefined}

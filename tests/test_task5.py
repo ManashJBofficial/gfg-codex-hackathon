@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import contextmanager
 from dataclasses import replace
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 import httpx
+from PIL import Image
 import uvicorn
 
 from backend.app import create_app
@@ -105,6 +107,26 @@ class Task5Tests(unittest.TestCase):
             with engine.store.connect() as db:
                 db.execute("DELETE FROM transcript WHERE id=?", (raw["id"],))
             self.assertEqual(client.get(workspace, params={"kind": "reviewed"}).json()["items"], [])
+
+    def test_playback_thumbnail_uses_registered_recording_without_indexing(self):
+        settings = replace(self.settings("playback-thumbnails"), auto_index=False, cloud_enabled=False, api_key="")
+        with self.dashboard(settings) as (engine, client):
+            red = engine.register(self.files[0], start_ingestion=False)["id"]
+            blue = engine.register(self.files[1], start_ingestion=False)["id"]
+            routes = [f"/api/sources/{sid}/playback-thumbnail?at={2 * US}" for sid in (red, blue)]
+            for route, channel in zip(routes, (0, 2)):
+                response = client.get(route)
+                self.assertEqual(response.status_code, 200, response.text if not response.is_success else "")
+                self.assertEqual(response.headers["content-type"], "image/jpeg")
+                with Image.open(BytesIO(response.content)) as image:
+                    pixel = image.getpixel((image.width // 2, image.height // 2))
+                    self.assertGreater(pixel[channel], 200)
+                    self.assertLessEqual(max(value for index, value in enumerate(pixel) if index != channel), 20)
+            with patch("backend.playback_thumbnail.frames", side_effect=AssertionError("Preview should be cached")):
+                self.assertEqual(client.get(routes[0]).status_code, 200)
+            with engine.store.connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM frame WHERE source IN (?,?)", (red, blue)).fetchone()[0], 0)
+            self.assertEqual(client.get(f"/api/sources/{red}/playback-thumbnail?at={7 * US}").status_code, 404)
 
     def test_project_management_preserves_shared_sources_and_history(self):
         settings = replace(self.settings("project-management"), cloud_enabled=False, api_key="", decode_backend="cpu")

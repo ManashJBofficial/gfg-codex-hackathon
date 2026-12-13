@@ -215,7 +215,7 @@ backend. It builds the frontend, tests membership and conversation
 persistence across backend restart, then drives the real browser UI. The
 browser check covers clean project and Library links, a lost creation reply,
 message retry after reload, navigation during a request, older citation
-playback, search, rename and deletion.
+playback, search, sidebar title truncation/tooltips, rename and deletion.
 
 ```powershell
 npm --prefix .\frontend run build
@@ -225,12 +225,22 @@ $env:VIDEO_SERVE_FRONTEND = '1'
 $env:ASKYOURFOOTAGE_PROJECT_BROWSER = '1'
 $env:ASKYOURFOOTAGE_STREAM_PROXY = '1'
 try {
-    .\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_chat_stream_progress_reconnect_stop_and_restart test_task5.Task5Tests.test_conversation_creation_retry_search_and_history_after_restart test_task5.Task5Tests.test_project_management_preserves_shared_sources_and_history -v
+    .\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_chat_stream_progress_reconnect_stop_and_restart test_task5.Task5Tests.test_conversation_creation_retry_search_and_history_after_restart test_task5.Task5Tests.test_project_management_preserves_shared_sources_and_history test_task5.Task5Tests.test_playback_thumbnail_uses_registered_recording_without_indexing -v
 } finally {
     Remove-Item Env:ASKYOURFOOTAGE_PROJECT_BROWSER
     Remove-Item Env:ASKYOURFOOTAGE_STREAM_PROXY
 }
 ```
+
+For visual review, start the workspace and open a saved conversation with
+transcript citations and more than four evidence cards. At 1280×720, 1440×900
+and 1920×1080, expand the evidence, then open a citation and check that the
+explorer opens the matching recording and timestamp. Collapse and reopen the
+sidebar. Check that the last card can scroll clear of the composer, that
+**Show fewer** leaves nearby text in place, and that an incoming response only
+follows the bottom while you are reading there. Repeat with reduced motion.
+Saved conversations can be used for the thumbnail and layout checks without a
+provider request.
 
 The streaming check uses real loopback HTTP through the Vite proxy. It
 requires progress and a heartbeat before releasing the fixture answer, then

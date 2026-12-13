@@ -1,35 +1,44 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api, errorMessage } from '../api'
 import type { ProjectDetails } from '../api'
 import { AnswerText } from '../AnswerText'
 import { cloudBlocker, Composer, ReasoningMode } from './Composer'
 import type { CloudAccess } from './Composer'
-import { chatPath, clock, recordingName, useResource } from './data'
+import { chatPath, clock, clockPrecise, recordingName, useResource } from './data'
 import type { Citation, Seek, Session, Turn } from './data'
-import { Confirm, Dialog, Empty, Icon, Problem, Skeleton, SkeletonRows, Tooltip } from './ui'
+import { Empty, Icon, Problem, Skeleton, SkeletonRows, Tooltip } from './ui'
 import { VideoWorkspace, VideoWorkspaceLoading } from './VideoWorkspace'
 import { chatReadiness, useProcessing } from './processingState'
-import { openPage, page } from './route'
+import { page } from './route'
 import { MediaFrame } from './MediaFrame'
 import { ExplorerSplit } from './ExplorerSplit'
+import { ConversationActions } from './ConversationActions'
 
 import { chatRequest, discardChatRequest, dismissChatRequest, queueQuestion, reasoningPreference, rememberReasoning, restoreChatRequest, runChatRequest,
   stopChatRequest, useChatRequests } from './chatRequests'
 import type { Anchor } from './chatRequests'
 
-function CiteTile({ cite, seek, follow, focused }: {
-  cite: Citation; seek: (target: Seek) => void; follow?: () => void; focused: boolean
+function EvidenceImage({ cite }: { cite: Pick<Citation, 'evidence' | 'video_id' | 'start' | 'end'> }) {
+  const frame = cite.evidence?.find(item => item.kind === 'frame' && item.time !== undefined
+    && Math.abs(item.time - cite.start) <= 350_000)
+  return <span className="evidence-image">
+    <MediaFrame frame={frame} playback={{ sourceId: cite.video_id, at: cite.start }} />
+    {cite.end > cite.start && <span className="evidence-duration" title="Duration">{clockPrecise(cite.end - cite.start)}</span>}
+  </span>
+}
+
+function CiteTile({ cite, seek, follow, focused, tileRef }: {
+  cite: Citation; seek: (target: Seek) => void; follow?: () => void; focused: boolean;
+  tileRef?: (node: HTMLDivElement | null) => void
 }) {
-  const frame = cite.evidence?.find(item => item.kind === 'frame')
-  return <div className="evidence-card">
+  return <div className="evidence-card" ref={tileRef}>
     <button className="evidence-jump" type="button" disabled={!cite.playback_available}
       onClick={() => seek({ sourceId: cite.video_id, start: cite.start })}
       aria-label={'Jump to ' + cite.filename + ' at ' + clock(cite.start)}>
-      <span className="evidence-image"><MediaFrame frame={frame}
-        speech={cite.evidence?.some(item => item.kind === 'transcript')} /></span>
+      <EvidenceImage cite={cite} />
       <span className="evidence-description">
-        <span className="evidence-time"><Icon name="play" size={13} /> {clock(cite.start)}–{clock(cite.end)}
+        <span className="evidence-time"><Icon name="play" size={13} /> {clockPrecise(cite.start)}–{clockPrecise(cite.end)}
           {cite.label && <span className="evidence-label">[{cite.label}]</span>}</span>
         <strong className="truncate" title={cite.filename}>{cite.filename}</strong>
         <span className="clamp-two">{cite.text}</span>
@@ -40,10 +49,17 @@ function CiteTile({ cite, seek, follow, focused }: {
   </div>
 }
 
-function ChatTurn({ turn, anchor, seek, focus, activity }: {
-  turn: Turn; anchor?: Anchor; seek: (target: Seek) => void; focus: (anchor: Anchor) => void; activity?: ReactNode
+function ChatTurn({ turn, anchor, seek, focus, activity, reveal, names }: {
+  turn: Turn; anchor?: Anchor; seek: (target: Seek) => void; focus: (anchor: Anchor) => void; activity?: ReactNode;
+  reveal: (node: HTMLElement | null) => void; names: Map<string, string>
 }) {
   const [expanded, setExpanded] = useState(false)
+  const [copyStatus, setCopyStatus] = useState('')
+  const added = useRef<HTMLDivElement | null>(null)
+  const evidenceId = useId()
+  useLayoutEffect(() => {
+    if (expanded && added.current) reveal(added.current)
+  }, [expanded, reveal])
   const { assistant, contract } = turn
   const citations = assistant.stale ? [] : assistant.citations ?? []
   const limits = [...new Set([...(contract?.limitations ?? []), assistant.notice, assistant.uncertainty].filter(Boolean))]
@@ -56,15 +72,51 @@ function ChatTurn({ turn, anchor, seek, focus, activity }: {
     <p className="user-question">{turn.user.text}</p>
     {activity}
     {(assistant.answer || citations.length > 0 || clips.length > 0) && <div className="answer-block">
-      <header className="row"><span className="answer-mark"><Icon name="play" size={15} /></span><strong>AskYourFootage</strong>
+      <header className="row answer-byline"><strong>AskYourFootage</strong>
         {status && <span className="answer-status">{status}</span>}</header>
-      <div className="answer-prose">{activity ? <p className="stream-answer">{assistant.answer}</p> : <AnswerText answer={assistant.answer} reference={label => {
+      <div className="answer-prose"><AnswerText answer={assistant.answer} reference={label => {
         const citation = citations.find(item => item.label === label && item.playback_available)
         return citation ? { title: 'Jump to ' + citation.filename + ' at ' + clock(citation.start),
           open: () => seek({ sourceId: citation.video_id, start: citation.start }) } : undefined
-      }} />}</div>
+      }} /></div>
       {assistant.stale && <p className="workspace-note">Historical answer. Its evidence has changed.</p>}
-      {!activity && (execution || assistant.mode) && <details className="answer-limits">
+      {!!clips.length && <div className="recommendations">{clips.map(clip => {
+        const proof = contract?.suggested_cuts?.find(item =>
+          item.source_id === clip.video_id && item.start === clip.start && item.end === clip.end)
+        return <div className="recommendation" key={clip.video_id + ':' + clip.start + ':' + clip.end}>
+          <button type="button" className="evidence-jump clip-jump" disabled={!proof?.playback_available}
+            onClick={() => seek({ sourceId: clip.video_id, start: clip.start, end: clip.end, play: true })}>
+            <EvidenceImage cite={{ ...clip, evidence: clip.evidence ?? [] }} />
+            <span className="evidence-description">
+              <span className="evidence-time"><Icon name="play" size={13} /> {clockPrecise(clip.start)}–{clockPrecise(clip.end)}</span>
+              <strong className="clamp-two">{clip.title}</strong>
+              {names.has(clip.video_id) && <span className="truncate">{names.get(clip.video_id)}</span>}
+            </span>
+          </button>
+          {clip.description && <p>{clip.description}</p>}
+          {clip.hook && <p><strong>Suggested hook</strong> {clip.hook}</p>}
+          {clip.payoff && <p><strong>Payoff</strong> {clip.payoff}</p>}
+          {clip.why && <p><strong>Why it works</strong> {clip.why}</p>}
+        </div>
+      })}</div>}
+      {citations.length > 0 && <section className="answer-evidence" aria-label="Answer evidence">
+        <div className="row spread"><h3>Evidence</h3>
+          {citations.length > 4 && <button type="button" className="evidence-toggle" aria-expanded={expanded} aria-controls={evidenceId}
+            onClick={() => { reveal(null); setExpanded(!expanded) }}>
+            {expanded ? 'Show fewer' : 'Show all ' + citations.length}<Icon name="chevron" size={14} /></button>}</div>
+        <div className="evidence-list" id={evidenceId}>{(expanded ? citations : citations.slice(0, 4)).map((cite, index) =>
+          <CiteTile key={cite.id + ':' + index} cite={cite} seek={seek}
+            tileRef={index === 4 ? node => { added.current = node } : undefined}
+            follow={!activity && index < 8 ? () => focus({ turn: turn.turn, index }) : undefined}
+            focused={anchor?.turn === turn.turn && anchor.index === index} />)}</div>
+      </section>}
+      {!activity && <div className="answer-tools row wrap">
+        {assistant.answer && <Tooltip label="Copy answer"><button className="icon-button copy-answer" type="button" aria-label="Copy answer"
+          onClick={() => void navigator.clipboard.writeText(assistant.answer)
+            .then(() => setCopyStatus('Copied'), () => setCopyStatus('Could not copy'))}>
+          <Icon name={copyStatus === 'Copied' ? 'check' : 'copy'} size={15} /></button></Tooltip>}
+        <span className="copy-status" role="status">{copyStatus}</span>
+      {(execution || assistant.mode) && <details className="answer-limits">
         <summary>{hybrid ? 'Hybrid reasoning' : 'Local search'}{execution?.requested_mode === 'hybrid' && !hybrid ? ' · local fallback' : ''}</summary>
         <p>{citations.length} evidence {citations.length === 1 ? 'citation' : 'citations'}
           {assistant.elapsed_seconds !== undefined ? ' · ' + assistant.elapsed_seconds.toFixed(2) + ' s' : ''}</p>
@@ -82,35 +134,13 @@ function ChatTurn({ turn, anchor, seek, focus, activity }: {
       </details>}
       {limits.length > 0 && <details className="answer-limits"><summary>Evidence notes</summary>
         {limits.map(note => <p key={note}>{note}</p>)}</details>}
-      {!!clips.length && <div className="recommendations">{clips.map(clip => {
-        const proof = contract?.suggested_cuts?.find(item =>
-          item.source_id === clip.video_id && item.start === clip.start && item.end === clip.end)
-        return <div className="recommendation" key={clip.video_id + ':' + clip.start + ':' + clip.end}>
-          <div className="row spread wrap"><strong>{clip.title}</strong><button type="button" className="studio-button"
-            disabled={!proof?.playback_available}
-            onClick={() => seek({ sourceId: clip.video_id, start: clip.start, end: clip.end, play: true })}>
-            <Icon name="play" size={14} />{clock(clip.start)}–{clock(clip.end)}</button></div>
-          {clip.description && <p>{clip.description}</p>}
-          {clip.hook && <p><strong>Suggested hook</strong> {clip.hook}</p>}
-          {clip.payoff && <p><strong>Payoff</strong> {clip.payoff}</p>}
-          {clip.why && <p><strong>Why it works</strong> {clip.why}</p>}
-        </div>
-      })}</div>}
-      {citations.length > 0 && <section className="answer-evidence" aria-label="Answer evidence">
-        <div className="row spread"><h3>Evidence</h3>
-          {citations.length > 4 && <button type="button" className="studio-button" aria-expanded={expanded}
-            onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer' : 'Show all ' + citations.length}</button>}</div>
-        {(expanded ? citations : citations.slice(0, 4)).map((cite, index) =>
-          <CiteTile key={cite.id + ':' + index} cite={cite} seek={seek}
-            follow={!activity && index < 8 ? () => focus({ turn: turn.turn, index }) : undefined}
-            focused={anchor?.turn === turn.turn && anchor.index === index} />)}
-      </section>}
+      </div>}
     </div>}
   </article>
 }
 
-export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithReady }: {
-  project: ProjectDetails; id: string; onChange: () => void;
+export function ChatWorkspace({ project, id, title, onChange, cloudAccess, chatWithReady }: {
+  project: ProjectDetails; id: string; title?: string; onChange: () => void;
   cloudAccess?: CloudAccess; chatWithReady: (ids: string[]) => void
 }) {
   const path = chatPath(project.id, id)
@@ -124,17 +154,17 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
   const [earlier, setEarlier] = useState<Session>()
   const [error, setError] = useState('')
   const [paging, setPaging] = useState(false)
-  const [editingTitle, setEditingTitle] = useState<string>()
-  const [deleting, setDeleting] = useState(false)
-  const [saving, setSaving] = useState(false)
   const [switchingMode, setSwitchingMode] = useState(false)
-  const [actionError, setActionError] = useState('')
   const scrolling = useRef<HTMLDivElement>(null)
+  const transcript = useRef<HTMLDivElement>(null)
+  const followLatest = useRef(true)
+  const [away, setAway] = useState(false)
   const explorerToggle = useRef<HTMLButtonElement>(null)
   useChatRequests()
   const { pending, running, stopping, preview, completed } = chatRequest(project.id, id)
   const session = history.data
   const sources = project.videos.filter(item => session?.scope === 'project' || session?.video_ids.includes(item.id))
+  const names = new Map(sources.map(source => [source.id, recordingName(source)]))
   const reasoningBlocker = cloudBlocker(cloudAccess, sources, session?.include_speech)
   const { jobs } = useProcessing()
   const readySources = sources.filter(item => chatReadiness(item, jobs[item.id])?.ready)
@@ -155,10 +185,45 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
     if (session?.pending_request) restoreChatRequest(project.id, id, session.pending_request)
   }, [project.id, id, session?.pending_request])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const panel = scrolling.current
-    if (panel) panel.scrollTop = panel.scrollHeight
-  }, [latest, pending?.question.text, preview?.answer.length])
+    const content = transcript.current
+    if (!panel || !content) return
+    const resize = new ResizeObserver(() => {
+      if (followLatest.current) panel.scrollTop = panel.scrollHeight
+      else if (panel.scrollHeight <= panel.clientHeight) setAway(false)
+    })
+    resize.observe(panel)
+    resize.observe(content)
+    return () => resize.disconnect()
+  }, [])
+
+  function observeScroll() {
+    const panel = scrolling.current
+    if (!panel) return
+    const near = panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 72
+    followLatest.current = near
+    setAway(!near)
+  }
+
+  const reveal = useCallback((node: HTMLElement | null) => {
+    const panel = scrolling.current
+    if (!panel) return
+    followLatest.current = false
+    if (!node) return
+    const viewport = panel.getBoundingClientRect()
+    const card = node.getBoundingClientRect()
+    const delta = card.bottom > viewport.bottom - 12 ? card.bottom - viewport.bottom + 12
+      : card.top < viewport.top ? card.top - viewport.top - 12 : 0
+    setAway(panel.scrollHeight - panel.clientHeight - panel.scrollTop > 72)
+    if (delta) panel.scrollBy({ top: delta, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+  }, [])
+
+  function scrollToLatest() {
+    const panel = scrolling.current
+    if (!panel) return
+    panel.scrollTo({ top: panel.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+  }
 
   useEffect(() => {
     if (completed) { history.refresh(); onChange() }
@@ -176,40 +241,13 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
     setError('')
     try {
       queueQuestion(project.id, id, question, !reasoningBlocker && cloud, anchor)
+      followLatest.current = true
       setText('')
       setAnchor(undefined)
       void runChatRequest(project.id, id)
     } catch (error) {
       setError(errorMessage(error))
     }
-  }
-
-  async function changeTitle() {
-    if (!editingTitle?.trim() || saving) return
-    setSaving(true)
-    setActionError('')
-    try {
-      await api(path, { name: editingTitle.trim() }, 'PATCH')
-      setEditingTitle(undefined)
-      history.refresh()
-      onChange()
-    } catch (error) { setActionError(errorMessage(error)) }
-    finally { setSaving(false) }
-  }
-
-  async function remove() {
-    if (saving || running) return
-    setDeleting(false)
-    setSaving(true)
-    setError('')
-    const locationAtDelete = location.href
-    try {
-      await api(path, undefined, 'DELETE')
-      discardChatRequest(id)
-      onChange()
-      if (location.href === locationAtDelete) openPage('chat', project.id)
-    } catch (error) { setError(errorMessage(error)) }
-    finally { setSaving(false) }
   }
 
   function retry() {
@@ -277,23 +315,11 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
 
   return <div className="chat-workspace">
     <header className="workspace-header"><div className="row workspace-breadcrumb"><Icon name="layers" />
-      <span>{project.name}</span><span aria-hidden="true">/</span><h1>{session?.name ?? 'Conversation'}</h1></div>
+      <span>{project.name}</span><span aria-hidden="true">/</span><h1>{title ?? session?.name ?? 'Conversation'}</h1></div>
       <div className="row workspace-header-actions">
         <span className="scope-pill"><Icon name="film" size={15} />{sources.length} {sources.length === 1 ? 'recording' : 'recordings'}</span>
-        {session && <details className="chat-actions">
-          <summary className="icon-button" aria-label="Conversation actions"><span aria-hidden="true">···</span></summary>
-          <div>
-            <button type="button" className="studio-button" onClick={event => {
-              event.currentTarget.closest('details')?.removeAttribute('open')
-              setActionError('')
-              setEditingTitle(session.name)
-            }}>Rename conversation</button>
-            <button type="button" className="studio-button" disabled={running || saving} onClick={event => {
-              event.currentTarget.closest('details')?.removeAttribute('open')
-              setDeleting(true)
-            }}>Delete conversation</button>
-          </div>
-        </details>}
+        {session && <ConversationActions project={project.id} id={id} name={title ?? session.name} current
+          changed={() => { history.refresh(); onChange() }} />}
         <Tooltip label={explorerOpen ? 'Hide video explorer' : 'Show video explorer'}>
           <button type="button" className="icon-button" ref={explorerToggle} aria-controls="chat-video-explorer"
             aria-expanded={explorerOpen} aria-label={explorerOpen ? 'Hide video explorer' : 'Show video explorer'}
@@ -305,7 +331,9 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
       explorer={explorer !== 'closed' && (history.loading ? <VideoWorkspaceLoading />
         : <VideoWorkspace sources={sources} request={seek} evidence={evidence} visible={explorerOpen} />)}>
       <section className="chat-column" aria-label="Conversation">
-        <div className="chat-scroll" ref={scrolling} aria-live="polite">
+        <div className="chat-scroll" ref={scrolling} onScroll={observeScroll} tabIndex={0}
+          role="region" aria-label="Conversation messages">
+          <div className="chat-transcript" ref={transcript}>
           {history.loading && <div className="conversation-loading">
             <Skeleton className="skeleton-question" /><SkeletonRows label="Loading conversation" rows={4} /></div>}
           {history.status === 404 && !pending ? <Empty icon="chat" title="Conversation not found">
@@ -315,12 +343,13 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
             onClick={() => void loadEarlier(before)}>{paging ? 'Loading…' : 'Load earlier messages'}</button>}
           {!history.loading && !history.error && !turns.length && !pending &&
             <Empty icon="chat" title="Start the conversation"><p>Ask a question about this footage to see the answer and its sources.</p></Empty>}
-          {turns.map(turn => <ChatTurn key={turn.turn} turn={turn} anchor={anchor} seek={showEvidence} focus={useCitation} />)}
+          {turns.map(turn => <ChatTurn key={turn.turn} turn={turn} anchor={anchor} seek={showEvidence}
+            focus={useCitation} reveal={reveal} names={names} />)}
           {pending && <ChatTurn turn={{
             turn: (latest ?? 0) + 1, user: { text: pending.question.text }, contract: preview?.contract,
             assistant: { answer: preview?.answer ?? '', citations: preview?.citations ?? [],
               recommendations: preview?.recommendations },
-          }} seek={showEvidence} focus={useCitation} activity={running
+          }} seek={showEvidence} focus={useCitation} reveal={reveal} names={names} activity={running
             ? <details className="chat-activity">
               <summary><Icon name="activity" size={14} /><span role="status">
                 {stopping ? 'Stopping generation…' : preview?.activities.at(-1) ?? 'Connecting…'}
@@ -338,8 +367,14 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
                     onClick={() => void dismiss()}>Dismiss pending message</button>
                 </div>
               </div>} />}
+          </div>
         </div>
         <div className="follow-up-box">
+          {away && <Tooltip label="Scroll to latest message"><button type="button" className="icon-button chat-latest"
+            aria-label="Scroll to latest message" onClick={event => {
+              if (event.detail === 0) scrolling.current?.focus({ preventScroll: true })
+              scrollToLatest()
+            }}><Icon name="down" size={17} /></button></Tooltip>}
           <Problem message={error} />
           {blocker && <div className="chat-readiness">
             <p className="workspace-note" role="status">This conversation includes footage that isn’t ready for chat.
@@ -364,15 +399,5 @@ export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithRead
         </div>
       </section>
     </ExplorerSplit>
-    {editingTitle !== undefined && <Dialog title="Rename conversation" busy={saving} onClose={() => setEditingTitle(undefined)}>
-      <form className="dialog-inner" onSubmit={event => { event.preventDefault(); void changeTitle() }}>
-        <label>Conversation title<input autoFocus value={editingTitle} maxLength={100}
-          onChange={event => setEditingTitle(event.target.value)} /></label>
-        <Problem message={actionError} />
-        <button className="studio-button primary" disabled={saving || !editingTitle.trim()}>Save title</button>
-      </form>
-    </Dialog>}
-    {deleting && <Confirm title="Delete conversation?" message="This deletes the saved messages and their citations from this chat."
-      action="Delete conversation" destructive onClose={() => setDeleting(false)} onAccept={() => void remove()} />}
   </div>
 }
