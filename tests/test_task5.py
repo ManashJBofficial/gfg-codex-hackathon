@@ -1,7 +1,9 @@
 """Bounded project chat and real MCP stdio smoke against a synthetic dashboard."""
 import asyncio
 from contextlib import contextmanager
+from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import site
 import socket
@@ -102,6 +104,47 @@ class Task5Tests(unittest.TestCase):
             with engine.store.connect() as db:
                 db.execute("DELETE FROM transcript WHERE id=?", (raw["id"],))
             self.assertEqual(client.get(workspace, params={"kind": "reviewed"}).json()["items"], [])
+
+    def test_project_management_preserves_shared_sources_and_history(self):
+        settings = replace(self.settings("project-management"), cloud_enabled=False, api_key="", decode_backend="cpu")
+        with self.dashboard(settings) as (engine, client):
+            original, _, first, second, _, _ = self.populate(engine, client)
+            project = client.post("/api/projects", json={"name": "Selects", "description": "First pass"}).json()["id"]
+            route = f"/api/projects/{project}"
+            source_before = engine.store.view(first)
+            for _ in range(2):
+                self.assertEqual(client.post(route + "/videos", json={"video_id": first}).status_code, 201)
+            self.assertEqual([video["id"] for video in client.get(route).json()["videos"]], [first])
+            imported = client.post(route + "/import", json={"paths": [str(self.files[1])], "start_ingestion": False})
+            self.assertEqual(imported.json()["videos"][0]["id"], second)
+            self.assertEqual(client.patch(route, json={"name": "Edited selects", "description": ""}).status_code, 200)
+            chat = client.post(route + "/conversations", json={"name": "Review", "scope": "video", "video_ids": [first]}).json()
+            chat_route = route + "/conversations/" + chat["id"]
+            self.assertEqual(client.post(chat_route + "/messages", json={"text": "Did they finish it?", "cloud": False}).status_code, 201)
+            self.assertEqual(client.delete(route + "/videos/" + second).status_code, 204)
+            self.assertIn(second, {video["id"] for video in client.get(f"/api/projects/{original}").json()["videos"]})
+            self.assertIn(second, {video["id"] for video in client.get("/api/library").json()["items"]})
+            source_after = engine.store.view(first)
+            self.assertEqual(source_before["fingerprint"], source_after["fingerprint"])
+            self.assertEqual(source_before["coverage"], source_after["coverage"])
+
+        with self.dashboard(settings) as (engine, client):
+            saved = client.get(route).json()
+            self.assertEqual((saved["name"], saved["description"]), ("Edited selects", ""))
+            self.assertEqual([video["id"] for video in saved["videos"]], [first])
+            history = client.get(chat_route).json()
+            self.assertEqual(history["video_ids"], [first])
+            self.assertEqual(len(history["turns"]), 1)
+            self.assertEqual(client.delete(route).status_code, 204)
+            self.assertEqual(client.get(chat_route).status_code, 404)
+            self.assertTrue(self.files[0].is_file())
+            self.assertEqual(engine.store.view(first)["coverage"], source_before["coverage"])
+            self.assertIn(first, {video["id"] for video in client.get(f"/api/projects/{original}").json()["videos"]})
+
+        if os.getenv("ASKYOURFOOTAGE_PROJECT_BROWSER") == "1":
+            with self.running_http(settings) as (_, url):
+                subprocess.run(["node", str(ROOT / "tests/project_management_browser.mjs"), url.removesuffix("/api"),
+                                original, first, second, str(self.files[1])], cwd=ROOT, check=True, timeout=80)
 
     def populate(self, engine, client):
         project = client.post("/api/projects", json={"name": "Studio", "automatic_reasoning": False}).json()["id"]

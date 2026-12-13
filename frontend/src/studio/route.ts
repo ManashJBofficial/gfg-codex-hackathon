@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 export const screens = ['chat', 'library', 'discover', 'projects', 'processing', 'settings', 'recording'] as const
 export type Screen = typeof screens[number]
@@ -23,13 +23,11 @@ export function useRoute() {
     window.addEventListener('hashchange', update)
     return () => window.removeEventListener('hashchange', update)
   }, [])
-  return {
-    route,
-    navigate(next: Route, replace = false) {
-      const hash = page(next.screen, next.project, next.item)
-      if (replace) history.replaceState(null, '', hash)
-      else location.hash = hash
-      setRoute(next)
-    },
-  }
+  const navigate = useCallback((next: Route, replace = false) => {
+    const hash = page(next.screen, next.project, next.item)
+    if (replace) history.replaceState(null, '', hash)
+    else location.hash = hash
+    setRoute(next)
+  }, [])
+  return { route, navigate }
 }

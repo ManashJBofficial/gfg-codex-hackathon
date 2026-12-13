@@ -58,6 +58,15 @@ Settings exposes workspace consent and reads provider status from the backend.
 
 ## Projects, chat and conversations
 
+- Library browses the global catalog through `GET /api/library`. The built-in
+  Library workspace remains selectable for its existing membership and chats.
+  The sidebar controls the active project and remembers it in this browser.
+  The composer selects sources only within the active project.
+- The Projects page uses the existing create, edit, and delete endpoints and
+  updates membership through `/api/projects/{id}/videos`. Adding a recording
+  shares its index. Removal drops one membership. Deleting a project also
+  deletes its own chats. Recordings stay available in the global Library.
+
 One backend serves every project in `runtime/workspaces/library.sqlite3`.
 Switch project IDs in the client and fetch that project's membership and
 conversations. The workspace continues ingesting in the background. A source

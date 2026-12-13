@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+
+const { chromium } = createRequire(new URL('../frontend/package.json', import.meta.url))('playwright')
+const [base, fixture, first, second, filePath] = process.argv.slice(2)
+assert.equal(process.env.ASKYOURFOOTAGE_PROJECT_BROWSER, '1', 'Run with the isolated project test harness.')
+assert.ok(base && fixture && first && second && filePath, 'The isolated harness must supply the fixture project and recordings.')
+const origin = new URL(base)
+assert.equal(origin.hostname, '127.0.0.1')
+assert.equal(origin.protocol, 'http:')
+
+async function json(path) {
+  const response = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(5000) })
+  assert.ok(response.ok, 'Fixture API returned HTTP ' + response.status)
+  return response.json()
+}
+
+const fixtureProject = await json('/api/projects/' + fixture)
+assert.equal(fixtureProject.name, 'Studio')
+const recording = fixtureProject.videos.find(video => video.id === first)
+assert.ok(recording?.readiness.conversation.ready)
+const secondRecording = fixtureProject.videos.find(video => video.id === second)
+assert.equal(secondRecording?.path, filePath)
+
+const browser = await chromium.launch({ channel: process.env.ASKYOURFOOTAGE_BROWSER_CHANNEL ?? 'msedge', timeout: 12000 })
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  page.setDefaultTimeout(8000)
+  const sidebar = page.getByRole('complementary', { name: 'Application sidebar' })
+  const selector = sidebar.getByRole('combobox', { name: 'Current project' })
+  const main = page.locator('main')
+  async function switchProject(name) {
+    await selector.click()
+    await page.getByRole('option', { name: new RegExp('^' + name) }).click()
+    await selector.getByText(name, { exact: true }).waitFor()
+  }
+  await page.goto(new URL('/#/chat/' + fixture, origin).href)
+  await main.getByRole('heading', { name: 'Ask about your footage' }).waitFor()
+  await selector.click()
+  await page.getByRole('option', { name: 'Create project' }).click()
+  const create = page.getByRole('dialog', { name: 'Create project' })
+  await create.getByLabel('Project name').fill('Browser selects')
+  await create.getByLabel('Description (optional)').fill('Isolated acceptance')
+  await create.getByRole('button', { name: 'Create project' }).click()
+  await main.getByRole('heading', { name: 'Browser selects' }).waitFor()
+  const project = new URL(page.url()).hash.split('/').at(-1)
+
+  await main.getByRole('button', { name: 'Add from Library' }).click()
+  const library = page.getByRole('dialog', { name: 'Add from Library' })
+  await library.getByText(recording.filename, { exact: true }).click()
+  await library.getByRole('button', { name: 'Add selected recordings' }).click()
+  await main.getByText(recording.filename, { exact: true }).waitFor()
+  assert.deepEqual((await json('/api/projects/' + project)).videos.map(video => video.id), [first])
+  await main.getByRole('button', { name: 'Edit project' }).click()
+  const edit = page.getByRole('dialog', { name: 'Edit project' })
+  await edit.getByLabel('Project name').fill('Browser renamed')
+  await edit.getByRole('button', { name: 'Save changes' }).click()
+  await main.getByRole('heading', { name: 'Browser renamed' }).waitFor()
+
+  await main.getByRole('button', { name: 'Import into project' }).click()
+  const importer = page.getByRole('dialog', { name: 'Add footage' })
+  await importer.getByText('Enter paths manually', { exact: true }).click()
+  await importer.getByLabel('Absolute file paths, one per line').fill(filePath)
+  await importer.getByRole('button', { name: 'Import paths' }).click()
+  await main.getByRole('heading', { name: 'Processing', exact: true }).waitFor()
+  assert.deepEqual(new Set((await json('/api/projects/' + project)).videos.map(video => video.id)), new Set([first, second]))
+
+  await sidebar.getByRole('link', { name: 'Discover', exact: true }).click()
+  await main.getByRole('heading', { name: 'Discover', exact: true }).waitFor()
+  const candidates = await json('/api/projects/' + project + '/discovery/workspace')
+  assert.ok(candidates.items.every(item => [first, second].includes(item.video_id)))
+  await sidebar.getByRole('link', { name: 'New chat', exact: true }).click()
+  await main.getByRole('textbox', { name: 'Ask about your footage' }).fill('Did they finish it?')
+  await main.getByRole('button', { name: 'Ask', exact: true }).click()
+  await main.locator('.answer-block').first().waitFor()
+  const chatName = 'Did they finish it?'
+  await switchProject('Studio')
+  await main.getByRole('heading', { name: 'Ask about your footage' }).waitFor()
+  assert.equal(await sidebar.getByRole('link', { name: chatName, exact: true }).count(), 0)
+  await switchProject('Browser renamed')
+  await sidebar.getByRole('link', { name: chatName, exact: true }).waitFor()
+  await page.goto(origin.href)
+  await selector.getByText('Browser renamed', { exact: true }).waitFor()
+  await sidebar.getByRole('link', { name: chatName, exact: true }).click()
+  await main.locator('.answer-block').first().waitFor()
+
+  await sidebar.getByRole('link', { name: 'Projects', exact: true }).click()
+  await main.getByRole('button', { name: 'Remove ' + secondRecording.filename + ' from project' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove from project' }).click()
+  await main.getByRole('button', { name: 'Remove ' + secondRecording.filename + ' from project' }).waitFor({ state: 'hidden' })
+  assert.ok((await json('/api/projects/' + fixture)).videos.some(video => video.id === second))
+  assert.ok((await json('/api/library')).items.some(video => video.id === second))
+
+  await main.getByRole('button', { name: 'Delete project' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete project' }).click()
+  await selector.getByText('Browser renamed', { exact: true }).waitFor({ state: 'hidden' })
+  assert.ok(!(await json('/api/projects')).some(item => item.id === project))
+  assert.ok((await json('/api/library')).items.some(video => video.id === first))
+  console.log('PASS project creation, edit, import, shared membership, chat isolation, remembered selection and deletion')
+} finally {
+  await browser.close()
+}

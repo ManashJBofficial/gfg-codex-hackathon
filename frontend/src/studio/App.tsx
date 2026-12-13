@@ -54,7 +54,7 @@ export function App() {
     if (!fallback || fallback === projectId) return
     localStorage.setItem('studio-project', fallback)
     navigate({ screen: route.screen === 'recording' ? 'library' : route.screen, project: fallback }, true)
-  }, [project.status, projects.data, projectId, remembered, preferred, route.screen])
+  }, [project.status, projects.data, projectId, remembered, preferred, route.screen, navigate])
   useEffect(() => {
     const sync = () => { project.refresh(); projects.refresh() }
     window.addEventListener('focus', sync)
@@ -80,7 +80,7 @@ export function App() {
   }
 
   function projectDeleted(id: string) {
-    projects.refresh()
+    refresh()
     if (localStorage.getItem('studio-project') !== id) return
     const remaining = all.filter(item => item.id !== id)
     const next = remaining.find(item => item.id !== libraryProject)?.id ?? remaining[0]?.id ?? libraryProject
