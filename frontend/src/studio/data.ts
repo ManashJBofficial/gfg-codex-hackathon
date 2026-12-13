@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { api, errorMessage } from '../api'
 import type { Evidence, Scope, Source } from '../api'
 import type { PlaybackInterval, ResultMetadata } from '../../../docs/api/contracts'
 
 export type { PlaybackInterval, ResultMetadata }
-export type Recording = Pick<Source, 'id' | 'filename' | 'duration' | 'status' | 'audio_status' | 'context_status'> & {
+export type Recording = Pick<Source, 'id' | 'filename' | 'duration' | 'status' | 'audio_status' | 'context_status' | 'readiness'> & {
   display_name?: string | null
   original_available?: boolean
+  reused_registration?: boolean
 }
 export type Conversation = { id: string; name: string; scope: Scope; created: string; turns?: number }
 export type Citation = { id: string; video_id: string; filename: string; start: number; end: number;
@@ -16,7 +17,7 @@ export type Cut = { video_id: string; start: number; end: number; title: string;
 export type Turn = { turn: number; user: { text: string }; contract?: ResultMetadata;
   assistant: { answer: string; stale?: boolean; notice?: string; uncertainty?: string;
     citations: Citation[]; recommendations?: Cut[] } }
-export type Session = Conversation & { video_ids: string[]; include_speech: boolean; turns: Turn[];
+export type Session = Omit<Conversation, 'turns'> & { video_ids: string[]; include_speech: boolean; turns: Turn[];
   next_before: number | null }
 export type Seek = { sourceId: string; start: number; end?: number; play?: boolean }
 
@@ -36,7 +37,11 @@ export function clock(micros: number) {
   return hours ? hours + ':' + minutes.toString().padStart(2, '0') + ':' + seconds : minutes + ':' + seconds
 }
 
-export function useResource<T>(route: string | null, poll = 0) {
+export function clockPrecise(micros: number) {
+  return clock(micros) + '.' + (Math.floor(micros / 100_000) % 10)
+}
+
+export function useResource<T>(route: string | null, poll = 0, scopeKey?: string) {
   const [revision, setRevision] = useState(0)
   const [result, setResult] = useState<{ route: string; data?: T; error?: string }>()
   useEffect(() => {
@@ -58,8 +63,9 @@ export function useResource<T>(route: string | null, poll = 0) {
     }
     void load()
     return () => { abort.abort(); clearTimeout(timer) }
-  }, [route, revision, poll])
+  }, [route, revision, poll, scopeKey])
   const current = route !== null && result?.route === route ? result : undefined
+  const refresh = useCallback(() => setRevision(value => value + 1), [])
   return { data: current?.data, error: current?.error, loading: Boolean(route && !current),
-    refresh: () => setRevision(value => value + 1) }
+    refresh }
 }

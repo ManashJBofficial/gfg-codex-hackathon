@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, errorMessage } from '../api'
-import type { Observation } from '../api'
-import { clock, framePath, mediaPath, projectPath, recordingName, sourcePath, useResource } from './data'
+import { clock, mediaPath, projectPath, recordingName } from './data'
 import type { Recording } from './data'
-import { Dialog, Icon, Problem } from './ui'
+import { Checkbox, Dialog, Icon, Problem, Skeleton } from './ui'
+import { chatReadiness, processingCaption, useProcessing } from './processingState'
+import { page } from './route'
+import { MediaFrame } from './MediaFrame'
 
 export function Thumbnail({ recording }: { recording: Recording }) {
   const root = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failedFrame, setFailedFrame] = useState<string>()
+  const [failedVideo, setFailedVideo] = useState(false)
+  const job = useProcessing().jobs[recording.id]
   useEffect(() => {
     if (visible || !root.current) return
     const observer = new IntersectionObserver(entries => {
@@ -17,76 +21,122 @@ export function Thumbnail({ recording }: { recording: Recording }) {
     observer.observe(root.current)
     return () => observer.disconnect()
   }, [visible])
-  const indexed = useResource<{ items: Observation[] }>(visible && recording.context_status !== 'pending'
-    ? sourcePath(recording.id) + '/observations?limit=1' : null)
-  const frame = indexed.data?.items[0]?.body.evidence?.find(item => item.kind === 'frame')
+  const frame = job?.thumbnail_id
+  const playable = job?.capabilities?.playback ?? recording.original_available !== false
   return <div className="recording-thumb" ref={root}>
     <span className="thumb-empty"><Icon name="film" size={24} /></span>
-    {frame && !failed ? <img src={framePath(frame.id)} alt="" loading="lazy" onError={() => setFailed(true)} />
-      : visible && !indexed.loading && !failed && recording.original_available !== false &&
-        <video src={mediaPath(recording.id) + '#t=0.15'} preload="metadata" muted playsInline aria-hidden="true"
-          onError={() => setFailed(true)} />}
+    {!visible && !job && <Skeleton className="thumb-loading" />}
+    {visible && frame && failedFrame !== frame ? <MediaFrame frame={{ id: frame }} onError={() => setFailedFrame(frame)} />
+      : visible && !failedVideo && playable &&
+        <video src={mediaPath(recording.id)} preload="metadata" muted playsInline aria-hidden="true"
+          onLoadedMetadata={event => {
+            const video = event.currentTarget
+            if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = Math.min(.15, video.duration / 2)
+          }} onError={() => setFailedVideo(true)} />}
     <span className="thumb-duration">{clock(recording.duration)}</span>
   </div>
 }
 
 export function RecordingStatus({ recording }: { recording: Recording }) {
-  if (recording.original_available === false) return <span className="recording-status">Original unavailable</span>
-  const status = recording.status === 'complete' ? 'Indexed'
-    : recording.status === 'indexing' ? 'Indexing'
-    : recording.status === 'error' ? 'Needs attention' : 'Awaiting index'
-  return <span className={status === 'Indexed' ? 'recording-status ready' : 'recording-status'}>
-    <Icon name={status === 'Indexed' ? 'check' : 'activity'} size={13} />{status}</span>
+  const job = useProcessing().jobs[recording.id]
+  const ready = chatReadiness(recording, job)
+  const unavailable = job?.capabilities?.playback === false || (!job && recording.original_available === false)
+  const status = unavailable ? 'Original unavailable' : processingCaption(recording, job)
+  const working = job?.state === 'processing'
+  return <span className={'recording-status' + (ready?.ready ? ' ready' : working ? ' inline-activity' : '')}
+    title={ready?.blockers[0]?.reason}>
+    <Icon name={ready?.ready ? 'check' : working ? 'activity' : unavailable || job?.state === 'failed' ? 'alert' : 'clock'} size={13} />
+    <span className="truncate">{status}</span></span>
 }
 
-export function RecordingTile({ recording, selected, onClick }: {
-  recording: Recording; selected?: boolean; onClick: () => void
+export function RecordingTile({ recording, selected, onClick, blockedInProject }: {
+  recording: Recording; selected?: boolean; onClick: () => void; blockedInProject?: string
 }) {
-  return <button type="button" className="recording-tile" aria-pressed={selected} onClick={onClick}>
+  const job = useProcessing().jobs[recording.id]
+  const reason = chatReadiness(recording, job)?.blockers[0]?.reason ?? 'Waiting for chat readiness.'
+  const preview = <>
     <Thumbnail recording={recording} />
-    {selected !== undefined && <span className={selected ? 'tile-check selected' : 'tile-check'} aria-hidden="true">
+    {selected !== undefined && !blockedInProject && <span className={selected ? 'tile-check selected' : 'tile-check'} aria-hidden="true">
       {selected && <Icon name="check" size={14} />}</span>}
-    <span className="tile-text"><strong title={recordingName(recording)}>{recordingName(recording)}</strong>
+    <span className="tile-text"><strong className="clamp-two" title={recordingName(recording)}>{recordingName(recording)}</strong>
       <RecordingStatus recording={recording} /></span>
-  </button>
+  </>
+  return blockedInProject ? <div className="recording-tile unavailable-tile">
+    {preview}
+    <p className="tile-blocker" title={reason}>{reason}</p>
+    <a className="tile-processing-link" href={page('processing', blockedInProject, recording.id)}>View processing</a>
+  </div> : <button type="button" className="recording-tile" aria-pressed={selected} onClick={onClick}>{preview}</button>
 }
 
-type Imported = { videos: Recording[]; errors: { path: string; error: string }[]; canceled?: boolean }
+export type Imported = { videos: Recording[]; errors: { path: string; error: string }[] }
+export function importErrors(errors: Imported['errors']) {
+  return errors.map(item => item.path.split(/[\\/]/).at(-1) + ' · ' + item.error).join('\n')
+}
 
-export function ImportDialog({ project, onClose, onImported }: {
-  project: string; onClose: () => void; onImported: (videos: Recording[]) => void
+export function ImportDialog({ project, onClose, onImported, nativePicker = true }: {
+  project: string; onClose: () => void; onImported: (result: Imported) => void; nativePicker?: boolean
 }) {
   const [paths, setPaths] = useState('')
   const [hold, setHold] = useState(false)
-  const [working, setWorking] = useState(false)
+  const [phase, setPhase] = useState<'picking' | 'registering'>()
+  const [files, setFiles] = useState(0)
+  const [started, setStarted] = useState(0)
+  const [elapsed, setElapsed] = useState(0)
   const [error, setError] = useState('')
+  const working = Boolean(phase)
+  useEffect(() => {
+    if (phase !== 'registering') return
+    const timer = window.setInterval(() => setElapsed(Math.floor((performance.now() - started) / 1000)), 1000)
+    return () => window.clearInterval(timer)
+  }, [phase, started])
+
   async function register(native: boolean) {
-    setWorking(true)
+    if (working) return
     setError('')
     try {
       const route = projectPath(project) + '/import'
       const options = hold ? { start_ingestion: false } : {}
-      const result = await api<Imported>(native ? route + '/local-picker' : route, native ? options :
-        { ...options, paths: paths.split(/\r?\n/).map(path => path.trim()).filter(Boolean) })
-      if (result.videos.length) onImported(result.videos)
-      if (result.errors.length) {
-        setError(result.errors.map(item => item.path.split(/[\\/]/).at(-1) + ' · ' + item.error).join('\n'))
-      } else if (!result.canceled) onClose()
+      let chosen = paths.split(/\r?\n/).map(path => path.trim()).filter(Boolean)
+      if (native) {
+        setPhase('picking')
+        const selection = await api<{ paths: string[]; canceled: boolean }>(route + '/choose', {})
+        if (selection.canceled) return
+        chosen = selection.paths
+      }
+      chosen = [...new Set(chosen)]
+      if (!chosen.length || chosen.length > 16) {
+        setError('Choose between 1 and 16 recordings per import.')
+        return
+      }
+      setFiles(chosen.length)
+      setElapsed(0)
+      setStarted(performance.now())
+      setPhase('registering')
+      const result = await api<Imported>(route, { ...options, paths: chosen })
+      if (result.videos.length) onImported(result)
+      else setError(importErrors(result.errors) || 'No recordings were registered.')
     } catch (error) { setError(errorMessage(error)) }
-    finally { setWorking(false) }
+    finally { setPhase(undefined) }
   }
-  return <Dialog title="Add footage" onClose={() => { if (!working) onClose() }}>
+  return <Dialog title="Add footage" onClose={onClose} busy={working}>
     <p className="studio-muted">Select recordings from this computer. They stay in their original location.</p>
-    <button className="studio-button primary" type="button" disabled={working} onClick={() => void register(true)}>
-      <Icon name="upload" />{working ? 'Waiting for import…' : 'Browse recordings'}</button>
-    <label className="hold-option"><input type="checkbox" checked={hold}
-      onChange={event => setHold(event.target.checked)} /> Hold processing after import</label>
-    <details className="advanced-import"><summary>Enter paths manually</summary>
+    {nativePicker && <button className="studio-button primary" type="button" disabled={working} onClick={() => void register(true)}>
+      <Icon name="upload" />Browse recordings</button>}
+    <Checkbox className="hold-option" checked={hold} onChange={setHold} disabled={working}>Hold processing after import</Checkbox>
+    <details className="advanced-import" open={!nativePicker || undefined}><summary>Enter paths manually</summary>
       <form onSubmit={event => { event.preventDefault(); void register(false) }}>
-        <label>Absolute file paths, one per line<textarea value={paths} onChange={event => setPaths(event.target.value)} rows={3} /></label>
+        <label>Absolute file paths, one per line<textarea value={paths} disabled={working}
+          onChange={event => setPaths(event.target.value)} rows={3} /></label>
         <button className="studio-button" disabled={working || !paths.trim()}>Import paths</button>
       </form>
     </details>
+    {phase && <div className="import-activity" role="status">
+      <p className="inline-activity"><Icon name="activity" size={16} />
+        {phase === 'picking' ? 'Choose recordings in the Windows file picker'
+          : 'Verifying ' + files + (files === 1 ? ' recording' : ' recordings')} </p>
+      {phase === 'registering' && <p>Reading each file to check for duplicates and verify its video stream. Large files can take longer.</p>}
+    </div>}
+    {phase === 'registering' && <p className="workspace-note">Registration elapsed {clock(elapsed * 1_000_000)}</p>}
     <Problem message={error} />
   </Dialog>
 }

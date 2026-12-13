@@ -1,52 +1,161 @@
-import { useEffect, useRef } from 'react'
-import type { ReactNode } from 'react'
+import { useId, useRef } from 'react'
+import type { ComponentPropsWithoutRef, ReactNode } from 'react'
+import * as AlertPrimitive from '@radix-ui/react-alert-dialog'
+import * as CheckboxPrimitive from '@radix-ui/react-checkbox'
+import * as DialogPrimitive from '@radix-ui/react-dialog'
+import * as SelectPrimitive from '@radix-ui/react-select'
+import * as TooltipPrimitive from '@radix-ui/react-tooltip'
+import {
+  ArrowRight, Check, ChevronDown, ChevronUp, CircleAlert, Clock, Film, Folder, Layers,
+  Link, LoaderCircle, MessageSquare, PanelLeft, Pause, Play, Plus, RotateCcw, Scissors, Search, Send, Settings,
+  ShieldCheck, Sparkles, Square, Upload, X,
+} from 'lucide-react'
 
-const paths = {
-  play: 'M8 5v14l11-7z', film: 'M3 4h18v16H3zM7 4v16m10-16v16M3 9h4m-4 6h4m10-6h4m-4 6h4',
-  plus: 'M12 5v14M5 12h14', search: 'm20 20-4-4m2-5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z',
-  layers: 'm3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5',
-  spark: 'M12 2c1 6 4 9 10 10-6 1-9 4-10 10-1-6-4-9-10-10 6-1 9-4 10-10z',
-  folder: 'M3 6h7l2 3h9v11H3z', chat: 'M20 4H4v13h4l4 4v-4h8z',
-  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',
-  activity: 'M21 12a9 9 0 1 1-9-9m0 0v4', settings: 'M4 7h16M4 17h16M9 4v6m6 4v6',
-  panel: 'M3 4h18v16H3zM9 4v16m7-11-3 3 3 3',
-  chevron: 'm6 9 6 6 6-6', arrow: 'M5 12h14m-7-7 7 7-7 7',
-  send: 'm3 4 18 8-18 8 3-8zm3 8h15', close: 'm6 6 12 12M18 6 6 18',
-  upload: 'M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5',
-  check: 'm5 12 4 4L19 6', link: 'M10 14l4-4m-5 6-2 2a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0m2-2 2-2a3 3 0 0 1 4 4l-4 4a3 3 0 0 1-4 0',
-  scissors: 'm9 10 11 10M9 14l11-10M10 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm0 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
-  shield: 'm12 22 6-5 2-5V5l-8-3-8 3v7l2 5zm-4-10 3 3 5-6',
+const icons = {
+  play: Play, film: Film, plus: Plus, search: Search, layers: Layers, spark: Sparkles, folder: Folder,
+  chat: MessageSquare, clock: Clock, activity: LoaderCircle, settings: Settings, panel: PanelLeft,
+  chevron: ChevronDown, arrow: ArrowRight, send: Send, close: X, upload: Upload, check: Check,
+  link: Link, scissors: Scissors, shield: ShieldCheck, alert: CircleAlert, stop: Square, pause: Pause, retry: RotateCcw,
 }
-export type IconName = keyof typeof paths
+export type IconName = keyof typeof icons
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
-  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>
+  const Glyph = icons[name]
+  return <Glyph aria-hidden="true" size={size} strokeWidth={1.7} className="studio-icon" />
 }
 
-export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const modal = dialog.current
-    modal?.showModal()
-    return () => modal?.close()
-  }, [])
-  return <dialog className="studio-dialog" ref={dialog} aria-label={title}
-    onCancel={event => { event.preventDefault(); onClose() }}
-    onClick={event => { if (event.target === event.currentTarget) onClose() }}>
-    <div className="dialog-inner">
-      <div className="row spread"><h2>{title}</h2><button type="button" className="icon-button" onClick={onClose}
-        aria-label="Close dialog"><Icon name="close" /></button></div>
-      {children}
-    </div>
-  </dialog>
+export function Tooltip({ label, children }: { label: string; children: ReactNode }) {
+  return <TooltipPrimitive.Root>
+    <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
+    <TooltipPrimitive.Portal><TooltipPrimitive.Content sideOffset={7} className="studio-tooltip">
+      {label}
+    </TooltipPrimitive.Content></TooltipPrimitive.Portal>
+  </TooltipPrimitive.Root>
+}
+
+export const TooltipProvider = TooltipPrimitive.Provider
+
+export function SearchField(props: Omit<ComponentPropsWithoutRef<'input'>, 'type'>) {
+  return <div className="search-field">
+    <Icon name="search" size={15} /><input {...props} type="search" />
+  </div>
+}
+
+export function Select({ label, value, options, onChange, icon, className, placeholder = 'Choose a project' }: {
+  label: string; value: string; options: { id: string; name: string; detail?: string }[];
+  onChange: (value: string) => void; icon?: IconName; className?: string; placeholder?: string
+}) {
+  return <SelectPrimitive.Root value={value} onValueChange={onChange} disabled={!options.length}>
+    <SelectPrimitive.Trigger className={'studio-select ' + (className ?? '')} aria-label={label}>
+      {icon && <Icon name={icon} size={16} />}
+      <span className="select-value"><SelectPrimitive.Value placeholder={placeholder} /></span>
+      <SelectPrimitive.Icon asChild><Icon name="chevron" size={14} /></SelectPrimitive.Icon>
+    </SelectPrimitive.Trigger>
+    <SelectPrimitive.Portal>
+      <SelectPrimitive.Content className="studio-select-popup" position="popper" sideOffset={6} collisionPadding={12}>
+        <SelectPrimitive.ScrollUpButton className="select-scroll"><ChevronUp size={15} aria-hidden="true" /></SelectPrimitive.ScrollUpButton>
+        <SelectPrimitive.Viewport className="select-options">
+          {options.map(option => <SelectPrimitive.Item key={option.id} value={option.id} className="select-option"
+            textValue={option.name}>
+            <SelectPrimitive.ItemIndicator className="select-check"><Icon name="check" size={15} /></SelectPrimitive.ItemIndicator>
+            <SelectPrimitive.ItemText>{option.name}</SelectPrimitive.ItemText>
+            {option.detail && <span className="select-detail" aria-hidden="true">{option.detail}</span>}
+          </SelectPrimitive.Item>)}
+        </SelectPrimitive.Viewport>
+        <SelectPrimitive.ScrollDownButton className="select-scroll"><ChevronDown size={15} aria-hidden="true" /></SelectPrimitive.ScrollDownButton>
+      </SelectPrimitive.Content>
+    </SelectPrimitive.Portal>
+  </SelectPrimitive.Root>
+}
+
+export function Checkbox({ checked, onChange, disabled, className, children }: {
+  checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean; className?: string; children: ReactNode
+}) {
+  const labelId = useId()
+  return <label className={'studio-check-label ' + (className ?? '')}>
+    <CheckboxPrimitive.Root aria-labelledby={labelId} className="studio-checkbox" checked={checked} disabled={disabled}
+      onCheckedChange={value => onChange(value === true)}>
+      <CheckboxPrimitive.Indicator><Icon name="check" size={13} /></CheckboxPrimitive.Indicator>
+    </CheckboxPrimitive.Root>
+    <span id={labelId}>{children}</span>
+  </label>
+}
+
+function restoreDialogFocus(origin: Element | null, event: Event) {
+  event.preventDefault()
+  if (origin instanceof HTMLElement && origin.isConnected && origin !== document.body) origin.focus()
+  else document.getElementById('main-content')?.focus()
+}
+
+export function Dialog({ title, onClose, children, busy, className }: {
+  title: string; onClose: () => void; children: ReactNode; busy?: boolean; className?: string
+}) {
+  const origin = useRef(document.activeElement)
+  return <DialogPrimitive.Root open onOpenChange={open => { if (!open && !busy) onClose() }}>
+    <DialogPrimitive.Portal>
+      <DialogPrimitive.Overlay className="studio-overlay" />
+      <DialogPrimitive.Content className={'studio-dialog dialog-inner ' + (className ?? '')} aria-describedby={undefined}
+        onCloseAutoFocus={event => restoreDialogFocus(origin.current, event)}>
+        <div className="row spread">
+          <DialogPrimitive.Title>{title}</DialogPrimitive.Title>
+          <DialogPrimitive.Close className="icon-button" aria-label="Close dialog" disabled={busy}><Icon name="close" /></DialogPrimitive.Close>
+        </div>
+        {children}
+      </DialogPrimitive.Content>
+    </DialogPrimitive.Portal>
+  </DialogPrimitive.Root>
+}
+
+export function Confirm({ title, message, action, destructive, onClose, onAccept }: {
+  title: string; message: string; action: string; destructive?: boolean; onClose: () => void; onAccept: () => void
+}) {
+  const origin = useRef(document.activeElement)
+  return <AlertPrimitive.Root open onOpenChange={open => { if (!open) onClose() }}>
+    <AlertPrimitive.Portal>
+      <AlertPrimitive.Overlay className="studio-overlay" />
+      <AlertPrimitive.Content className="studio-dialog dialog-inner"
+        onCloseAutoFocus={event => restoreDialogFocus(origin.current, event)}>
+        <AlertPrimitive.Title>{title}</AlertPrimitive.Title>
+        <AlertPrimitive.Description className="studio-muted">{message}</AlertPrimitive.Description>
+        <div className="row dialog-actions">
+          <AlertPrimitive.Cancel className="studio-button">Go back</AlertPrimitive.Cancel>
+          <AlertPrimitive.Action className={'studio-button ' + (destructive ? 'danger' : 'primary')}
+            onClick={onAccept}>{action}</AlertPrimitive.Action>
+        </div>
+      </AlertPrimitive.Content>
+    </AlertPrimitive.Portal>
+  </AlertPrimitive.Root>
 }
 
 export function Empty({ icon = 'film', title, children }: { icon?: IconName; title: string; children?: ReactNode }) {
-  return <div className="studio-empty"><span className="empty-icon"><Icon name={icon} size={24} /></span>
+  return <div className="studio-empty"><Icon name={icon} size={21} />
     <h3>{title}</h3>{children}</div>
 }
 
 export function Problem({ message }: { message?: string }) {
-  return message ? <p role="alert" className="studio-problem">{message}</p> : null
+  return message ? <div role="alert" className="studio-problem"><Icon name="alert" size={16} /><p>{message}</p></div> : null
+}
+
+export function Skeleton({ className = '' }: { className?: string }) {
+  return <span aria-hidden="true" className={'skeleton ' + className} />
+}
+
+export function SkeletonRows({ label, rows = 3 }: { label: string; rows?: number }) {
+  return <div role="status" className="skeleton-rows">
+    <span className="sr-only">{label}</span>
+    {Array.from({ length: rows }, (_, index) => <div className="skeleton-row" key={index}>
+      <Skeleton className="skeleton-short" /><Skeleton />
+    </div>)}
+  </div>
+}
+
+export function SkeletonCards({ label = 'Loading recordings', className = 'library-grid', count = 4 }: {
+  label?: string; className?: string; count?: number
+}) {
+  return <div role="status" className={className}>
+    <span className="sr-only">{label}</span>
+    {Array.from({ length: count }, (_, index) => <div className="skeleton-card" key={index}>
+      <Skeleton className="skeleton-preview" /><div><Skeleton /><Skeleton className="skeleton-short" /></div>
+    </div>)}
+  </div>
 }

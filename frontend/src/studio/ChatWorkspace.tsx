@@ -3,11 +3,14 @@ import { api, errorMessage } from '../api'
 import type { ProjectDetails } from '../api'
 import { AnswerText } from '../AnswerText'
 import { Composer } from './Composer'
-import { chatPath, clock, framePath, recordingName, useResource } from './data'
+import { chatPath, clock, recordingName, useResource } from './data'
 import type { Citation, Seek, Session, Turn } from './data'
 import type { FirstMessage } from './NewChat'
-import { Empty, Icon, Problem } from './ui'
-import { VideoWorkspace } from './VideoWorkspace'
+import { Checkbox, Empty, Icon, Problem, Skeleton, SkeletonRows, Tooltip } from './ui'
+import { VideoWorkspace, VideoWorkspaceLoading } from './VideoWorkspace'
+import { chatReadiness, useProcessing } from './processingState'
+import { page } from './route'
+import { MediaFrame } from './MediaFrame'
 
 type Anchor = { turn: number; index: number }
 
@@ -19,17 +22,17 @@ function CiteTile({ cite, seek, follow, focused }: {
     <button className="evidence-jump" type="button" disabled={!cite.playback_available}
       onClick={() => seek({ sourceId: cite.video_id, start: cite.start })}
       aria-label={'Jump to ' + cite.filename + ' at ' + clock(cite.start)}>
-      <span className="evidence-image">{frame ? <img src={framePath(frame.id)} alt="" loading="lazy" />
-        : <Icon name={cite.evidence?.some(item => item.kind === 'transcript') ? 'chat' : 'film'} size={23} />}</span>
+      <span className="evidence-image"><MediaFrame frame={frame}
+        speech={cite.evidence?.some(item => item.kind === 'transcript')} /></span>
       <span className="evidence-description">
         <span className="evidence-time"><Icon name="play" size={13} /> {clock(cite.start)}–{clock(cite.end)}
           {cite.label && <span className="evidence-label">[{cite.label}]</span>}</span>
-        <strong title={cite.filename}>{cite.filename}</strong>
-        <span>{cite.text}</span>
+        <strong className="truncate" title={cite.filename}>{cite.filename}</strong>
+        <span className="clamp-two">{cite.text}</span>
       </span>
     </button>
-    {follow && <button className="icon-button evidence-follow" type="button" aria-pressed={focused}
-      onClick={follow} title="Use evidence for follow-up" aria-label="Use evidence for follow-up"><Icon name="link" size={16} /></button>}
+    {follow && <Tooltip label="Use evidence for follow-up"><button className="icon-button evidence-follow" type="button" aria-pressed={focused}
+      onClick={follow} aria-label="Use evidence for follow-up"><Icon name="link" size={16} /></button></Tooltip>}
   </div>
 }
 
@@ -83,9 +86,9 @@ function ChatTurn({ turn, anchor, seek, focus }: {
   </article>
 }
 
-export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCloud = false }: {
+export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCloud = false, chatWithReady }: {
   project: ProjectDetails; id: string; first?: FirstMessage; usedFirst: () => void; onChange: () => void;
-  allowCloud?: boolean
+  allowCloud?: boolean; chatWithReady: (ids: string[]) => void
 }) {
   const path = chatPath(project.id, id)
   const history = useResource<Session>(path)
@@ -104,7 +107,9 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
   const initial = useRef(false)
   const session = history.data
   const sources = project.videos.filter(item => session?.scope === 'project' || session?.video_ids.includes(item.id))
-  const blocker = sources.find(item => item.readiness?.conversation.ready === false)
+  const { jobs } = useProcessing()
+  const readySources = sources.filter(item => chatReadiness(item, jobs[item.id])?.ready)
+  const blocker = sources.find(item => !chatReadiness(item, jobs[item.id])?.ready)
   const ready = Boolean(session && sources.length && !blocker &&
     (session.scope === 'project' || session.video_ids.length === sources.length))
   const messages = new Map<number, Turn>()
@@ -181,7 +186,8 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
     <div className="workspace-split">
       <section className="chat-column" aria-label="Conversation">
         <div className="chat-scroll" ref={scrolling} aria-live="polite">
-          {history.loading && <p className="studio-muted" role="status">Loading conversation…</p>}
+          {history.loading && <div className="conversation-loading">
+            <Skeleton className="skeleton-question" /><SkeletonRows label="Loading conversation" rows={4} /></div>}
           <Problem message={history.error} />
           {typeof before === 'number' && <button type="button" className="studio-button" disabled={paging}
             onClick={() => void loadEarlier(before)}>{paging ? 'Loading…' : 'Load earlier messages'}</button>}
@@ -189,12 +195,19 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
             <Empty icon="chat" title="Start the conversation"><p>Ask a question about this footage to see the answer and its sources.</p></Empty>}
           {turns.map(turn => <ChatTurn key={turn.turn} turn={turn} anchor={anchor} seek={setSeek} focus={setAnchor} />)}
           {pendingText && <article className="chat-turn"><p className="user-question">{pendingText}</p>
-            <p className="workspace-note" role="status">Searching the selected recordings…</p></article>}
+            <p className="inline-activity" role="status"><Icon name="activity" size={15} />Searching the selected recordings…</p></article>}
         </div>
         <div className="follow-up-box">
           <Problem message={error} />
-          {blocker && <p className="workspace-note" role="status">{blocker.readiness?.conversation.blockers[0]?.reason ??
-            'This recording is still preparing for chat.'}</p>}
+          {blocker && <div className="chat-readiness">
+            <p className="workspace-note" role="status">This conversation includes footage that isn’t ready for chat.
+              {' '}{chatReadiness(blocker, jobs[blocker.id])?.blockers[0]?.reason ?? 'Checking readiness.'}</p>
+            <div className="row wrap">
+              <a className="studio-button" href={page('processing', project.id, blocker.id)}>View processing</a>
+              {readySources.length > 0 && <button type="button" className="studio-button"
+                onClick={() => chatWithReady(readySources.map(source => source.id))}>New chat with ready recordings</button>}
+            </div>
+          </div>}
           {selectedCitation && <div className="anchor-strip row wrap"><Icon name="link" size={15} />
             <span>Following up from {clock(selectedCitation.start)}</span>
             <button type="button" className="studio-button" onClick={() => setText('What happened next?')}>What happened next?</button>
@@ -202,13 +215,13 @@ export function ChatWorkspace({ project, id, first, usedFirst, onChange, allowCl
               <Icon name="close" size={15} /></button></div>}
           <Composer text={text} setText={setText} submit={() => void send(text)} disabled={!ready} busy={Boolean(pendingText)}
             cancel={() => sending.current?.abort()} placeholder="Ask a follow-up about this footage…">
-            {allowCloud ? <label className="scope-pill"><input type="checkbox" checked={cloud} disabled={Boolean(pendingText)}
-              onChange={event => setCloud(event.target.checked)} />Use cloud reasoning</label>
+            {allowCloud ? <Checkbox className="scope-pill" checked={cloud} disabled={Boolean(pendingText)}
+              onChange={setCloud}>Use cloud reasoning</Checkbox>
               : <span className="scope-pill"><Icon name="shield" size={15} />Local search</span>}
           </Composer>
         </div>
       </section>
-      <VideoWorkspace sources={sources} request={seek} evidence={evidence} />
+      {history.loading ? <VideoWorkspaceLoading /> : <VideoWorkspace sources={sources} request={seek} evidence={evidence} />}
     </div>
   </div>
 }

@@ -88,6 +88,55 @@ appear separately from supporting citations. Check that actual processing
 states control the available actions and that local mode disables cloud
 reasoning. The historical browser smoke scripts target the earlier UI.
 
+### Visual and keyboard review
+
+After installing the locked dependencies and building, use the browser's
+responsive viewport with page zoom at 100%. Check **1280×720**, **1440×900**
+and **1920×1080** with the empty fixture and an indexed workspace. Keep cloud
+disabled. Use an existing conversation for evidence checks.
+
+| Review surface | Expected behavior |
+| --- | --- |
+| Empty home and import | The first-recording action is visible without scrolling. Escape closes an idle import dialog and returns focus to the opener. Canceling the native picker leaves the import dialog usable. |
+| Populated home and sidebar | The footage strip scrolls independently. Filtering a large project leaves the selected scope intact. Project switching shows scoped history only. The sidebar can collapse without moving content offscreen. |
+| Project select, dialogs and composer | Arrow keys and typeahead navigate the project select. Tab exposes a visible focus ring. Mouse clicks do not add that ring. Enter sends a ready question and Shift+Enter inserts a line. |
+| Single, selected-recording and project chats | The composer stays reachable. Clicking a citation switches the video and seeks to its timestamp. Source tabs and timelines remain distinct. Arrow keys switch inspector tabs. |
+| Explorer | Playback, the active recording timeline and transcript or frame details remain usable with a long recording title. Playback and transcript browsing can be operated independently. |
+| Slow and reduced-motion states | In DevTools, throttle the local network temporarily to inspect loading in Library, Discover, a conversation and the explorer. Skeletons follow the layout and respect reduced motion. No placeholder footage appears. |
+
+Capture the empty home, populated home, an open project select, the import
+dialog and a multi-recording chat at each viewport for design review. Keep
+private evidence out of any screenshots you share externally.
+
+### Import and processing handoff
+
+Use the isolated frontend acceptance database with cloud disabled. Cancel the
+Windows picker, then import a short local fixture with **Hold processing after
+import** selected. Confirm that the dialog distinguishes choosing files from
+verifying them and opens Processing as soon as the catalog entry is saved. Add
+the same file again and confirm that the recording ID and card are reused. Try
+a batch with one usable file and one invalid file. The registered item should
+open in Processing with the other file's error visible.
+
+In a mixed-readiness test project, check Library, Projects, the sidebar and New
+Chat while one fixture processes. Confirm that they report the same readiness,
+that selecting all ready footage excludes and names unfinished recordings,
+and that a finished recording becomes selectable without reloading the page.
+Use the browser network panel to check that the studio shares batched status
+requests. Verify that reduced motion stops the meter animation.
+
+### Discover workspace
+
+Use an indexed project with at least two ready recordings and a held or
+unfinished recording. Open each Discover view and check recording and
+evidence filters and source-order sorting. Search a ready recording's
+transcript for a known line and confirm that it appears only as a transcript
+match. Open two previews from different recordings and check the exact
+interval, original playback, timeline, and surrounding transcript. Check
+that a preview-only frame is labeled as such and that reviewed cuts link
+back to their saved chat. Use a narrow viewport and slow network to confirm
+card alignment, matching loading states, and readable preview controls.
+
 ## Backend and database acceptance
 
 The migration validation suite is stored outside the public repository in the

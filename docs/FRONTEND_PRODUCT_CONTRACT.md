@@ -24,6 +24,11 @@ Settings exposes workspace consent and reads provider status from the backend.
 
 ## Library and import
 
+- The studio calls `POST /api/projects/{project_id}/import/choose` to select paths in
+  the same-origin Windows picker. It then calls the existing `/import` route to
+  fingerprint and probe the selected files and create their catalog entries.
+  Cancellation before registration leaves the catalog untouched. The combined
+  `/import/local-picker` endpoint remains available.
 - `GET /api/library?offset=0&limit=30` lists the workspace library.
   Follow `next_offset`. `GET /api/sources/{id}` supplies detail and coverage.
 - `POST /api/projects/{id}/import/local-picker` opens a single native Windows
@@ -85,6 +90,16 @@ can belong to multiple projects through the same stable video ID.
 
 ## Evidence, transcripts and discovery
 
+- The studio reads `GET /api/projects/{id}/discovery/workspace` for ready
+  recordings only. The recording filter applies before ranking. Key moments
+  and Shorts ideas exclude raw transcript rows. Transcript matches require
+  a recording and an explicit text search. Reviewed cuts come from recent
+  saved turns whose current evidence still resolves.
+- Discovery thumbnails use a cited frame where present or an indexed frame
+  inside the result interval as a separately labeled preview. The dialog
+  keeps the original media clock and loads nearby transcript context from
+  `/transcript?start_us=…&end_us=…`. Both bounds are in source microseconds.
+
 - Use `contract.source_ids`, `contract.evidence` and
   `contract.suggested_cuts`. Times are integer microseconds. Set browser
   `video.currentTime` to `start / 1_000_000`. Keep source intervals and IDs
@@ -117,6 +132,14 @@ long-form authoring are outside the production UI scope.
 
 ## Processing and settings
 
+- The studio shares `GET /api/processing?source_id=…` across screens. Each request
+  accepts up to 64 source IDs and returns the existing processing contract plus
+  available resolution, size, a frame ID, and recorded stage progress. Percentages
+  refer to measured stages. Audio estimates apply to the current audio run and
+  reasoning estimates apply to the current reasoning stage.
+- The composer requires positive backend chat readiness. If a project is mixed,
+  the studio lists excluded recordings and creates the conversation with explicit
+  ready source IDs. An existing conversation keeps its saved scope.
 - `GET /api/projects/{id}/queue` lists project jobs. Poll the visible active
   items with `GET /api/sources/{id}/processing`. Its `state` controls the
   UI. Typical transitions are `queued → processing → ready`,

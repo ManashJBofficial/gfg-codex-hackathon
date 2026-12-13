@@ -5,27 +5,33 @@ import { chatPath, projectPath, useResource } from './data'
 import type { Conversation, Seek } from './data'
 import { page, useRoute } from './route'
 import { Shell } from './Shell'
-import { ImportDialog } from './Recordings'
+import { ImportDialog, importErrors } from './Recordings'
+import type { Imported } from './Recordings'
 import { NewChat } from './NewChat'
 import type { FirstMessage } from './NewChat'
 import { ChatWorkspace } from './ChatWorkspace'
 import { Explorer, Library } from './Library'
-import { Discover, Projects } from './ProjectViews'
-import { Processing, Settings } from './Operations'
+import { Discover } from './Discover'
+import { Projects } from './ProjectViews'
+import { Settings } from './Operations'
+import { Processing } from './Processing'
 import type { Capabilities } from './Operations'
-import { Empty, Problem } from './ui'
+import { Empty, Problem, Skeleton, SkeletonCards, SkeletonRows } from './ui'
+import { useFeedback } from './feedback'
+import { ProcessingProvider } from './processingState'
 
 type Draft = { project: string; text: string; sources: string[]; revision: number }
-type ImportTarget = { project: string; select?: (ids: string[]) => void }
+type RecentImport = Imported & { project: string }
 
 export function App() {
   const route = useRoute()
-  const projects = useResource<Project[]>('/projects', 12000)
+  const notify = useFeedback()
+  const projects = useResource<Project[]>('/projects')
   const all = projects.data ?? []
   const remembered = localStorage.getItem('studio-project')
   const projectId = route.project || all.find(item => item.id === remembered)?.id ||
     all.find(item => item.id === 'library')?.id || all[0]?.id || ''
-  const project = useResource<ProjectDetails>(projectId ? projectPath(projectId) : null, 4500)
+  const project = useResource<ProjectDetails>(projectId ? projectPath(projectId) : null)
   const chats = useResource<Conversation[]>(projectId ? chatPath(projectId) : null)
   const caps = useResource<Capabilities>('/system/capabilities')
   const consent = useResource<WorkspaceConsentStatus>('/system/cloud-consent', 12000)
@@ -33,11 +39,17 @@ export function App() {
     consent.data?.effective_modalities.includes('context') && consent.data.effective_modalities.includes('transcripts'))
   const [first, setFirst] = useState<FirstMessage>()
   const [draft, setDraft] = useState<Draft>()
-  const [importing, setImporting] = useState<ImportTarget>()
+  const [importing, setImporting] = useState<string>()
+  const [recentImport, setRecentImport] = useState<RecentImport>()
   const [explore, setExplore] = useState<{ projectId: string; target: Seek }>()
   const active = project.data
 
   useEffect(() => { if (active) localStorage.setItem('studio-project', active.id) }, [active?.id])
+  useEffect(() => {
+    const sync = () => { project.refresh(); projects.refresh() }
+    window.addEventListener('focus', sync)
+    return () => window.removeEventListener('focus', sync)
+  }, [project.refresh, projects.refresh])
 
   function refresh() { projects.refresh(); project.refresh() }
 
@@ -57,8 +69,18 @@ export function App() {
     location.hash = page('recording', projectId, target.sourceId)
   }
 
-  function importFootage(select?: (ids: string[]) => void) {
-    setImporting({ project: projectId, select })
+  function importFootage() { setImporting(projectId) }
+
+  function imported(result: Imported) {
+    if (!importing) return
+    const unique = [...new Set(result.videos.map(item => item.id))]
+    const reused = unique.filter(id => result.videos.filter(item => item.id === id).every(item => item.reused_registration)).length
+    const message = unique.length === 1 ? '1 recording registered' : unique.length + ' recordings registered'
+    setRecentImport({ ...result, project: importing })
+    setImporting(undefined)
+    refresh()
+    notify(reused ? message + ' · ' + reused + ' already in library' : message)
+    location.hash = page('processing', importing, unique[0])
   }
 
   function created(message: FirstMessage) {
@@ -74,12 +96,18 @@ export function App() {
   if (!active) view = <div className="studio-page">
     <Problem message={startupError} />
     {startupError ? <button type="button" className="studio-button" onClick={refresh}>Retry connection</button>
-      : <Empty title={projects.loading || project.loading ? 'Opening your workspace…' : 'No projects available'} />}
+      : projects.loading || project.loading ? <div className="workspace-loading">
+        <div role="status"><span className="sr-only">Opening workspace</span><Skeleton className="skeleton-heading" /></div>
+        {route.screen === 'chat' && !route.item && <Skeleton className="skeleton-composer" />}
+        {['processing', 'settings'].includes(route.screen) ? <SkeletonRows label="Loading workspace details" />
+          : <SkeletonCards label="Loading workspace recordings" />}
+      </div> : <Empty title="No projects available" />}
   </div>
   else if (route.screen === 'chat' && route.item) view = <ChatWorkspace key={projectId + '/' + route.item}
     project={active} id={route.item} first={first?.chatId === route.item ? first : undefined}
-    usedFirst={() => setFirst(undefined)} onChange={chats.refresh} allowCloud={allowCloud} />
-  else if (route.screen === 'library') view = <Library key={projectId} project={active} add={done => importFootage(() => done())} />
+    usedFirst={() => setFirst(undefined)} onChange={chats.refresh} allowCloud={allowCloud}
+    chatWithReady={sources => startDraft('', sources)} />
+  else if (route.screen === 'library') view = <Library key={projectId} project={active} add={importFootage} />
   else if (route.screen === 'recording' && route.item) view = <Explorer key={projectId + '/' + route.item}
     project={active} id={route.item} refresh={refresh} chat={sources => startDraft('', sources)}
     request={explore?.projectId === projectId && explore.target.sourceId === route.item ? explore.target : undefined} />
@@ -88,18 +116,22 @@ export function App() {
     add={() => importFootage()} startChat={() => startDraft()} />
   else if (route.screen === 'discover') view = <Discover key={projectId} project={active} open={openExplorer} draft={startDraft} />
   else if (route.screen === 'processing') view = <Processing key={projectId} project={active}
-    add={() => importFootage()} refresh={refresh} />
+    add={importFootage} target={route.item} registered={recentImport?.project === projectId ? recentImport.videos : []}
+    importWarning={recentImport?.project === projectId ? importErrors(recentImport.errors) : ''}
+    dismissWarning={() => setRecentImport(undefined)} />
   else if (route.screen === 'settings') view = <Settings consent={consent.data} capabilities={caps.data}
     refresh={() => { consent.refresh(); caps.refresh(); project.refresh() }} />
   else view = <NewChat key={projectId + ':' + (currentDraft?.revision ?? 0)} project={projectId}
     projects={all} active={active} selectProject={changeProject} addFootage={importFootage}
     created={created} initialText={currentDraft?.text} initialSources={currentDraft?.sources} allowCloud={allowCloud} />
 
-  return <Shell route={route} project={projectId} projects={all} chats={chats.data ?? []} changeProject={changeProject}>
+  return <ProcessingProvider projectSources={active?.videos.map(video => video.id) ?? []}>
+  <Shell route={route} project={projectId} projects={all} chats={chats.data ?? []} videos={active?.videos ?? []}
+    chatsLoading={chats.loading} changeProject={changeProject}>
     {startupError && active && <div className="workspace-problem"><Problem message={startupError} /></div>}
     {view}
-    {importing && <ImportDialog project={importing.project} onClose={() => setImporting(undefined)} onImported={videos => {
-      importing.select?.(videos.map(item => item.id)); refresh()
-    }} />}
+    {importing && <ImportDialog project={importing} nativePicker={caps.data?.native_recording_picker}
+      onClose={() => setImporting(undefined)} onImported={imported} />}
   </Shell>
+  </ProcessingProvider>
 }
