@@ -167,6 +167,40 @@ class Task5Tests(unittest.TestCase):
                 self.assertEqual(item["preview_frame"]["time"], item["start"])
                 self.assertTrue(item["preview_frame"]["cited"])
 
+    def test_local_overview_cites_native_speech_and_respects_speech_exclusion(self):
+        settings = replace(self.settings("local-overview"), cloud_enabled=False, api_key="", decode_backend="cpu")
+        with self.dashboard(settings) as (engine, client):
+            project, _, first, second, _, _ = self.populate(engine, client)
+            with engine.store.connect() as db:
+                db.execute("DELETE FROM observation WHERE source=?", (first,))
+                db.execute("DELETE FROM search WHERE source=? AND kind='observation'", (first,))
+                text = "We will test the emergency light after installing the beacon."
+                db.execute("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)",
+                           (first + "-middle-speech", first, 1, 2*US, 3*US, text, "{}"))
+                add_text(db, "transcript", first, first + "-middle-speech", 2*US, 3*US, text)
+            engine.project_knowledge.prepare_source(first)
+            route = f"/api/projects/{project}/ask"
+            question = {"query": "What is happening in this recording? Give me a brief overview with relevant timestamps.",
+                        "scope": "video", "video_ids": [first], "cloud": False, "read_only": True}
+            response = client.post(route, json=question)
+            self.assertEqual(response.status_code, 200, response.text)
+            answer = response.json()
+            self.assertEqual(answer["tools"], ["overview"])
+            self.assertEqual(answer["outcome"], "partial")
+            self.assertEqual(answer["mode"], "local")
+            self.assertEqual(answer["evidence_plan"]["channels"], ["transcript_passages"])
+            self.assertEqual([row["phase"] for row in answer["findings"]], ["Beginning", "Middle", "Ending"])
+            self.assertEqual({row["video_id"] for row in answer["findings"]}, {first})
+            self.assertIn(text, answer["answer"])
+            self.assertNotIn("private passphrase", answer["answer"])
+            self.assertEqual(len(answer["contract"]["evidence"]), 3)
+            self.assertEqual(answer["provider_usage"]["model_calls"], [])
+            visuals = client.post(route, json=question | {"include_transcripts": False}).json()
+            self.assertEqual(visuals["evidence_plan"]["channels"], ["indexed_frames"])
+            self.assertEqual(len(visuals["findings"]), 3)
+            self.assertTrue(all(ref["kind"] == "frame" for row in visuals["findings"] for ref in row["evidence"]))
+            self.assertNotIn(text, visuals["answer"])
+
     def test_conversation_creation_retry_search_and_history_after_restart(self):
         settings = replace(self.settings("chat-url-recovery"), cloud_enabled=False, api_key="", decode_backend="cpu")
         with self.dashboard(settings) as (engine, client):

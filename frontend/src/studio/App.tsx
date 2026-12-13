@@ -37,6 +37,14 @@ export function App() {
   const consent = useResource<WorkspaceConsentStatus>('/system/cloud-consent', 12000)
   const allowCloudContext = Boolean(caps.data?.credentials_configured && consent.data?.effective_modalities.includes('context'))
   const allowCloud = allowCloudContext && Boolean(consent.data?.effective_modalities.includes('transcripts'))
+  const cloudAccess = {
+    context: allowCloudContext,
+    transcripts: allowCloud,
+    unavailable: !caps.data || !consent.data ? 'Cloud availability is being checked.'
+      : !consent.data.cloud_enabled ? 'This backend is running in local mode. Launch it with a configured cloud provider to enable cloud reasoning.'
+        : !caps.data.credentials_configured ? 'The configured cloud provider has no credentials.'
+          : 'Allow indexed context sharing in Settings to enable cloud reasoning.',
+  }
   const [draft, setDraft] = useState<Draft>()
   const [importing, setImporting] = useState<string>()
   const [recentImport, setRecentImport] = useState<RecentImport>()
@@ -131,7 +139,7 @@ export function App() {
       </div> : <Empty title="No projects available" />}
   </div>
   else if (route.screen === 'chat' && route.item) view = <ChatWorkspace key={projectId + '/' + route.item}
-    project={active} id={route.item} onChange={chats.refresh} allowCloud={allowCloud}
+    project={active} id={route.item} onChange={chats.refresh} cloudAccess={cloudAccess}
     chatWithReady={sources => startDraft('', sources)} />
   else if (route.screen === 'library') view = <Library key={projectId} project={active} projects={all} add={importFootage}
     create={() => setCreatingProject(true)} refresh={refresh} />
@@ -151,7 +159,7 @@ export function App() {
     refresh={() => { consent.refresh(); caps.refresh(); project.refresh() }} />
   else view = <NewChat key={projectId + ':' + (currentDraft?.revision ?? 0)} active={active} addFootage={importFootage}
     created={created} onChange={chats.refresh} initialText={currentDraft?.text} initialSources={currentDraft?.sources}
-    allowCloud={allowCloud} />
+    cloudAccess={cloudAccess} />
 
   return <ProcessingProvider projectSources={active?.videos.map(video => video.id) ?? []} invalidation={processingInvalidation}>
   <Shell route={route} project={projectId} projects={all} chats={chats.data ?? []} videos={active?.videos ?? []}

@@ -77,6 +77,8 @@ export type Source = {
   }> } | null
   readiness?: {
     conversation: { ready: boolean; blockers: { stage: string; reason: string }[] }
+    speech_search?: boolean
+    multimodal?: boolean
     fusion_progress: { completed: number; total?: number | null; pending?: number | null;
       failures: { start: number; end: number; error: string }[] }
   }

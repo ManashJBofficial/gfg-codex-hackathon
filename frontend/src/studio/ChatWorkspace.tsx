@@ -3,7 +3,8 @@ import type { ReactNode } from 'react'
 import { api, errorMessage } from '../api'
 import type { ProjectDetails } from '../api'
 import { AnswerText } from '../AnswerText'
-import { Composer, ReasoningMode } from './Composer'
+import { cloudBlocker, Composer, ReasoningMode } from './Composer'
+import type { CloudAccess } from './Composer'
 import { chatPath, clock, recordingName, useResource } from './data'
 import type { Citation, Seek, Session, Turn } from './data'
 import { Confirm, Dialog, Empty, Icon, Problem, Skeleton, SkeletonRows, Tooltip } from './ui'
@@ -90,9 +91,9 @@ function ChatTurn({ turn, anchor, seek, focus, activity }: {
   </article>
 }
 
-export function ChatWorkspace({ project, id, onChange, allowCloud = false, chatWithReady }: {
+export function ChatWorkspace({ project, id, onChange, cloudAccess, chatWithReady }: {
   project: ProjectDetails; id: string; onChange: () => void;
-  allowCloud?: boolean; chatWithReady: (ids: string[]) => void
+  cloudAccess?: CloudAccess; chatWithReady: (ids: string[]) => void
 }) {
   const path = chatPath(project.id, id)
   const history = useResource<Session>(path)
@@ -114,6 +115,7 @@ export function ChatWorkspace({ project, id, onChange, allowCloud = false, chatW
   const { pending, running, stopping, preview, completed } = chatRequest(project.id, id)
   const session = history.data
   const sources = project.videos.filter(item => session?.scope === 'project' || session?.video_ids.includes(item.id))
+  const reasoningBlocker = cloudBlocker(cloudAccess, sources, session?.include_speech)
   const { jobs } = useProcessing()
   const readySources = sources.filter(item => chatReadiness(item, jobs[item.id])?.ready)
   const blocker = sources.find(item => !chatReadiness(item, jobs[item.id])?.ready)
@@ -153,7 +155,7 @@ export function ChatWorkspace({ project, id, onChange, allowCloud = false, chatW
     if (!question || !ready || running || pending) return
     setError('')
     try {
-      queueQuestion(project.id, id, question, allowCloud && cloud, anchor)
+      queueQuestion(project.id, id, question, !reasoningBlocker && cloud, anchor)
       setText('')
       setAnchor(undefined)
       void runChatRequest(project.id, id)
@@ -317,7 +319,7 @@ export function ChatWorkspace({ project, id, onChange, allowCloud = false, chatW
               <Icon name="close" size={15} /></button></div>}
           <Composer text={text} setText={setText} submit={() => send(text)} disabled={!ready || Boolean(pending)} busy={running}
             cancel={stopping ? undefined : () => void stop()} placeholder="Ask a follow-up about this footage…"
-            mode={<ReasoningMode allowed={allowCloud} cloud={cloud} disabled={running} onChange={setCloud} />} />
+            mode={<ReasoningMode blocked={reasoningBlocker} cloud={cloud} disabled={running} onChange={setCloud} />} />
         </div>
       </section>
     </ExplorerSplit>

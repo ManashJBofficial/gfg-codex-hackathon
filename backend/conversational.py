@@ -10,8 +10,8 @@ from time import perf_counter
 import numpy as np
 
 from .config import ConfigurationError, US, encode, key
-from .conversation_context import (BROAD, PROGRESSION, SIGNIFICANT, SPEECH, conversation_records,
-                                   conversation_reply, coverage_reply, coverage_rows, original_dialogue,
+from .conversation_context import (BROAD, PHASES, PROGRESSION, SIGNIFICANT, SPEECH, conversation_records,
+                                   conversation_reply, coverage_reply, coverage_rows, indexed_overview_rows, original_dialogue,
                                    saved_context, whole_records)
 from .conversation_relevance import (AUDIO_ONLY, REACTIONS, global_stories, reaction_records, relevant,
                                      question_topics, requested_count, select_stories, story_records, visual_reaction_query)
@@ -1972,7 +1972,28 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 failures.append(provider_failure(error, cancelled, "thematic_expansion"))
         rows = playable_rows(engine.store, list({(row["video_id"], row["id"], row["kind"], row.get("answer")): row
                                                 for row in raw}.values()), sources, speech)
+        if tool == "overview" and not scope_limited:
+            ordinal = plan[0]["video"]
+            overview_scope = list(sources.values())[ordinal-1:ordinal] if ordinal else sources.values()
+            for source in overview_scope:
+                sid = source["id"]
+                missing = set(PHASES) - {row.get("phase") for row in rows if row["video_id"] == sid}
+                if not missing or not budget.remaining():
+                    continue
+                with engine.store.connect() as db:
+                    events = list(saved_event_rows(db, sid, speech))
+                reviewed = [with_phase(row, source) for row in playable_rows(engine.store, events, sources, speech)]
+                rows.extend(row for row in reviewed if row["phase"] in missing)
+                missing.difference_update(row["phase"] for row in reviewed)
+                if missing:
+                    rows.extend(playable_rows(engine.store, indexed_overview_rows(engine.store, source, missing, speech),
+                                              sources, speech))
         typed_plan = make_plan(plan)
+        overview_channels = {"transcript": "transcript_passages", "frame": "indexed_frames"}
+        fallbacks = tuple(dict.fromkeys(overview_channels[row["overview_basis"]]
+                                       for row in rows if row.get("overview_basis")))
+        if fallbacks:
+            typed_plan = replace(typed_plan, channels=typed_plan.channels + fallbacks)
         if execution:
             typed_plan = replace(typed_plan, count=execution.count or typed_plan.count,
                                  verification=execution.verification or typed_plan.verification,
@@ -2609,7 +2630,8 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     notice = f"Automatic original-frame inspection checked {count} indexed candidate intervals."
         elif full_scope:
             primary, extra = coverage_rows(rows, overview_sources)
-            required_coverage = {(row["video_id"], row["phase"]) for row in primary}
+            required_coverage = {(row["video_id"], row["phase"]) for row in primary
+                                 if row.get("overview_basis") != "frame"}
             if compare_progression:
                 answer, selected = progression_reply(overview_sources, primary), primary
             else:
@@ -2655,6 +2677,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 structured = {row["video_id"] for row in full_rows if "episode_start" in row}
                 candidates = [row for row in full_rows if row.get("terminal") or row["kind"] != "ai_observation"
                               or row["video_id"] not in structured]
+                candidates = [row for row in candidates if row.get("overview_basis") != "frame"]
             with engine.store.connect() as db:
                 events = [row for sid in overview_sources for row in saved_event_rows(db, sid, speech)]
             candidates = candidates + playable_rows(engine.store, events, sources, speech)
@@ -2666,7 +2689,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             if knowledge_metrics["omitted_rows"] or knowledge_metrics["summaries_shortened"]:
                 budget_notice = "The context budget selected knowledge branches across the requested scope."
                 notice = " ".join(filter(None, (notice, budget_notice)))
-            if not compact_packet[0] or knowledge_metrics["over_budget"]:
+            if available and (not compact_packet[0] or knowledge_metrics["over_budget"]):
                 available = False
                 notice = " ".join(filter(None, (notice, "No playable compact evidence fit the context budget.")))
         uncertainty, claims, claim_diagnostics = "", [], []
@@ -3053,6 +3076,8 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             ranking = ranking | {"selected_distribution": distribution(
                 selected, {sid: source["duration"] for sid, source in sources.items()})}
         outcome = "clarification_required" if tool == "clarify" else None
+        if full_scope and mode == "local" and any(row.get("overview_basis") for row in selected):
+            outcome = "partial"
         if compare_progression and selected and not progression_complete:
             outcome = "partial"
         if selected and (tool == "occurrences" or

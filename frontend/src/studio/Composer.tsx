@@ -1,13 +1,26 @@
 import { useLayoutEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { Icon, Select, Tooltip } from './ui'
+import type { Recording } from './data'
 
-export function ReasoningMode({ allowed, cloud, onChange, disabled }: {
-  allowed: boolean; cloud: boolean; onChange: (value: boolean) => void; disabled?: boolean
+export type CloudAccess = { context: boolean; transcripts: boolean; unavailable: string }
+
+export function cloudBlocker(access: CloudAccess | undefined, sources: Recording[], includeSpeech = true) {
+  if (!access?.context) return access?.unavailable || 'Cloud reasoning is unavailable.'
+  if (includeSpeech && !access.transcripts && sources.some(source =>
+    (source.readiness?.speech_search ?? source.audio_status === 'complete') || source.readiness?.multimodal)) {
+    return 'Allow transcript sharing in Settings to use cloud reasoning for recordings with indexed speech.'
+  }
+  return ''
+}
+
+export function ReasoningMode({ blocked, cloud, onChange, disabled }: {
+  blocked: string; cloud: boolean; onChange: (value: boolean) => void; disabled?: boolean
 }) {
-  if (!allowed) return <span className="composer-mode composer-mode-local" title="Local search">
+  if (blocked) return <Tooltip label={blocked}><span className="composer-mode composer-mode-local" tabIndex={0}
+    aria-label={'Local search. ' + blocked}>
     <Icon name="shield" size={15} /><span>Local search</span>
-  </span>
+  </span></Tooltip>
   return <Select label="Reasoning mode" value={cloud ? 'cloud' : 'local'} onChange={mode => onChange(mode === 'cloud')}
     className="composer-mode" icon={cloud ? 'spark' : 'shield'} disabled={disabled} options={[
       { id: 'local', name: 'Local search' }, { id: 'cloud', name: 'Cloud reasoning' },

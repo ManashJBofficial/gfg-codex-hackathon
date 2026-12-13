@@ -91,6 +91,10 @@ can belong to multiple projects through the same stable video ID.
   parameters before chat. A 409 `scope_not_ready` includes stage blockers.
   Retry when knowledge preparation clears. Source media or processing blockers
   need repair or action.
+- Local chat readiness covers searchable evidence. When generated overview
+  context is missing, whole-recording questions can cite representative
+  transcript passages or offer timestamped frame previews. These partial
+  results distinguish indexed speech and playback from visual interpretation.
 - `GET/POST /api/projects/{id}/conversations` lists or starts sessions.
   The list accepts `q` to search titles and previously submitted questions.
   Create with `{"name":"Demo review","scope":"video","video_ids":["source-a"]}`.

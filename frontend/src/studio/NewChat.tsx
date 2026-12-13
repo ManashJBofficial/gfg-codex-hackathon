@@ -2,7 +2,8 @@ import { useState } from 'react'
 import type { ProjectDetails } from '../api'
 import { errorMessage } from '../api'
 import { beginChat, chatRequest, discardChatRequest, pendingCreation, runChatRequest, useChatRequests } from './chatRequests'
-import { Composer, ReasoningMode } from './Composer'
+import { cloudBlocker, Composer, ReasoningMode } from './Composer'
+import type { CloudAccess } from './Composer'
 import { SourceScope, SourceChooser } from './SourceChooser'
 import { Icon, Problem, Tooltip } from './ui'
 import { chatReadiness, useProcessing } from './processingState'
@@ -17,9 +18,9 @@ const prompts = [
   { label: 'Suggest Shorts', prompt: 'Suggest three distinct Shorts of 30 to 55 seconds with a hook and payoff.' },
 ]
 
-export function NewChat({ active, addFootage, created, onChange, initialText = '', initialSources = [], allowCloud = false }: {
+export function NewChat({ active, addFootage, created, onChange, initialText = '', initialSources = [], cloudAccess }: {
   active: ProjectDetails; addFootage: () => void; created: (id: string) => void; onChange: () => void;
-  initialText?: string; initialSources?: string[]; allowCloud?: boolean
+  initialText?: string; initialSources?: string[]; cloudAccess?: CloudAccess
 }) {
   const [text, setText] = useState(initialText)
   const [ids, setIds] = useState(initialSources)
@@ -36,6 +37,7 @@ export function NewChat({ active, addFootage, created, onChange, initialText = '
   const readyIds = new Set(readyVideos.map(source => source.id))
   const attached = whole ? readyVideos : videos.filter(source => ids.includes(source.id))
   const selected = attached.filter(source => readyIds.has(source.id)).map(source => source.id)
+  const reasoningBlocker = cloudBlocker(cloudAccess, attached.filter(source => readyIds.has(source.id)))
   const excluded = whole ? videos.length - readyVideos.length : attached.length - selected.length
   const selectionTooLarge = selected.length > 500
   useChatRequests()
@@ -52,7 +54,7 @@ export function NewChat({ active, addFootage, created, onChange, initialText = '
     setError('')
     try {
       const locationAtSubmit = location.href
-      const id = pending?.id ?? beginChat(active.id, selected, query, allowCloud && cloud)
+      const id = pending?.id ?? beginChat(active.id, selected, query, !reasoningBlocker && cloud)
       void runChatRequest(active.id, id, conversation => {
         onChange()
         if (location.href === locationAtSubmit) created(conversation)
@@ -94,7 +96,7 @@ export function NewChat({ active, addFootage, created, onChange, initialText = '
     <div className="new-composer">
       <Composer inputId="new-question" text={pending?.question.text ?? text} setText={setText} submit={submit} busy={busy}
         disabled={Boolean(pending) || !selected.length || selectionTooLarge} placeholder="What would you like to find?"
-        mode={<ReasoningMode allowed={allowCloud} cloud={cloud} onChange={setCloud} disabled={busy} />}>
+        mode={<ReasoningMode blocked={reasoningBlocker} cloud={cloud} onChange={setCloud} disabled={busy} />}>
         <Tooltip label="Add footage">
           <button type="button" className={'composer-control' + (videos.length ? ' composer-add' : '')}
             onClick={addFootage} aria-label="Add footage"><Icon name="plus" size={17} />{!videos.length && 'Add footage'}</button>

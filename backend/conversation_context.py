@@ -1,11 +1,18 @@
 """Select saved evidence according to the coverage and modality the question requires."""
 import json
+from collections import Counter
+from math import log1p, sqrt
 from pathlib import Path
 import re
+from textwrap import shorten
 
 from .audio_index import speech_findings
+from .config import US
 from .grounded_evidence import episode_rows, observation_answer, salient_words
+from .media import ANCHOR
 from .project_facts import REQUIREMENT
+from .source_units import utterance_units
+from .telemetry import progress
 
 
 PHASES = ("Beginning", "Middle", "Ending")
@@ -47,13 +54,85 @@ def whole_records(store, source, speech):
             if speech or not body.get("used_transcript"):
                 rows.append(dict(item) | dict(video_id=sid, kind="ai_observation", answer=observation_answer(body),
                                              evidence=body.get("evidence", []), uncertainty=body.get("uncertainty", "")))
-    return [row | {"phase": PHASES[min(2, ((row["start"] + row["end"]) * 3 // 2) // max(1, duration))]}
+    return [row | {"phase": phase_at((row["start"] + row["end"]) // 2, duration)}
             for row in rows if row["answer"] and row["evidence"]]
+
+
+def phase_at(at, duration):
+    return PHASES[min(2, at * 3 // max(1, duration))]
+
+
+def indexed_overview_rows(store, source, missing, speech):
+    """Use representative passages or a timestamped frame for uncovered regions."""
+    sid, duration = source["id"], source["duration"]
+    groups = {phase: [] for phase in missing}
+    previous_terms = set()
+    with store.connect() as db:
+        if speech:
+            progress("speech")
+            for row in utterance_units(db, sid):
+                phase = phase_at((row["start"] + row["end"]) // 2, duration)
+                if phase in groups:
+                    groups[phase].append(row)
+        for index, phase in enumerate(PHASES):
+            if phase not in groups:
+                continue
+            start, end = [(duration * boundary + 2) // 3 for boundary in (index, index + 1)]
+            passages = groups[phase]
+            if speech and not passages:
+                for ref in db.execute("""SELECT id,start,end,track,text FROM transcript WHERE source=?
+                                         AND start>=? AND end<=? AND end>start AND length(trim(text))>0
+                                         ORDER BY length(text) DESC,start,id LIMIT 8""", (sid, start, end)):
+                    passages.append(dict(ref) | {"kind": "transcript", "answer": ref["text"],
+                                                 "evidence": [dict(ref) | {"kind": "transcript"}]})
+            if passages:
+                terms = [salient_words(row["answer"]) for row in passages]
+                time_buckets = {}
+                for row, vocabulary in zip(passages, terms):
+                    time_buckets.setdefault(row["start"] // (30 * US), set()).update(vocabulary)
+                frequency = Counter(term for vocabulary in time_buckets.values() for term in vocabulary)
+                ranked = sorted(zip(passages, terms), key=lambda item: (
+                    -sum(log1p(frequency[term] - 1) for term in sorted(item[1] - previous_terms))
+                    / sqrt(max(1, len(item[1]))),
+                    -min(24, len(item[1])), item[0]["start"], item[0]["id"]))
+                first, vocabulary = ranked[0]
+                previous_terms.update(vocabulary)
+                distinct = [first] + [row for row, _ in ranked[1:]
+                                      if row["end"] <= first["start"] or row["start"] >= first["end"]][:1]
+                for rank, row in enumerate(distinct):
+                    yield row | {"video_id": sid, "phase": phase, "overview_rank": rank,
+                                 "overview_basis": "transcript"}
+                continue
+            progress("visual")
+            target = (start + end) // 2
+            frame = db.execute("""SELECT id,time FROM frame WHERE source=? AND time>=? AND time<? AND flags&?<>0
+                                  ORDER BY ABS(time-?),time,id LIMIT 1""", (sid, start, end, ANCHOR, target)).fetchone()
+            if frame:
+                yield dict(id=frame["id"], video_id=sid, start=frame["time"], end=min(end, frame["time"] + 2*US),
+                           phase=phase, kind="indexed_frame", answer="Indexed frame preview",
+                           overview_basis="frame", evidence=[{"id": frame["id"], "kind": "frame"}])
+
+
+def overview_time(at):
+    seconds = at // US
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
+
+
+def overview_excerpt(row):
+    if row.get("overview_basis") != "transcript":
+        return row
+    ref = max(row["evidence"], key=lambda item: (
+        len(salient_words(item["text"])) / sqrt(max(1, len(item["text"].split())))
+        + 0.35 * bool(DECISION.search(item["text"])), -item["start"]))
+    return row | dict(id=ref["id"], start=ref["start"], end=ref["end"], kind="transcript",
+                      answer=ref["text"], evidence=[ref])
 
 
 def coverage_rows(rows, sources):
     priority = {"episode_activity": 4, "episode_events": 3, "episode_outcomes": 3,
-                "episode_discussion": 2, "ai_observation": 1}
+                "episode_discussion": 2, "ai_observation": 1, "verified_event": 3}
     groups = {}
     for row in rows:
         groups.setdefault((row["video_id"], row["phase"]), []).append(row)
@@ -63,6 +142,7 @@ def coverage_rows(rows, sources):
             group = groups.get((sid, phase), [])
             target = (sources[sid]["duration"] * index) // 2
             ranked = sorted(group, key=lambda r: (-priority.get(r["kind"], 0),
+                                                 r.get("overview_rank", 0),
                                                  -r["start"] if phase == "Ending" else
                                                  abs((r["start"] + r["end"]) // 2 - target),
                                                  -min(3, len(r["evidence"])), r["id"]))
@@ -81,6 +161,8 @@ def coverage_reply(store, sources, rows, speech, progression):
     if not sources:
         return "There are no recordings in the requested scope.", []
     primary, extra = coverage_rows(rows, sources)
+    primary = [overview_excerpt(row) | {"label": str(index)} if row.get("overview_basis") else row
+               for index, row in enumerate(primary, 1)]
     paragraphs = []
     for sid, source in sources.items():
         overview, _ = saved_context(store, source, speech)
@@ -93,8 +175,23 @@ def coverage_reply(store, sources, rows, speech, progression):
             if overview.get("uncertainty"):
                 paragraphs.append("Uncertainty — " + overview["uncertainty"])
             continue
+        scoped = [row for row in primary if row["video_id"] == sid]
+        if scoped and all(row.get("overview_basis") for row in scoped):
+            if any(row["overview_basis"] == "transcript" for row in scoped):
+                paragraphs.append("Indexed speech gives a partial overview. These excerpts show what was said. Visual activity is unverified.")
+            else:
+                paragraphs.append("The local index has timestamped frames. It has no description of the activity in these intervals.")
         for phase in PHASES:
             matching = [r for r in primary + extra if r["video_id"] == sid and r["phase"] == phase]
+            if matching and (basis := matching[0].get("overview_basis")):
+                item = matching[0]
+                at = overview_time(item["start"])
+                if basis == "transcript":
+                    excerpt = shorten(item["answer"], width=190, placeholder="…")
+                    paragraphs.append(f"{phase} ({at}) · Transcript excerpt: “{excerpt}” [{item['label']}]")
+                else:
+                    paragraphs.append(f"{phase} ({at}) · Indexed frame preview [{item['label']}]")
+                continue
             paragraphs.append(phase + " — " + (" ".join(r["answer"].rstrip(".") + "." for r in matching)
                                                if matching else "The index has no playable evidence for this part."))
     return "\n".join(paragraphs), primary
