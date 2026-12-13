@@ -25,10 +25,12 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   return <Glyph aria-hidden="true" size={size} strokeWidth={1.7} className="studio-icon" />
 }
 
-export function Tooltip({ label, children }: { label: string; children: ReactNode }) {
-  return <TooltipPrimitive.Root>
+export function Tooltip({ label, children, side = 'top' }: {
+  label: string; children: ReactNode; side?: 'top' | 'right' | 'bottom' | 'left'
+}) {
+  return <TooltipPrimitive.Root disableHoverableContent>
     <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
-    <TooltipPrimitive.Portal><TooltipPrimitive.Content sideOffset={7} className="studio-tooltip">
+    <TooltipPrimitive.Portal><TooltipPrimitive.Content side={side} sideOffset={7} className="studio-tooltip">
       {label}
     </TooltipPrimitive.Content></TooltipPrimitive.Portal>
   </TooltipPrimitive.Root>
@@ -42,16 +44,17 @@ export function SearchField(props: Omit<ComponentPropsWithoutRef<'input'>, 'type
   </div>
 }
 
-export function Select({ label, value, options, onChange, icon, className, disabled, placeholder = 'Choose a project' }: {
+export function Select({ label, value, options, onChange, icon, className, disabled, tooltip, placeholder = 'Choose a project' }: {
   label: string; value: string; options: { id: string; name: string; detail?: string }[];
-  onChange: (value: string) => void; icon?: IconName; className?: string; disabled?: boolean; placeholder?: string
+  onChange: (value: string) => void; icon?: IconName; className?: string; disabled?: boolean; tooltip?: string; placeholder?: string
 }) {
-  return <SelectPrimitive.Root value={value} onValueChange={onChange} disabled={disabled || !options.length}>
-    <SelectPrimitive.Trigger className={'studio-select ' + (className ?? '')} aria-label={label}>
+  const trigger = <SelectPrimitive.Trigger className={'studio-select ' + (className ?? '')} aria-label={label}>
       {icon && <Icon name={icon} size={16} />}
       <span className="select-value"><SelectPrimitive.Value placeholder={placeholder} /></span>
       <SelectPrimitive.Icon asChild><Icon name="chevron" size={14} /></SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
+  return <SelectPrimitive.Root value={value} onValueChange={onChange} disabled={disabled || !options.length}>
+    {tooltip ? <Tooltip label={tooltip} side="right">{trigger}</Tooltip> : trigger}
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content className="studio-select-popup" position="popper" sideOffset={6} collisionPadding={12}>
         <SelectPrimitive.ScrollUpButton className="select-scroll"><ChevronUp size={15} aria-hidden="true" /></SelectPrimitive.ScrollUpButton>

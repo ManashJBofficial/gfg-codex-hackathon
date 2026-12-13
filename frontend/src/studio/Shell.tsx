@@ -18,12 +18,12 @@ const secondary: [Screen, IconName, string][] = [
   ['processing', 'queue', 'Processing'], ['settings', 'settings', 'Settings'],
 ]
 
-export function ProjectSelect({ projects, project, onChange, onCreate }: {
-  projects: Project[]; project: string; onChange: (value: string) => void; onCreate?: () => void
+export function ProjectSelect({ projects, project, onChange, onCreate, tooltip }: {
+  projects: Project[]; project: string; onChange: (value: string) => void; onCreate?: () => void; tooltip?: string
 }) {
   const createOption = '__create_project__'
   const options = projects.map(item => ({ id: item.id, name: projectLabel(item), detail: projectCoverage(item) }))
-  return <Select className="project-select" label="Current project" value={project} icon="layers"
+  return <Select className="project-select" label="Current project" value={project} icon="layers" tooltip={tooltip}
     options={onCreate ? [...options, { id: createOption, name: 'Create project' }] : options}
     onChange={id => id === createOption ? onCreate?.() : onChange(id)} />
 }
@@ -71,9 +71,16 @@ export function Shell({ route, project, projects, chats, chatsLoading, videos, c
       <Icon name={running ? 'activity' : icon} /><span>{label}</span>
       {running > 0 && <span className="nav-count" aria-hidden="true">{running}</span>}
     </a>
-    return collapsed ? <Tooltip key={target} label={description}>{link}</Tooltip> : link
+    return collapsed ? <Tooltip key={target} label={description} side="right">{link}</Tooltip> : link
   }
 
+  const newChat = <a className="nav-link new-chat" href={page('chat', project)} aria-label="New chat" onClick={dismissMobileSidebar}
+    aria-current={route.screen === 'chat' && !route.item ? 'page' : undefined}>
+    <Icon name="plus" /><span>New chat</span>
+  </a>
+  const searchChats = <button type="button" className="nav-link" onClick={() => setSearch(true)} aria-label="Search chats">
+    <Icon name="search" /><span>Search chats</span><kbd>Ctrl K</kbd>
+  </button>
   return <div className={collapsed ? 'studio studio-collapsed' : 'studio'}>
     {!collapsed && <button type="button" className="sidebar-shade" tabIndex={-1} aria-label="Close sidebar" onClick={dismissMobileSidebar} />}
     <a className="skip-content" href="#main-content" onClick={event => {
@@ -84,24 +91,23 @@ export function Shell({ route, project, projects, chats, chatsLoading, videos, c
         <a href={page('chat', project)} aria-label={PRODUCT_NAME} title={PRODUCT_NAME}>
           <span className="studio-mark"><Icon name="play" size={20} /></span><strong>{PRODUCT_NAME}</strong>
         </a>
-        <Tooltip label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}><button type="button" className="icon-button sidebar-toggle" onClick={toggle} aria-expanded={!collapsed}
+        <Tooltip label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} side={collapsed ? 'right' : 'bottom'}>
+          <button type="button" className="icon-button sidebar-toggle" onClick={toggle} aria-expanded={!collapsed}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
           <Icon name="panel" />
         </button></Tooltip>
       </div>
       <div className="sidebar-project">
         <ProjectSelect projects={projects} project={project} onCreate={createProject}
+          tooltip={collapsed ? (current ? 'Switch project · ' + projectLabel(current) : 'Switch project') : undefined}
           onChange={id => { changeProject(id); dismissMobileSidebar() }} />
         {videos.length > 0 && <a className="sidebar-readiness" href={page('processing', project, working[0]?.id)} onClick={dismissMobileSidebar}>
           <Icon name={ready === videos.length ? 'check' : 'clock'} size={13} />
           <span>{summary}</span>
         </a>}
       </div>
-      <a className="nav-link new-chat" href={page('chat', project)} aria-label="New chat" onClick={dismissMobileSidebar} title="New chat">
-        <Icon name="plus" /><span>New chat</span>
-      </a>
-      <button type="button" className="nav-link" onClick={() => setSearch(true)}
-        title="Search chats" aria-label="Search chats"><Icon name="search" /><span>Search chats</span><kbd>Ctrl K</kbd></button>
+      {collapsed ? <Tooltip label="New chat" side="right">{newChat}</Tooltip> : newChat}
+      {collapsed ? <Tooltip label="Search chats · Ctrl K" side="right">{searchChats}</Tooltip> : searchChats}
       <nav aria-label="Workspace" className="nav-group">{primary.map(nav)}</nav>
       <nav aria-label="Recent chats" className="nav-group recent-chats">
         <span className="sidebar-heading" title={current?.name}>Recent chats</span>

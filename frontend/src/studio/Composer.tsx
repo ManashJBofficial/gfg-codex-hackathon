@@ -5,7 +5,7 @@ import { Icon, Select, Tooltip } from './ui'
 export function ReasoningMode({ allowed, cloud, onChange, disabled }: {
   allowed: boolean; cloud: boolean; onChange: (value: boolean) => void; disabled?: boolean
 }) {
-  if (!allowed) return <span className="composer-mode composer-mode-local">
+  if (!allowed) return <span className="composer-mode composer-mode-local" title="Local search">
     <Icon name="shield" size={15} /><span>Local search</span>
   </span>
   return <Select label="Reasoning mode" value={cloud ? 'cloud' : 'local'} onChange={mode => onChange(mode === 'cloud')}

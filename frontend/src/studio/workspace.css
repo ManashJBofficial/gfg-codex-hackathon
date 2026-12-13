@@ -37,7 +37,7 @@
   min-width: 0; padding: 5px 8px 8px; }
 .composer-tools, .composer-end, .composer-scope { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .composer-tools { flex: 1 1 auto; }
-.composer-end { flex: 0 1 auto; gap: 8px; margin-left: auto; }
+.composer-end { flex: none; gap: 8px; margin-left: auto; }
 .composer-control, .composer-mode-local {
   display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 31px;
   padding: 4px 7px; border: 0; border-radius: 5px; background: transparent; color: var(--muted);
@@ -71,11 +71,14 @@
   .composer-source-meta { display: none; }
   .composer-end { gap: 4px; }
 }
-@container (max-width: 305px) {
+@container (max-width: 340px) {
   .composer-actions { gap: 3px; padding-inline: 6px; }
   .composer-tools, .composer-scope { gap: 2px; }
   .composer-control, .composer-mode-local { gap: 4px; padding-inline: 4px; }
   .composer-source > svg:last-child { display: none; }
+  .composer-mode-local > span, .composer-mode .select-value {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
 }
 
 .attachment-copy { display: grid; gap: 1px; min-width: 0; line-height: 1.25; }

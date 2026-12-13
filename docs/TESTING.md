@@ -140,8 +140,8 @@ card alignment, matching loading states, and readable preview controls.
 ### Chat-first workspace and explorer
 
 Use a project with ready and held recordings. New Chat should show a centered
-composer with a project scope chip. Open Sources to switch to explicit
-recordings, remove a chip, open a source preview, and check that a held
+composer with a recording scope control. Use it to switch to explicit
+recordings, clear the selection, open a source preview, and check that a held
 recording cannot be added to the chat. The ready-only scope must state when it
 excludes footage. Enter several lines and check that the input grows while
 the send controls stay reachable.
@@ -158,6 +158,16 @@ Watch the sidebar while a test recording runs, pauses, resumes, and finishes.
 Only active jobs should appear in the count or animate. A queued or scheduled
 retry can update without a running indicator. Check the same recording in
 Library and in the source picker before and after completion.
+
+With Vite and the backend running and an indexed recording available, check
+the homepage in Edge from the repository root.
+
+```powershell
+node .\tests\homepage_browser.mjs
+```
+
+Screenshots for the expanded and collapsed sidebar, the narrow layout, and
+the explorer are written to `runtime/acceptance/homepage-review/`.
 
 ### Processing status compatibility
 
