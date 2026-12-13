@@ -1,0 +1,65 @@
+import { useEffect, useState } from 'react'
+import { api, errorMessage } from '../api'
+import type { Evidence, Scope, Source } from '../api'
+import type { PlaybackInterval, ResultMetadata } from '../../../docs/api/contracts'
+
+export type { PlaybackInterval, ResultMetadata }
+export type Recording = Pick<Source, 'id' | 'filename' | 'duration' | 'status' | 'audio_status' | 'context_status'> & {
+  display_name?: string | null
+  original_available?: boolean
+}
+export type Conversation = { id: string; name: string; scope: Scope; created: string; turns?: number }
+export type Citation = { id: string; video_id: string; filename: string; start: number; end: number;
+  text: string; label?: string | null; evidence: Evidence[]; playback_available: boolean }
+export type Cut = { video_id: string; start: number; end: number; title: string; description?: string;
+  hook?: string; why?: string; payoff?: string; editorial_status?: string; evidence?: Evidence[] }
+export type Turn = { turn: number; user: { text: string }; contract?: ResultMetadata;
+  assistant: { answer: string; stale?: boolean; notice?: string; uncertainty?: string;
+    citations: Citation[]; recommendations?: Cut[] } }
+export type Session = Conversation & { video_ids: string[]; include_speech: boolean; turns: Turn[];
+  next_before: number | null }
+export type Seek = { sourceId: string; start: number; end?: number; play?: boolean }
+
+export const sourcePath = (id: string) => '/sources/' + encodeURIComponent(id)
+export const projectPath = (id: string) => '/projects/' + encodeURIComponent(id)
+export const chatPath = (id: string, chat?: string) =>
+  projectPath(id) + '/conversations' + (chat ? '/' + encodeURIComponent(chat) : '')
+export const recordingName = (source: Recording) => source.display_name?.trim() || source.filename
+export const mediaPath = (id: string) => '/api' + sourcePath(id) + '/media'
+export const framePath = (id: string) => '/api/evidence/' + encodeURIComponent(id)
+
+export function clock(micros: number) {
+  const total = Math.max(0, Math.floor(micros / 1_000_000))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor(total / 60) % 60
+  const seconds = (total % 60).toString().padStart(2, '0')
+  return hours ? hours + ':' + minutes.toString().padStart(2, '0') + ':' + seconds : minutes + ':' + seconds
+}
+
+export function useResource<T>(route: string | null, poll = 0) {
+  const [revision, setRevision] = useState(0)
+  const [result, setResult] = useState<{ route: string; data?: T; error?: string }>()
+  useEffect(() => {
+    if (!route) return
+    const path = route
+    const abort = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function load() {
+      try {
+        const data = await api<T>(path, undefined, undefined, abort.signal)
+        if (!abort.signal.aborted) setResult({ route: path, data })
+      } catch (error) {
+        if (!abort.signal.aborted) setResult(previous => ({
+          route: path, data: previous?.route === path ? previous.data : undefined, error: errorMessage(error),
+        }))
+      } finally {
+        if (poll && !abort.signal.aborted) timer = setTimeout(() => void load(), poll)
+      }
+    }
+    void load()
+    return () => { abort.abort(); clearTimeout(timer) }
+  }, [route, revision, poll])
+  const current = route !== null && result?.route === route ? result : undefined
+  return { data: current?.data, error: current?.error, loading: Boolean(route && !current),
+    refresh: () => setRevision(value => value + 1) }
+}
