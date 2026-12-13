@@ -1,34 +1,53 @@
 import { useState } from 'react'
 import { api, errorMessage } from '../api'
 import type { Project, ProjectDetails } from '../api'
+import { projectPath } from './data'
 import type { Conversation } from './data'
 import { RecordingTile } from './Recordings'
 import { page } from './route'
-import { Dialog, Empty, Icon, Problem } from './ui'
+import { Confirm, Empty, Icon, Problem } from './ui'
 import { useFeedback } from './feedback'
 import { chatReadiness, useProcessing } from './processingState'
+import { libraryProject, projectCoverage, ProjectEditor, projectLabel } from './ProjectEditor'
 
-export function Projects({ project, projects, chats, choose, add, startChat }: {
+export function Projects({ project, projects, chats, choose, create, refresh, deleted, add, startChat }: {
   project: ProjectDetails; projects: Project[]; chats: Conversation[]; choose: (id: string) => void;
-  add: () => void; startChat: () => void
+  create: () => void; refresh: () => void; deleted: (id: string) => void; add: () => void; startChat: () => void
 }) {
-  const [creating, setCreating] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const notify = useFeedback()
   const { jobs } = useProcessing()
   const ready = project.videos.filter(video => chatReadiness(video, jobs[video.id])?.ready).length
+  const builtIn = project.id === libraryProject
+  async function deleteProject() {
+    setBusy(true)
+    setError('')
+    try {
+      await api(projectPath(project.id), undefined, 'DELETE')
+      notify('Project deleted')
+      deleted(project.id)
+    } catch (failure) { setError(errorMessage(failure)) }
+    finally { setBusy(false) }
+  }
   return <div className="studio-page">
     <header className="page-heading row spread wrap">
       <div><h1>Projects</h1><p>Organize related footage and keep its conversations together.</p></div>
-      <button type="button" className="studio-button primary" onClick={() => setCreating(true)}><Icon name="plus" />New project</button>
+      <button type="button" className="studio-button primary" onClick={create}><Icon name="plus" />Create project</button>
     </header>
     <div className="project-options" aria-label="Switch project">{projects.map(item => <button key={item.id} type="button"
-      className="studio-button" aria-pressed={item.id === project.id} onClick={() => choose(item.id)}>
-      <Icon name="layers" size={16} /><span title={item.name}>{item.name}</span></button>)}</div>
+      className="studio-button project-tile" aria-pressed={item.id === project.id} onClick={() => choose(item.id)}>
+      <Icon name={item.id === libraryProject ? 'film' : 'layers'} size={17} />
+      <span><strong className="truncate" title={projectLabel(item)}>{projectLabel(item)}</strong>
+        <small>{projectCoverage(item)}</small></span>
+    </button>)}</div>
+    <Problem message={error} />
     <section className="studio-section">
       <div className="row spread wrap">
-        <div><h2>{project.name}</h2>{project.description && <p className="studio-muted">{project.description}</p>}
+        <div><h2>{projectLabel(project)}</h2>{project.description && <p className="studio-muted">{project.description}</p>}
+          {builtIn && <p className="workspace-note">Default chat workspace. Open Library to browse all imported recordings.</p>}
           {project.videos.length > 0 && <p className="workspace-note">{ready} of {project.videos.length} ready to chat</p>}</div>
         <div className="row wrap"><button type="button" className="studio-button" onClick={add}><Icon name="upload" />Add recordings</button>
           {ready > 0 ? <button type="button" className="studio-button primary" onClick={startChat}><Icon name="chat" />
@@ -44,28 +63,18 @@ export function Projects({ project, projects, chats, choose, add, startChat }: {
       {chats.length ? chats.map(chat => <a className="nav-link" key={chat.id} href={page('chat', project.id, chat.id)}>
         <Icon name="chat" size={16} /><span>{chat.name}</span></a>) : <p className="studio-muted">No conversations yet.</p>}
     </section>
-    {creating && <Dialog title="New project" onClose={() => { if (!busy) setCreating(false) }}>
-      <form className="dialog-form" onSubmit={async event => {
-        event.preventDefault()
-        const data = new FormData(event.currentTarget)
-        setBusy(true)
-        setError('')
-        try {
-          const created = await api<Project>('/projects', {
-            name: String(data.get('name') ?? '').trim(), description: String(data.get('description') ?? '').trim(),
-            automatic_reasoning: false,
-          })
-          setCreating(false)
-          choose(created.id)
-          notify('Project created')
-        } catch (error) { setError(errorMessage(error)) }
-        finally { setBusy(false) }
-      }}>
-        <label>Project name<input required maxLength={100} name="name" autoFocus /></label>
-        <label>Description<textarea maxLength={1000} name="description" rows={3} /></label>
-        <Problem message={error} />
-        <button className="studio-button primary" disabled={busy}>Create project</button>
-      </form>
-    </Dialog>}
+    {!builtIn && <section className="studio-section project-management">
+      <h2>Project settings</h2>
+      <div className="row wrap">
+        <button type="button" className="studio-button" disabled={busy} onClick={() => setEditing(true)}>Edit project</button>
+        <button type="button" className="studio-button" disabled={busy} onClick={() => setConfirmDelete(true)}>Delete project</button>
+      </div>
+    </section>}
+    {editing && <ProjectEditor project={project} close={() => setEditing(false)} saved={() => {
+      setEditing(false); refresh(); notify('Project updated')
+    }} />}
+    {confirmDelete && <Confirm title={'Delete ' + project.name + '?'}
+      message="This deletes the project and its chat history. Recordings are still available in Library and in any other projects that use them."
+      action="Delete project" destructive onClose={() => setConfirmDelete(false)} onAccept={() => void deleteProject()} />}
   </div>
 }

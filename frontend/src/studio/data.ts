@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, errorMessage } from '../api'
+import { api, ApiError, errorMessage } from '../api'
 import type { Evidence, Scope, Source } from '../api'
 import type { PlaybackInterval, ResultMetadata } from '../../../docs/api/contracts'
 
@@ -44,7 +44,7 @@ export function clockPrecise(micros: number) {
 
 export function useResource<T>(route: string | null, poll = 0, scopeKey?: string) {
   const [revision, setRevision] = useState(0)
-  const [result, setResult] = useState<{ route: string; data?: T; error?: string }>()
+  const [result, setResult] = useState<{ route: string; data?: T; error?: string; status?: number }>()
   useEffect(() => {
     if (!route) return
     const path = route
@@ -55,8 +55,10 @@ export function useResource<T>(route: string | null, poll = 0, scopeKey?: string
         const data = await api<T>(path, undefined, undefined, abort.signal)
         if (!abort.signal.aborted) setResult({ route: path, data })
       } catch (error) {
+        const status = error instanceof ApiError ? error.status : undefined
         if (!abort.signal.aborted) setResult(previous => ({
-          route: path, data: previous?.route === path ? previous.data : undefined, error: errorMessage(error),
+          route: path, data: previous?.route === path && status !== 404 ? previous.data : undefined,
+          error: errorMessage(error), status,
         }))
       } finally {
         if (poll && !abort.signal.aborted) timer = setTimeout(() => void load(), poll)
@@ -67,6 +69,6 @@ export function useResource<T>(route: string | null, poll = 0, scopeKey?: string
   }, [route, revision, poll, scopeKey])
   const current = route !== null && result?.route === route ? result : undefined
   const refresh = useCallback(() => setRevision(value => value + 1), [])
-  return { data: current?.data, error: current?.error, loading: Boolean(route && !current),
+  return { data: current?.data, error: current?.error, status: current?.status, loading: Boolean(route && !current),
     refresh }
 }

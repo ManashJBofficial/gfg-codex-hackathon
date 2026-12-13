@@ -23,5 +23,13 @@ export function useRoute() {
     window.addEventListener('hashchange', update)
     return () => window.removeEventListener('hashchange', update)
   }, [])
-  return route
+  return {
+    route,
+    navigate(next: Route, replace = false) {
+      const hash = page(next.screen, next.project, next.item)
+      if (replace) history.replaceState(null, '', hash)
+      else location.hash = hash
+      setRoute(next)
+    },
+  }
 }

@@ -9,6 +9,7 @@ import type { Conversation, Recording } from './data'
 import { page } from './route'
 import type { Route, Screen } from './route'
 import { chatReadiness, processingCaption, useProcessing } from './processingState'
+import { projectCoverage, projectLabel } from './ProjectEditor'
 
 const primary: [Screen, IconName, string][] = [
   ['library', 'film', 'Library'], ['discover', 'spark', 'Discover'], ['projects', 'layers', 'Projects'],
@@ -17,17 +18,19 @@ const secondary: [Screen, IconName, string][] = [
   ['processing', 'queue', 'Processing'], ['settings', 'settings', 'Settings'],
 ]
 
-export function ProjectSelect({ projects, project, onChange }: {
-  projects: Project[]; project: string; onChange: (value: string) => void
+export function ProjectSelect({ projects, project, onChange, onCreate }: {
+  projects: Project[]; project: string; onChange: (value: string) => void; onCreate?: () => void
 }) {
+  const createOption = '__create_project__'
+  const options = projects.map(item => ({ id: item.id, name: projectLabel(item), detail: projectCoverage(item) }))
   return <Select className="project-select" label="Current project" value={project} icon="layers"
-    options={projects.map(item => ({ id: item.id, name: item.name,
-      detail: item.video_count + (item.video_count === 1 ? ' recording' : ' recordings') }))} onChange={onChange} />
+    options={onCreate ? [...options, { id: createOption, name: 'Create project' }] : options}
+    onChange={id => id === createOption ? onCreate?.() : onChange(id)} />
 }
 
-export function Shell({ route, project, projects, chats, chatsLoading, videos, changeProject, children }: {
+export function Shell({ route, project, projects, chats, chatsLoading, videos, changeProject, createProject, children }: {
   route: Route; project: string; projects: Project[]; chats: Conversation[];
-  chatsLoading: boolean; videos: Recording[]; changeProject: (id: string) => void; children: ReactNode
+  chatsLoading: boolean; videos: Recording[]; changeProject: (id: string) => void; createProject: () => void; children: ReactNode
 }) {
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('studio-sidebar') === 'collapsed' ||
     (localStorage.getItem('studio-sidebar') === null && window.matchMedia('(max-width: 760px)').matches))
@@ -87,7 +90,8 @@ export function Shell({ route, project, projects, chats, chatsLoading, videos, c
         </button></Tooltip>
       </div>
       <div className="sidebar-project">
-        <ProjectSelect projects={projects} project={project} onChange={id => { changeProject(id); dismissMobileSidebar() }} />
+        <ProjectSelect projects={projects} project={project} onCreate={createProject}
+          onChange={id => { changeProject(id); dismissMobileSidebar() }} />
         {videos.length > 0 && <a className="sidebar-readiness" href={page('processing', project, working[0]?.id)} onClick={dismissMobileSidebar}>
           <Icon name={ready === videos.length ? 'check' : 'clock'} size={13} />
           <span>{summary}</span>
@@ -111,7 +115,7 @@ export function Shell({ route, project, projects, chats, chatsLoading, videos, c
       <nav aria-label="Application" className="nav-group">{secondary.map(nav)}</nav>
     </aside>
     <main id="main-content" className="studio-main" tabIndex={-1}>{children}</main>
-    {search && <SearchChats projects={projects} project={project} onClose={() => setSearch(false)} />}
+    {search && <SearchChats key={project} projects={projects} project={project} onClose={() => setSearch(false)} />}
   </div>
 }
 

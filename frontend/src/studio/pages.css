@@ -20,6 +20,10 @@
 .project-options { display: flex; gap: 6px; flex-wrap: wrap; }
 .project-options .studio-button { min-width: 0; max-width: 100%; }
 .project-options .studio-button span { overflow: hidden; text-overflow: ellipsis; }
+.project-options .project-tile { justify-content: flex-start; text-align: left; min-width: min(170px, 100%); min-height: 54px; }
+.project-tile > span { display: grid; gap: 3px; }
+.project-tile small { color: var(--quiet); font-size: 11px; }
+.project-management .studio-button:last-child { color: var(--danger); }
 .dialog-form { display: grid; gap: 10px; }
 .dialog-form label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
 .discovery-page { max-width: 1320px; }

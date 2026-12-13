@@ -19,18 +19,19 @@ import type { Capabilities } from './Operations'
 import { Empty, Problem, Skeleton, SkeletonCards, SkeletonRows } from './ui'
 import { useFeedback } from './feedback'
 import { ProcessingProvider } from './processingState'
+import { libraryProject, ProjectEditor } from './ProjectEditor'
 
 type Draft = { project: string; text: string; sources: string[]; revision: number }
 type RecentImport = Imported & { project: string }
 
 export function App() {
-  const route = useRoute()
+  const { route, navigate } = useRoute()
   const notify = useFeedback()
   const projects = useResource<Project[]>('/projects')
   const all = projects.data ?? []
   const remembered = localStorage.getItem('studio-project')
-  const projectId = route.project || all.find(item => item.id === remembered)?.id ||
-    all.find(item => item.id === 'library')?.id || all[0]?.id || ''
+  const preferred = all.find(item => item.id !== libraryProject)?.id ?? all[0]?.id ?? ''
+  const projectId = route.project || remembered || preferred
   const project = useResource<ProjectDetails>(projectId ? projectPath(projectId) : null)
   const chats = useResource<Conversation[]>(projectId ? chatPath(projectId) : null)
   const caps = useResource<Capabilities>('/system/capabilities')
@@ -42,10 +43,18 @@ export function App() {
   const [importing, setImporting] = useState<string>()
   const [recentImport, setRecentImport] = useState<RecentImport>()
   const [processingInvalidation, setProcessingInvalidation] = useState(0)
+  const [creatingProject, setCreatingProject] = useState(false)
   const [explore, setExplore] = useState<{ projectId: string; target: Seek }>()
   const active = project.data
 
   useEffect(() => { if (active) localStorage.setItem('studio-project', active.id) }, [active?.id])
+  useEffect(() => {
+    if (project.status !== 404 || !projects.data || projects.data.some(item => item.id === projectId)) return
+    const fallback = projects.data.find(item => item.id === remembered)?.id || preferred
+    if (!fallback || fallback === projectId) return
+    localStorage.setItem('studio-project', fallback)
+    navigate({ screen: route.screen === 'recording' ? 'library' : route.screen, project: fallback }, true)
+  }, [project.status, projects.data, projectId, remembered, preferred, route.screen])
   useEffect(() => {
     const sync = () => { project.refresh(); projects.refresh() }
     window.addEventListener('focus', sync)
@@ -54,10 +63,28 @@ export function App() {
 
   function refresh() { projects.refresh(); project.refresh() }
 
-  function changeProject(id: string) {
+  function changeProject(id: string, screen?: typeof route.screen) {
+    if (id === projectId && !screen) return
+    localStorage.setItem('studio-project', id)
     setDraft(undefined)
     setFirst(undefined)
-    location.hash = page(route.screen === 'recording' ? 'library' : route.screen, id)
+    setExplore(undefined)
+    navigate({ screen: screen ?? (route.screen === 'recording' ? 'library' : route.screen), project: id })
+  }
+
+  function projectCreated(saved: Project) {
+    setCreatingProject(false)
+    projects.refresh()
+    changeProject(saved.id, 'projects')
+    notify('Project created')
+  }
+
+  function projectDeleted(id: string) {
+    projects.refresh()
+    if (localStorage.getItem('studio-project') !== id) return
+    const remaining = all.filter(item => item.id !== id)
+    const next = remaining.find(item => item.id !== libraryProject)?.id ?? remaining[0]?.id ?? libraryProject
+    changeProject(next, 'projects')
   }
 
   function startDraft(text = '', sources: string[] = []) {
@@ -114,8 +141,8 @@ export function App() {
     project={active} id={route.item} refresh={refresh} chat={sources => startDraft('', sources)}
     request={explore?.projectId === projectId && explore.target.sourceId === route.item ? explore.target : undefined} />
   else if (route.screen === 'projects') view = <Projects key={projectId} project={active} projects={all}
-    chats={chats.data ?? []} choose={id => { projects.refresh(); changeProject(id) }}
-    add={() => importFootage()} startChat={() => startDraft()} />
+    chats={chats.data ?? []} choose={changeProject} create={() => setCreatingProject(true)}
+    refresh={refresh} deleted={projectDeleted} add={importFootage} startChat={() => startDraft()} />
   else if (route.screen === 'discover') view = <Discover key={projectId} project={active} open={openExplorer} draft={startDraft} />
   else if (route.screen === 'processing') view = <Processing key={projectId} project={active}
     add={importFootage} target={route.item} registered={recentImport?.project === projectId ? recentImport.videos : []}
@@ -128,11 +155,12 @@ export function App() {
 
   return <ProcessingProvider projectSources={active?.videos.map(video => video.id) ?? []} invalidation={processingInvalidation}>
   <Shell route={route} project={projectId} projects={all} chats={chats.data ?? []} videos={active?.videos ?? []}
-    chatsLoading={chats.loading} changeProject={changeProject}>
+    chatsLoading={chats.loading} changeProject={changeProject} createProject={() => setCreatingProject(true)}>
     {startupError && active && <div className="workspace-problem"><Problem message={startupError} /></div>}
     {view}
     {importing && <ImportDialog project={importing} nativePicker={caps.data?.native_recording_picker}
       onClose={() => setImporting(undefined)} onImported={imported} />}
+    {creatingProject && <ProjectEditor close={() => setCreatingProject(false)} saved={projectCreated} />}
   </Shell>
   </ProcessingProvider>
 }
