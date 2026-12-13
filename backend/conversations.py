@@ -99,7 +99,7 @@ def proof(db, item_id, source, refs):
     return key(current, support) if all(current) else None
 
 
-def public_turn(db, row, snapshot):
+def public_turn(db, row, snapshot, *, include_discoveries=False):
     answer = json.loads(row["assistant"])
     historical = json.loads(row["snapshot"])
     unavailable = set(historical["ids"]) - set(snapshot["ids"])
@@ -108,7 +108,8 @@ def public_turn(db, row, snapshot):
     snapshot_field = next(name for name in ("evidence_material", "material", "digest") if name in historical)
     scope_changed = historical[snapshot_field] != snapshot[snapshot_field]
     stale = speech_narrowed or scope_changed or any(
-        cite["proof"] != proof(db, cite["id"], cite["video_id"], cite["evidence"]) for cite in citations)
+        cite["proof"] != proof(db, cite["id"], cite["video_id"], cite["evidence"])
+        for cite in citations + answer.get("discovered_moments", []))
     if unavailable or speech_narrowed:
         answer = dict(answer="This historical answer belongs to an earlier conversation scope.",
                       mode="historical", citations=[], relationships=[])
@@ -117,6 +118,7 @@ def public_turn(db, row, snapshot):
             answer["citations"] = []  # Archived prose stays visible; old controls must not play changed evidence.
             answer["recommendations"] = []
             answer["relationships"] = []
+            answer["discovered_moments"] = []
         else:
             output, originals = [], {}
             for item in citations:
@@ -133,6 +135,8 @@ def public_turn(db, row, snapshot):
             answer["citations"] = output
             answer["recommendations"] = [clip for clip in answer.get("recommendations", [])
                 if originals.get(clip["video_id"], {}).get("playback_available")]
+    if not include_discoveries:
+        answer.pop("discovered_moments", None)
     return dict(turn=row["turn"], user={"role": "user", "text": row["user_text"]},
                 assistant={"role": "assistant", **answer, "stale": stale}, created=row["created"],
                 scope_source_ids=snapshot["ids"])
@@ -511,6 +515,7 @@ class Conversations:
 
     def _send(self, project, conversation, text, anchor, cancelled, cloud, require_ready, request_key):
         from .conversational import FOLLOWUP, UNRESOLVED_SUBJECT, converse
+        from .production_planning import global_event_request
 
         with self.store.connect() as db:
             db.execute("BEGIN")
@@ -555,6 +560,7 @@ class Conversations:
             require_conversation(self.engine, snapshot["ids"])
         checks = []
         evaluation_trace = None
+        reviewed_moments = []
         if (focused or implicit_direction or (focus and DIRECTION.search(text))
                 or not cloud and FOLLOW_UP.search(text)):
             from .answer_snapshot import original_stats, scope_snapshot, validator
@@ -594,6 +600,10 @@ class Conversations:
                       if key in result}
             extras["cited_points"] = [dict(text=claim["text"], labels=[ref[1:] for ref in claim["refs"]])
                                       for claim in result.get("claims", [])]
+            if (mode == "deepseek" and global_event_request(text)
+                    and result.get("evidence_plan", {}).get("execution", {}).get("tool") == "events"):
+                reviewed_moments = [row for row in items if row.get("sequence_phase") == "During"
+                                    and row.get("event_index") is not None]
             evaluation_trace = result.get("evaluation_trace")
         if cancelled.is_set():
             raise TurnChanged("The request was cancelled before saving the turn.")
@@ -637,6 +647,11 @@ class Conversations:
                 | {field: item[field] for field in ("hook", "hook_kind", "why", "payoff", "editorial_status")
                    if item.get(field)}
                 for item in items if item.get("recommended_clip")]
+            if reviewed_moments:
+                extras["discovered_moments"] = [
+                    cite for item in reviewed_moments
+                    if (cite := normalized_citation(db, item, ended["ids"], convo["include_speech"]))
+                ]
             response = dict(answer=message, mode=mode, citations=citations, recommendations=recommendations,
                             **extras, relationships=[
                 {name: link[name] for name in ("kind", "state", "chronology", "explanation", "uncertainty")}

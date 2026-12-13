@@ -3,7 +3,9 @@ import json
 import re
 
 from .evidence import evidence_record
+from .config import US
 from .grounded_evidence import episode_rows, observation_answer, salient_words
+from .media import ANCHOR, CHANGE
 from .project_facts import IDENTIFIER
 from .project_knowledge import section
 from .source_units import utterance_units, visual_units
@@ -292,6 +294,56 @@ def reviewed_workspace_cuts(db, project, sources, limit):
     return items
 
 
+def reviewed_workspace_moments(db, project, sources, limit):
+    from .conversations import conversation_row, coverage_snapshot, public_turn
+
+    turns = db.execute("""SELECT t.* FROM conversation c JOIN conversation_turn t ON t.conversation=c.id
+                          WHERE c.project=? AND json_array_length(t.assistant,'$.discovered_moments')>0
+                            AND EXISTS (SELECT 1 FROM json_each(t.assistant,'$.discovered_moments') m
+                                        WHERE json_extract(m.value,'$.video_id') IN (SELECT value FROM json_each(?)))
+                          ORDER BY t.created DESC,t.conversation,t.turn DESC LIMIT 40""",
+                       (project, json.dumps(list(sources)))).fetchall()
+    items, seen, snapshots = [], set(), {}
+    for turn in turns:
+        convo = turn["conversation"]
+        if convo not in snapshots:
+            snapshots[convo] = coverage_snapshot(db, conversation_row(db, project, convo))
+        answer = public_turn(db, turn, snapshots[convo], include_discoveries=True)["assistant"]
+        for row in answer.get("discovered_moments", []):
+            sid, start, end = row["video_id"], row["start"], row["end"]
+            identity = sid, start, end
+            if sid not in sources or identity in seen:
+                continue
+            seen.add(identity)
+            items.append({field: row[field] for field in ("id", "video_id", "start", "end", "evidence")}
+                         | {"description": row["text"], "kind": "reviewed_moment",
+                            "conversation_id": convo})
+            if len(items) >= limit:
+                return items
+    return items
+
+
+def indexed_frame_previews(db, sources, limit):
+    """Select frames across the source clock, preferring saved change boundaries."""
+    lanes = []
+    for sid, source in sources.items():
+        duration = source["duration"]
+        if duration <= 0:
+            continue
+        frames = db.execute("""SELECT id,time,pts,time_base,flags FROM (
+            SELECT id,time,pts,time_base,flags,ROW_NUMBER() OVER (
+                PARTITION BY (time * ?) / ? ORDER BY ((flags & ?) <> 0) DESC,time,id) AS lane_rank
+            FROM frame WHERE source=? AND time>=0 AND time<? AND (flags & ?) <> 0
+        ) WHERE lane_rank=1 ORDER BY time""", (limit, duration, CHANGE, sid, duration, ANCHOR | CHANGE))
+        lanes.append([{
+            "id": frame["id"], "video_id": sid, "start": frame["time"], "end": min(duration, frame["time"] + 2*US),
+            "kind": "indexed_visual_change" if frame["flags"] & CHANGE else "indexed_frame",
+            "description": "Sampled visual change" if frame["flags"] & CHANGE else "Sampled frame",
+            "evidence": [{field: frame[field] for field in ("id", "time", "pts", "time_base")} | {"kind": "frame"}],
+        } for frame in frames])
+    return [lane[i] for i in range(limit) for lane in lanes if i < len(lane)][:limit]
+
+
 def workspace_discovery(engine, project, video_id, kind, query, limit):
     members = engine.projects.members(project, [video_id] if video_id else None)
     views = [engine.view(member["source"]) for member in members]
@@ -307,8 +359,17 @@ def workspace_discovery(engine, project, video_id, kind, query, limit):
                  | ({"why": row["why"], "angle": row["angle"]} if kind == "ideas" else {})
                  for row in ranked]
     with engine.store.connect() as db:
+        if ready and kind == "moments":
+            reviewed = reviewed_workspace_moments(db, project, ready, limit)
+            reviewed_ranges = {(row["video_id"], row["start"], row["end"]) for row in reviewed}
+            items = (reviewed + [row for row in items
+                                 if (row["video_id"], row["start"], row["end"]) not in reviewed_ranges])[:limit]
         if ready and kind == "reviewed":
             items = reviewed_workspace_cuts(db, project, ready, limit)
+        frames = indexed_frame_previews(db, ready, limit if kind == "frames" else min(4, limit)) if (
+            kind == "frames" or (kind == "moments" and not items)) else []
+        if kind == "frames":
+            items, frames = frames, []
         if video_id in ready and kind == "speech" and query:
             rows = db.execute("""SELECT id,start,end,text,track FROM transcript WHERE source=?
                                  AND instr(lower(text),lower(?))>0 ORDER BY start,track,id LIMIT ?""",
@@ -318,9 +379,9 @@ def workspace_discovery(engine, project, video_id, kind, query, limit):
                 if ref:
                     items.append({"id": ref["id"], "video_id": video_id, "start": ref["start"], "end": ref["end"],
                                   "description": ref["text"], "evidence": [ref], "kind": "transcript_match"})
-        for item in items:
+        for item in items + frames:
             item["preview_frame"] = preview_frame(db, item)
-    return {"items": items, "excluded_count": len(views) - len(ready)}
+    return {"items": items, "indexed_frames": frames, "excluded_count": len(views) - len(ready)}
 
 
 # Use diversity as a candidate-ordering preference, not as proof of relevance.

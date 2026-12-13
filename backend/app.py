@@ -636,7 +636,7 @@ def create_app(settings=None):
 
     @app.get("/api/projects/{project_id}/discovery/workspace")
     def discovery_workspace(project_id: str, request: Request, video_id: str | None = None,
-                            kind: Literal["moments", "ideas", "reviewed", "speech"] = "moments",
+                            kind: Literal["moments", "frames", "ideas", "reviewed", "speech"] = "moments",
                             q: str = Query("", max_length=200), limit: int = Query(16, ge=1, le=24)):
         return workspace_discovery(engine(request), project_id, video_id, kind, q.strip(), limit)
 

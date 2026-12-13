@@ -36,8 +36,8 @@ export function App() {
   const chats = useResource<Conversation[]>(projectId ? chatPath(projectId) : null)
   const caps = useResource<Capabilities>('/system/capabilities')
   const consent = useResource<WorkspaceConsentStatus>('/system/cloud-consent', 12000)
-  const allowCloud = Boolean(caps.data?.credentials_configured &&
-    consent.data?.effective_modalities.includes('context') && consent.data.effective_modalities.includes('transcripts'))
+  const allowCloudContext = Boolean(caps.data?.credentials_configured && consent.data?.effective_modalities.includes('context'))
+  const allowCloud = allowCloudContext && Boolean(consent.data?.effective_modalities.includes('transcripts'))
   const [first, setFirst] = useState<FirstMessage>()
   const [draft, setDraft] = useState<Draft>()
   const [importing, setImporting] = useState<string>()
@@ -144,7 +144,8 @@ export function App() {
   else if (route.screen === 'projects') view = <Projects key={projectId} project={active} projects={all}
     chats={chats.data ?? []} choose={changeProject} create={() => setCreatingProject(true)}
     refresh={refresh} deleted={projectDeleted} add={importFootage} startChat={() => startDraft()} />
-  else if (route.screen === 'discover') view = <Discover key={projectId} project={active} open={openExplorer} draft={startDraft} />
+  else if (route.screen === 'discover') view = <Discover key={projectId} project={active} open={openExplorer}
+    draft={startDraft} allowCloud={allowCloudContext} allowSpeech={allowCloud} onSaved={chats.refresh} />
   else if (route.screen === 'processing') view = <Processing key={projectId} project={active}
     add={importFootage} target={route.item} registered={recentImport?.project === projectId ? recentImport.videos : []}
     importWarning={recentImport?.project === projectId ? importErrors(recentImport.errors) : ''}

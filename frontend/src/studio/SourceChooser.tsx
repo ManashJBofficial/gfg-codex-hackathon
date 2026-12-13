@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { ReactNode } from 'react'
 import { recordingName } from './data'
 import type { Recording } from './data'
 import { MediaFrame } from './MediaFrame'
@@ -33,17 +34,19 @@ export function SourceScope({ sources, whole, excluded, onChoose, onRemove }: {
   </div>
 }
 
-export function SourceChooser({ project, recordings, whole, selected, setWhole, toggle, onClose, onImport, onPreview }: {
+export function SourceChooser({ project, recordings, whole, selected, setWhole, toggle, onClose, onImport, onPreview,
+  title = 'Choose recordings', scopeLabel = 'Chat scope', footer }: {
   project: string; recordings: Recording[]; whole: boolean; selected: string[];
-  setWhole: (whole: boolean) => void; toggle: (id: string) => void; onClose: () => void; onImport: () => void;
+  setWhole: (whole: boolean) => void; toggle: (id: string) => void; onClose: () => void; onImport?: () => void;
   onPreview: (id: string) => void
+  title?: string; scopeLabel?: string; footer?: ReactNode
 }) {
   const [filter, setFilter] = useState('')
   const { jobs } = useProcessing()
   const matching = recordings.filter(recording => recordingName(recording).toLowerCase().includes(filter.trim().toLowerCase()))
   const notReady = recordings.filter(recording => !chatReadiness(recording, jobs[recording.id])?.ready).length
-  return <Dialog title="Choose recordings" onClose={onClose} className="source-picker-dialog">
-    <div className="segmented" role="group" aria-label="Chat scope">
+  return <Dialog title={title} onClose={onClose} className="source-picker-dialog">
+    <div className="segmented" role="group" aria-label={scopeLabel}>
       <button type="button" aria-pressed={whole} onClick={() => setWhole(true)}>
         {notReady ? 'All ready recordings' : 'Entire project'}
       </button>
@@ -80,10 +83,10 @@ export function SourceChooser({ project, recordings, whole, selected, setWhole, 
       })}
     </ul>
     {!matching.length && <p className="workspace-note">{recordings.length ? 'No recordings match the filter.' : 'This project has no recordings.'}</p>}
-    <div className="row spread wrap">
-      <button type="button" className="studio-button" onClick={() => { onClose(); onImport() }}>
-        <Icon name="upload" size={15} />Import footage</button>
+    {footer ?? <div className="row spread wrap">
+      {onImport && <button type="button" className="studio-button" onClick={() => { onClose(); onImport() }}>
+        <Icon name="upload" size={15} />Import footage</button>}
       <button type="button" className="studio-button primary" onClick={onClose}>Done</button>
-    </div>
+    </div>}
   </Dialog>
 }

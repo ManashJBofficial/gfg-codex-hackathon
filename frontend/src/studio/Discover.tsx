@@ -1,16 +1,19 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { api, errorMessage } from '../api'
 import type { Evidence, ProjectVideo, ProjectDetails } from '../api'
-import { clockPrecise, projectPath, recordingName, sourcePath, useResource } from './data'
-import type { PlaybackInterval, Seek } from './data'
+import { chatPath, clockPrecise, projectPath, recordingName, sourcePath, useResource } from './data'
+import type { Conversation, PlaybackInterval, Seek, Turn } from './data'
 import { MediaFrame, MediaTime } from './MediaFrame'
 import type { FramePreview } from './MediaFrame'
 import { chatReadiness, useProcessing } from './processingState'
 import { page } from './route'
+import { SourceChooser } from './SourceChooser'
 import { Dialog, Empty, Icon, Problem, SearchField, Select, Skeleton } from './ui'
 import { VideoWorkspace } from './VideoWorkspace'
 
 const tabs = [
   { value: 'moments', name: 'Key moments' },
+  { value: 'frames', name: 'Indexed frames' },
   { value: 'ideas', name: 'Shorts ideas' },
   { value: 'reviewed', name: 'Reviewed cuts' },
   { value: 'speech', name: 'Transcript matches' },
@@ -40,6 +43,10 @@ function provenance(item: Item, mode: Mode) {
   if (mode === 'ideas') return 'Unreviewed idea'
   if (mode === 'reviewed') return 'Reviewed cut'
   if (mode === 'speech') return 'Transcript match'
+  if (item.kind === 'reviewed_moment') return 'AI-reviewed moment'
+  if (item.kind === 'indexed_visual_change') return 'Detected visual change'
+  if (item.kind === 'indexed_frame') return 'Indexed frame'
+  if (item.kind === 'ai_observation') return 'AI observation'
   if (item.kind === 'verified_event') return 'Verified event'
   if (item.kind === 'visual_change_candidate') return 'Visual change candidate'
   return 'Indexed moment'
@@ -133,8 +140,9 @@ function MomentPreview({ entry, mode, project, close, open, draft }: {
   </Dialog>
 }
 
-export function Discover({ project, open, draft }: {
+export function Discover({ project, open, draft, allowCloud, allowSpeech, onSaved }: {
   project: ProjectDetails; open: (target: Seek) => void; draft: (text: string, sources?: string[]) => void
+  allowCloud: boolean; allowSpeech: boolean; onSaved: () => void
 }) {
   const { jobs } = useProcessing()
   const [mode, setMode] = useState<Mode>('moments')
@@ -144,6 +152,14 @@ export function Discover({ project, open, draft }: {
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   const [previewId, setPreviewId] = useState<string>()
+  const [choosing, setChoosing] = useState(false)
+  const [analysisWhole, setAnalysisWhole] = useState(true)
+  const [analysisIds, setAnalysisIds] = useState<string[]>([])
+  const [running, setRunning] = useState(false)
+  const [analysisError, setAnalysisError] = useState('')
+  const [lastRun, setLastRun] = useState<{ chatId: string; message: string }>()
+  const pending = useRef<AbortController>(null)
+  useEffect(() => () => pending.current?.abort(), [])
   const ready = project.videos.filter(video => chatReadiness(video, jobs[video.id])?.ready)
   const readyById = new Map(ready.map(video => [video.id, video]))
   const excluded = project.videos.length - ready.length
@@ -155,7 +171,7 @@ export function Discover({ project, open, draft }: {
   const route = ready.length && (!isSpeech || (selected !== allRecordings && query))
     ? projectPath(project.id) + '/discovery/workspace?' + params : null
   const readyKey = ready.map(video => video.id).sort().join(',')
-  const result = useResource<{ items: Item[] }>(route, 0, readyKey)
+  const result = useResource<{ items: Item[]; indexed_frames?: Item[] }>(route, 0, readyKey)
   const legacy = result.status === 404
   const legacyDiscovery = useResource<LegacyDiscovery>(legacy && (mode === 'moments' || mode === 'ideas')
     ? projectPath(project.id) + '/discovery?limit=20' : null, 0, readyKey)
@@ -188,25 +204,70 @@ export function Discover({ project, open, draft }: {
   if (sort === 'duration') visible.sort((a, b) => (a.item.end - a.item.start) - (b.item.end - b.item.start))
   const featured = mode === 'moments' && sort === 'default' && visible.length >= 4
     ? visible.find(({ item }) => item.kind === 'verified_event' && item.preview_frame?.cited) : undefined
-  const preview = visible.find(({ item }) => entryKey(item) === previewId)
+  const frames = (result.data?.indexed_frames ?? []).flatMap(item => {
+    const recording = readyById.get(item.video_id)
+    return recording && (selected === allRecordings || selected === item.video_id) ? [{ item, recording }] : []
+  })
+  const preview = [...visible, ...frames].find(({ item }) => entryKey(item) === previewId)
   const recordingOptions = [
     ...(isSpeech ? [] : [{ id: allRecordings, name: 'All ready recordings' }]),
     ...ready.map(recording => ({ id: recording.id, name: recordingName(recording) })),
   ]
   const targets = selected === allRecordings ? ready.map(recording => recording.id) : [selected]
   const canAsk = targets.length > 0 && (targets.length <= 64 || targets.length === project.videos.length)
+  const analysisSources = analysisWhole ? ready.map(recording => recording.id) : analysisIds.filter(id => readyById.has(id))
+  const projectScope = analysisWhole && !excluded
+
+  async function analyze() {
+    if (!allowCloud || !analysisSources.length || (!projectScope && analysisSources.length > 64) || pending.current) return
+    const abort = new AbortController()
+    pending.current = abort
+    setChoosing(false)
+    setRunning(true)
+    setAnalysisError('')
+    setLastRun(undefined)
+    try {
+      const scope = projectScope ? 'project' : analysisSources.length === 1 ? 'video' : 'selected'
+      const chat = await api<Conversation>(chatPath(project.id), {
+        name: 'Discover moments', scope, video_ids: projectScope ? [] : analysisSources, include_transcripts: allowSpeech,
+      }, 'POST', abort.signal)
+      onSaved()
+      const turn = await api<Turn>(chatPath(project.id, chat.id) + '/messages', {
+        text: 'Identify five distinct significant moments from the selected footage. Explain what changed using the cited evidence.',
+        cloud: true,
+      }, 'POST', abort.signal)
+      setLastRun({ chatId: chat.id, message: turn.assistant.notice || turn.assistant.answer })
+      setRecordingFilter(analysisSources.length === 1 ? analysisSources[0] : allRecordings)
+      setEvidenceFilter('all')
+      result.refresh()
+      onSaved()
+    } catch (error) {
+      if (!abort.signal.aborted) setAnalysisError(errorMessage(error))
+    } finally {
+      pending.current = null
+      if (!abort.signal.aborted) setRunning(false)
+    }
+  }
+
+  function chooseAnalysis() {
+    setAnalysisWhole(selected === allRecordings)
+    setAnalysisIds(selected === allRecordings ? [] : [selected])
+    setChoosing(true)
+  }
 
   return <div className="studio-page discovery-page">
     <header className="page-heading row spread wrap">
       <div><h1>Discover</h1><p>Browse your footage by moment, clip idea, or line of speech.</p></div>
-      <button className="studio-button primary" type="button" disabled={!canAsk} onClick={() => draft(
+      {mode === 'moments' && <button className="studio-button primary" type="button" disabled={!ready.length || running || legacy}
+        onClick={chooseAnalysis}><Icon name={running ? 'activity' : 'spark'} />{running ? 'Reviewing evidence…' : 'Discover moments'}</button>}
+      {mode === 'ideas' && <button className="studio-button primary" type="button" disabled={!canAsk} onClick={() => draft(
         'Suggest three distinct Shorts, each 30 to 55 seconds, with a hook and payoff.',
         selected === allRecordings && !excluded ? undefined : targets,
-      )}><Icon name="scissors" />Ask for Shorts</button>
+      )}><Icon name="scissors" />Ask for Shorts</button>}
     </header>
     <nav className="discovery-tabs" aria-label="Discovery results">
       {tabs.map(tab => <button type="button" key={tab.value} aria-pressed={mode === tab.value}
-        onClick={() => { setMode(tab.value); setPreviewId(undefined); setSort('default') }}>{tab.name}</button>)}
+        onClick={() => { setMode(tab.value); setPreviewId(undefined); setSort('default'); setEvidenceFilter('all') }}>{tab.name}</button>)}
     </nav>
     {excluded > 0 && <div className="discovery-readiness row spread wrap">
       <p><Icon name="clock" size={15} /> {excluded} {excluded === 1 ? 'recording is' : 'recordings are'} still getting ready for discovery.</p>
@@ -219,7 +280,7 @@ export function Discover({ project, open, draft }: {
         <SearchField value={search} onChange={event => setSearch(event.target.value)} maxLength={200}
           placeholder="Find words in the transcript" aria-label="Search transcript matches" />
         <button className="studio-button" disabled={selected === allRecordings || !search.trim()}>Search</button>
-      </form> : <Select label="Evidence filter" value={evidenceFilter} options={[
+      </form> : mode !== 'frames' && <Select label="Evidence filter" value={evidenceFilter} options={[
         { id: 'all', name: 'All evidence' }, { id: 'frame', name: 'Visual evidence' }, { id: 'transcript', name: 'Speech evidence' },
       ]} onChange={setEvidenceFilter} />}
       <Select label="Sort results" value={sort} options={[
@@ -228,9 +289,16 @@ export function Discover({ project, open, draft }: {
       ]} onChange={setSort} />
     </div>}
     {mode === 'ideas' && ready.length > 0 && <p className="workspace-note">Ideas point to source intervals. Ask for Shorts to request reviewed cuts.</p>}
+    {mode === 'frames' && <p className="workspace-note">Browse frames sampled during indexing, including detected changes. Play the recording to see what happened.</p>}
+    {mode === 'moments' && <div aria-live="polite">
+      {running && <p className="workspace-note">Reviewing indexed evidence in the selected recordings.</p>}
+      <Problem message={analysisError} />
+      {lastRun && <p className="workspace-note">{lastRun.message}{' '}
+        <a href={page('chat', project.id, lastRun.chatId)}>Open analysis chat</a></p>}
+    </div>}
     <Problem message={legacy ? legacyDiscovery.error || legacySpeech.error : result.error} />
-    {legacy && mode === 'reviewed' && <p className="workspace-note">
-      Reviewed cuts need the current backend. You can open saved chats from the sidebar.
+    {legacy && (mode === 'reviewed' || mode === 'frames') && <p className="workspace-note">
+      This view needs the current backend. You can open recordings and saved chats from the sidebar.
     </p>}
     {(result.loading || legacyDiscovery.loading || legacySpeech.loading) && <DiscoverySkeleton />}
     {featured && <DiscoveryCard entry={featured} mode={mode} featured onPreview={() => setPreviewId(entryKey(featured.item))} />}
@@ -242,9 +310,38 @@ export function Discover({ project, open, draft }: {
       : !route ? <Empty icon="search" title="Search a recording’s transcript"><p>Choose a recording and enter words to find.</p></Empty>
         : (result.data || legacyDiscovery.data || legacySpeech.data) && !visible.length && <Empty icon={isSpeech ? 'search' : 'film'} title={
           entries.length ? 'No results match the evidence filter' : mode === 'reviewed' ? 'No current reviewed cuts'
-            : isSpeech ? 'No transcript matches' : mode === 'ideas' ? 'No indexed Shorts ideas' : 'No indexed moments'
-        }>{mode === 'reviewed' && <p>Reviewed cuts from saved chats appear here while their evidence is current.</p>}</Empty>}
-    {preview && <MomentPreview key={entryKey(preview.item)} entry={preview} mode={mode}
+            : isSpeech ? 'No transcript matches' : mode === 'ideas' ? 'No indexed Shorts ideas'
+              : mode === 'frames' ? 'No sampled frames available' : 'No moments identified yet'
+        }>{mode === 'reviewed' && <p>Reviewed cuts from saved chats appear here while their evidence is current.</p>}
+          {mode === 'moments' && !entries.length && <p>Browse indexed frames or search the transcript. Use Discover moments to ask AI to review indexed descriptions and speech.</p>}
+        </Empty>}
+    {mode === 'moments' && !!frames.length && <section className="indexed-frame-section" aria-labelledby="indexed-frame-heading">
+      <header className="row spread wrap">
+        <h2 id="indexed-frame-heading">Indexed frames</h2>
+        <button type="button" className="studio-button" onClick={() => setMode('frames')}>Browse indexed frames</button>
+      </header>
+      <div className="discovery-grid">{frames.map(entry => <DiscoveryCard key={entryKey(entry.item)}
+        entry={entry} mode="frames" onPreview={() => setPreviewId(entryKey(entry.item))} />)}</div>
+    </section>}
+    {preview && <MomentPreview key={entryKey(preview.item)} entry={preview}
+      mode={frames.includes(preview) ? 'frames' : mode}
       project={project.id} close={() => setPreviewId(undefined)} open={open} draft={draft} />}
+    {choosing && <SourceChooser project={project.id} recordings={project.videos} whole={analysisWhole}
+      selected={analysisIds} setWhole={setAnalysisWhole} toggle={id => setAnalysisIds(ids =>
+        ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id])}
+      onClose={() => setChoosing(false)} onPreview={id => open({ sourceId: id, start: 0 })}
+      title="Discover moments" scopeLabel="Discovery scope" footer={<>
+        <p className="workspace-note">{legacy ? 'Start the current backend to save discoveries here.'
+          : !allowCloud ? 'Enable cloud reasoning and indexed context sharing in Settings to run this analysis.'
+            : analysisSources.length > 64 && !projectScope ? 'Select up to 64 ready recordings or the entire project.'
+              : allowSpeech ? 'Your AI provider reviews indexed context, including authorized speech. Usage may be billed. Supported moments are saved to this project.'
+                : 'Your AI provider reviews indexed visual context. Usage may be billed. Supported moments are saved to this project.'}</p>
+        <div className="row spread wrap">
+          {!allowCloud && <a className="studio-button" href={page('settings', project.id)}>Open Settings</a>}
+          <button type="button" className="studio-button primary"
+            disabled={!allowCloud || legacy || !analysisSources.length || (!projectScope && analysisSources.length > 64)}
+            onClick={() => void analyze()}>Analyze {analysisSources.length} {analysisSources.length === 1 ? 'recording' : 'recordings'}</button>
+        </div>
+      </>} />}
   </div>
 }

@@ -104,6 +104,12 @@ can belong to multiple projects through the same stable video ID.
   and Shorts ideas exclude raw transcript rows. Transcript matches require
   a recording and an explicit text search. Reviewed cuts come from recent
   saved turns whose current evidence still resolves.
+- Local indexing stores sampled frames, visual change markers and transcripts
+  when speech is available. Browse Indexed frames when no moments are known.
+  Discover moments explicitly submits a scoped global event review through
+  the existing chat endpoint under workspace consent. Supported events are
+  saved with the conversation turn and reappear in Key moments while its
+  scope and citations remain current. Browsing does not call a provider.
 - Discovery thumbnails use a cited frame where present or an indexed frame
   inside the result interval as a separately labeled preview. The dialog
   keeps the original media clock and loads nearby transcript context from

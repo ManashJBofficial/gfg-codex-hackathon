@@ -146,6 +146,72 @@ class Task5Tests(unittest.TestCase):
                 subprocess.run(["node", str(ROOT / "tests/project_management_browser.mjs"), url.removesuffix("/api"),
                                 original, first, second, str(self.files[1])], cwd=ROOT, check=True, timeout=80)
 
+    def test_discovery_workspace_shows_locally_indexed_frames_without_highlights(self):
+        settings = replace(self.settings("discovery-local"), cloud_enabled=False, api_key="", decode_backend="cpu")
+        with self.dashboard(settings) as (engine, client):
+            project, _, first, _, _, _ = self.populate(engine, client)
+            with engine.store.connect() as db:
+                db.execute("DELETE FROM observation WHERE source=?", (first,))
+            route = f"/api/projects/{project}/discovery/workspace"
+            self.assertTrue(client.get(f"/api/sources/{first}").json()["readiness"]["conversation"]["ready"])
+            result = client.get(route, params={"video_id": first}).json()
+            self.assertEqual(result["items"], [])
+            self.assertTrue(result["indexed_frames"])
+            frames = client.get(route, params={"video_id": first, "kind": "frames"}).json()["items"]
+            self.assertTrue(frames)
+            for item in frames + result["indexed_frames"]:
+                self.assertEqual(item["video_id"], first)
+                self.assertIn(item["kind"], {"indexed_frame", "indexed_visual_change"})
+                self.assertEqual(item["preview_frame"]["time"], item["start"])
+                self.assertTrue(item["preview_frame"]["cited"])
+
+    def test_discovery_workspace_restores_reviewed_moments_and_rechecks_evidence(self):
+        from backend.evidence import evidence_record
+
+        question = ("Identify five distinct significant moments from the selected footage. "
+                    "Explain what changed using the cited evidence.")
+        settings = self.settings("discovery-review")
+        with self.dashboard(settings) as (engine, client):
+            project, isolated, first, second, _, _ = self.populate(engine, client)
+            route = f"/api/projects/{project}"
+            session = client.post(route + "/conversations", json={
+                "name": "Discover moments", "scope": "selected", "video_ids": [first, second]}).json()
+            with engine.store.connect() as db:
+                raw = evidence_record(db, first, first + "-speech-0", kind="transcript")
+            reviewed = {"id": "synthetic-reviewed-moment", "video_id": first, "start": 0, "end": US,
+                        "answer": "Speech report: The team states its decision to install a beacon.",
+                        "kind": "reviewed_event_context", "sequence_phase": "During",
+                        "event_index": 1, "evidence": [raw]}
+            result = {"answer": reviewed["answer"], "findings": [reviewed],
+                      "mode": "deepseek", "outcome": "partial",
+                      "evidence_plan": {"execution": {"tool": "events"}}}
+            message = route + "/conversations/" + session["id"] + "/messages"
+            with patch("backend.conversational.converse", return_value=result | {"mode": "local"}):
+                response = client.post(message, json={"text": question, "cloud": True})
+            self.assertEqual(response.status_code, 201, response.text)
+            self.assertFalse(any(item["kind"] == "reviewed_moment"
+                                 for item in client.get(route + "/discovery/workspace").json()["items"]))
+            # Substitute the already-reviewed engine result. The HTTP route and SQLite write are real.
+            with patch("backend.conversational.converse", return_value=result):
+                response = client.post(message, json={"text": question, "cloud": True})
+            self.assertEqual(response.status_code, 201, response.text)
+        with self.dashboard(settings) as (engine, client):
+            workspace = route + "/discovery/workspace"
+
+            def moments(path, **params):
+                return [item for item in client.get(path, params=params).json()["items"]
+                        if item["kind"] == "reviewed_moment"]
+
+            saved, = moments(workspace, video_id=first)
+            self.assertEqual(saved["description"], reviewed["answer"])
+            self.assertEqual(saved["conversation_id"], session["id"])
+            self.assertEqual(saved["evidence"][0]["id"], raw["id"])
+            self.assertEqual(moments(workspace, video_id=second), [])
+            self.assertEqual(moments(f"/api/projects/{isolated}/discovery/workspace"), [])
+            with engine.store.connect() as db:
+                db.execute("DELETE FROM transcript WHERE id=?", (raw["id"],))
+            self.assertEqual(moments(workspace), [])
+
     def populate(self, engine, client):
         project = client.post("/api/projects", json={"name": "Studio", "automatic_reasoning": False}).json()["id"]
         isolated = client.post("/api/projects", json={"name": "Private studio", "automatic_reasoning": False}).json()["id"]
