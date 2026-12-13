@@ -29,7 +29,7 @@ from .production_planning import (Execution, episode_selection, global_event_req
                                   local_execution, normalize_plan_scope, project_execution, request_plan)
 from .reasoner import BudgetExhausted, InvalidModelOutput, ModelError, ProviderAccountUnavailable, RateLimited, array_of, choice, conforms, object_schema, short_text
 from .reasoner_errors import QueryStopped
-from .telemetry import Profile, stage
+from .telemetry import Profile, progress, stage
 
 
 TOOLS = ("temporal", "search", "speech", "overview", "progression", "relationships", "discovery")
@@ -1685,6 +1685,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
     parsed_clip = parse_clip_duration(query)
     clip_spec = None
     speech_requested = apply_visual_only(query, speech)
+    progress("planning")
     plan, tool, compare_regions, visual_location, speech = initial_planning(query, focus, speech_requested)
     names = []
 
@@ -1798,6 +1799,10 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
 
         def invoke(prompt, schema, tokens, kind):
             nonlocal attempts, review_started
+            if any(part in kind for part in ("review", "verification")):
+                progress("review")
+            elif kind == "conversation_answer":
+                progress("answer")
             if evaluation_trace is not None:
                 evaluation_trace["provider_prompts"].append({"kind": kind, "text": prompt})
             # Leave local retrieval time even when the remote planner is slow.
@@ -1929,6 +1934,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 if operation is None:
                     continue
                 before = len(profile.calls)
+                progress("retrieval")
                 with stage("local_retrieval"):
                     rows, chosen = tool_records(engine, project, operation.command() | {"slice_words": compare_regions, "user_query": query,
                                                 "execution": execution, "clip_spec": clip_spec, "verify_occurrences": available,
@@ -3040,6 +3046,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 answer = count_notice + "\n\n" + answer
             ranking = ranking | {"returned": len(selected)}
         cited = selected + ([aliases[ref] for claim in claims for ref in claim["refs"]] if claims else [])
+        progress("validation")
         validate = check_result(cited, list(overview_sources) if full_scope else [],
                                 attempts > 0 or mode == "deepseek", focus)
         if ranking:

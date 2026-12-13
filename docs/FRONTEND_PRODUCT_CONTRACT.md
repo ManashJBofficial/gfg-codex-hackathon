@@ -107,6 +107,26 @@ can belong to multiple projects through the same stable video ID.
   kept in the current browser. A reload offers retry for uncommitted messages.
   If a turn is stale, keep its history visible and suppress obsolete playback.
 
+### Streaming conversation turns
+
+POST the same message fields to `.../messages/stream` with a stable
+`request_id` and `Accept: text/event-stream`. The response sends
+`accepted`, `progress` and periodic `heartbeat` events while work runs.
+Only after a turn is verified and saved does it send `answer_delta`,
+`evidence`, `recommendations` and `complete`. The completion event
+contains the same turn and evidence contract as the JSON message route.
+Post the same body to reconnect to live work or replay a saved turn.
+For a terminal failure or interrupted request, an explicit retry adds a new
+`retry_id` while retaining the same `request_id`. A repeated retry ID
+does not create another attempt.
+
+POST `.../messages/stream/{request_id}/stop` for explicit cancellation.
+Closing a connection leaves the bounded backend request running so the
+browser can reconnect. Already dispatched provider requests may finish and
+are still accounted for. Conversation history includes `pending_request`
+for unresolved work. DELETE `.../messages/stream/{request_id}` dismisses a
+failed, interrupted or stopped request.
+
 ## Evidence, transcripts and discovery
 
 - The studio reads `GET /api/projects/{id}/discovery/workspace` for ready

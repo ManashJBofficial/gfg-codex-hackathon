@@ -11,6 +11,7 @@ from .project_facts import words
 from .project_knowledge import relationships
 from .project_search import search_project
 from .projects import project_row
+from .telemetry import progress
 
 
 FOLLOW_UP = re.compile(r"\b(?:after that|before that|what happened next|earlier discussion|earlier conversation|"
@@ -514,24 +515,35 @@ class Conversations:
             snapshot = coverage_snapshot(db, convo)
             rows = db.execute("""SELECT * FROM conversation_turn WHERE conversation=? AND (? IS NULL OR turn<?)
                                  ORDER BY turn DESC LIMIT ?""", (conversation, before, before, limit+1)).fetchall()
+            active = db.execute("""SELECT r.payload,r.state,r.error,r.created,r.updated,
+                                      EXISTS(SELECT 1 FROM conversation_turn t WHERE t.conversation=r.conversation
+                                             AND t.request_key=r.request_key) AS committed
+                                   FROM conversation_stream_request r WHERE r.conversation=?
+                                   ORDER BY r.rowid DESC LIMIT 1""", (conversation,)).fetchone()
+            pending = None
+            if before is None and active and not active["committed"] and active["state"] not in {"complete", "dismissed"}:
+                pending = {field: active[field] for field in ("state", "error", "created", "updated")}
+                pending["question"] = json.loads(active["payload"])
             return convo | dict(turns=[public_turn(db, row, snapshot) for row in reversed(rows[:limit])],
+                               pending_request=pending,
                                next_before=rows[limit-1]["turn"] if len(rows) > limit else None)
 
     def send(self, project, conversation, text, anchor, cancelled, *, cloud=False, require_ready=False,
-             request_key=None):
+             request_key=None, streaming=False):
         if request_key is not None:
             lock = self.engine.query_locks[hash(conversation) % len(self.engine.query_locks)]
             with lock:
-                return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, request_key)
-        return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, None)
+                return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, request_key, streaming)
+        return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, None, streaming)
 
-    def _send(self, project, conversation, text, anchor, cancelled, cloud, require_ready, request_key):
+    def _send(self, project, conversation, text, anchor, cancelled, cloud, require_ready, request_key, streaming):
         from .conversational import FOLLOWUP, UNRESOLVED_SUBJECT, converse
         from .production_planning import global_event_request
 
         with self.store.connect() as db:
             db.execute("BEGIN")
             convo = conversation_row(db, project, conversation)
+            progress("planning")
             snapshot = coverage_snapshot(db, convo)
             if request_key:
                 request_digest = key(text, anchor, cloud)
@@ -541,6 +553,10 @@ class Conversations:
                     if json.loads(prior_request["snapshot"]).get("request_digest") != request_digest:
                         raise TurnChanged("This message request ID was already used for different input.")
                     return public_turn(db, prior_request, snapshot)
+                if not streaming and db.execute("""SELECT 1 FROM conversation_stream_request
+                                                   WHERE conversation=? AND request_key=?""",
+                                                (conversation, request_key)).fetchone():
+                    raise TurnChanged("Reconnect to the stream for this message request.")
             if cancelled.is_set():
                 raise TurnChanged("The request was cancelled before processing the turn.")
             if set(convo["video_ids"]) - set(snapshot["ids"]):
@@ -619,6 +635,7 @@ class Conversations:
             evaluation_trace = result.get("evaluation_trace")
         if cancelled.is_set():
             raise TurnChanged("The request was cancelled before saving the turn.")
+        progress("saving")
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             current = conversation_row(db, project, conversation)
@@ -670,8 +687,13 @@ class Conversations:
                 for link in links[:MAX_CITATIONS]])
             if request_key:
                 ended["request_digest"] = request_digest
+            if cancelled.is_set():
+                raise TurnChanged("The request was cancelled before saving the turn.")
             db.execute("""INSERT INTO conversation_turn(conversation,turn,user_text,assistant,snapshot,request_key)
                           VALUES (?,?,?,?,?,?)""", (conversation, prior+1, text, encode(response), encode(ended), request_key))
+            if streaming:
+                db.execute("""UPDATE conversation_stream_request SET state='complete',error=NULL,updated=CURRENT_TIMESTAMP
+                              WHERE conversation=? AND request_key=?""", (conversation, request_key))
             row = db.execute("SELECT * FROM conversation_turn WHERE conversation=? AND turn=?",
                              (conversation, prior+1)).fetchone()
             turn = public_turn(db, row, ended)

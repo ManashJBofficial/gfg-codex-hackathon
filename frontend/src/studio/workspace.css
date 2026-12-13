@@ -14,6 +14,12 @@
 .chat-actions > div { display: grid; position: absolute; z-index: 3; top: calc(100% + 4px); right: 0;
   min-width: max-content; padding: 4px; border: 1px solid var(--strong-line); border-radius: 8px; background: var(--surface); }
 .chat-actions > div > button { text-align: left; justify-content: flex-start; }
+.chat-activity { width: fit-content; max-width: 100%; color: var(--muted); font-size: 12px; margin: 6px 0; }
+.chat-activity summary { cursor: pointer; padding-block: 5px; }
+.chat-activity summary svg { display: inline-block; color: var(--accent); margin: 0 6px; vertical-align: text-bottom; }
+.chat-activity ol { border-left: 1px solid var(--accent-line); margin: 4px 0 8px 6px; padding-left: 15px; list-style: none; }
+.chat-activity li { padding-block: 3px; }
+.answer-prose .stream-answer { white-space: pre-wrap; }
 
 .new-workspace {
   width: min(100%, 744px); margin-inline: auto;

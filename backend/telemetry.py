@@ -13,6 +13,22 @@ from PIL import Image
 from .config import DATA_ROOT
 
 _ACTIVE = ContextVar("video_profile", default=None)
+_PROGRESS = ContextVar("chat_progress", default=None)
+
+
+@contextmanager
+def observe_progress(callback):
+    token = _PROGRESS.set(callback)
+    try:
+        yield
+    finally:
+        _PROGRESS.reset(token)
+
+
+def progress(phase):
+    callback = _PROGRESS.get()
+    if callback:
+        callback(phase)
 
 
 class Profile:

@@ -12,6 +12,7 @@ from .media import assert_original
 from .retrieval import STOP_WORDS, reformulate, tokens
 from .semantic import encoder
 from .store import add_text, db_asset, invalidate_speech_context, revise
+from .telemetry import progress
 
 WINDOW = 30 * US
 SPEECH_STOP_WORDS = set(
@@ -259,6 +260,7 @@ def speech_findings(db, source, query, limit=6, *, bounds=None, observe_channels
                                   if word not in STOP_WORDS and word not in SPEECH_STOP_WORDS))
     if not originals:
         return []
+    progress("speech")
     families = {}
     for word in originals:
         variants = word_variants(word)

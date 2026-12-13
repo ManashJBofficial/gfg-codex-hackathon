@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -23,6 +23,7 @@ from .config import ConfigurationError, DIST_ROOT, ROOT, Settings, key
 from .contracts import (AnswerEnvelope, Chapters, ErrorEnvelope, KnowledgeSnapshot, LibraryPage,
                         Processing, Readiness, SourceSummary, TranscriptPage, answer_contract, processing)
 from .conversations import Conversations, TurnChanged
+from .chat_streams import ChatStreams
 from .conversational import converse
 from .engine import BusyError, Engine, SourceChangedError
 from .evidence import evidence_record
@@ -241,6 +242,11 @@ class ConversationMessage(BaseModel):
     request_id: str | None = Field(default=None, min_length=8, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")
 
 
+class StreamingMessage(ConversationMessage):
+    request_id: str = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")
+    retry_id: str | None = Field(default=None, min_length=8, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")
+
+
 class ConversationalQuestion(ProjectQuestion):
     cloud: bool | None = None
     read_only: bool = False
@@ -273,8 +279,12 @@ def create_app(settings=None):
             engine = Engine(cfg)
             app.state.engine = engine
             try:
-                engine.start()
-                yield
+                app.state.chat_streams = streams = ChatStreams(engine)
+                try:
+                    engine.start()
+                    yield
+                finally:
+                    await streams.close()
             finally:
                 engine.close()
 
@@ -714,6 +724,36 @@ def create_app(settings=None):
             return contracted(request, result, result["scope_source_ids"], project=project_id, conversation=conversation_id)
         finally:
             cancelled.set()
+
+    @app.post("/api/projects/{project_id}/conversations/{conversation_id}/messages/stream",
+              response_class=StreamingResponse, responses={200: {"content": {"text/event-stream": {}}}})
+    async def stream_message(project_id: str, conversation_id: str, body: StreamingMessage, request: Request):
+        text = body.text.strip()
+        if not text:
+            raise ValueError("Enter a message.")
+        streams = request.app.state.chat_streams
+        cloud = bool(engine(request).reasoner.workspace_modalities()) if body.cloud is None else body.cloud
+        question = dict(text=text, anchor=body.anchor.model_dump() if body.anchor else None,
+                        cloud=cloud, request_id=body.request_id)
+
+        def contract(result):
+            return contracted(request, result, result["scope_source_ids"], project=project_id, conversation=conversation_id)
+
+        run = await asyncio.shield(streams.start(project_id, conversation_id, question, body.retry_id, contract))
+        return StreamingResponse(streams.events(run, body.request_id), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/projects/{project_id}/conversations/{conversation_id}/messages/stream/{request_id}/stop",
+              status_code=204)
+    async def stop_stream(project_id: str, conversation_id: str, request_id: str, request: Request):
+        request.app.state.chat_streams.stop(project_id, conversation_id, request_id)
+        return Response(status_code=204)
+
+    @app.delete("/api/projects/{project_id}/conversations/{conversation_id}/messages/stream/{request_id}",
+                status_code=204)
+    def dismiss_stream(project_id: str, conversation_id: str, request_id: str, request: Request):
+        request.app.state.chat_streams.dismiss(project_id, conversation_id, request_id)
+        return Response(status_code=204)
 
     @app.post("/api/projects/{project_id}/agent-view")
     def agent_view(project_id: str, body: AgentScope, request: Request):

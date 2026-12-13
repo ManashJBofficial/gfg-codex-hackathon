@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { api, errorMessage } from '../api'
 import type { ProjectDetails } from '../api'
 import { AnswerText } from '../AnswerText'
@@ -12,7 +13,8 @@ import { openPage, page } from './route'
 import { MediaFrame } from './MediaFrame'
 import { ExplorerSplit } from './ExplorerSplit'
 
-import { chatRequest, discardChatRequest, queueQuestion, runChatRequest, stopChatRequest, useChatRequests } from './chatRequests'
+import { chatRequest, discardChatRequest, dismissChatRequest, queueQuestion, restoreChatRequest, runChatRequest,
+  stopChatRequest, useChatRequests } from './chatRequests'
 import type { Anchor } from './chatRequests'
 
 function CiteTile({ cite, seek, follow, focused }: {
@@ -37,8 +39,8 @@ function CiteTile({ cite, seek, follow, focused }: {
   </div>
 }
 
-function ChatTurn({ turn, anchor, seek, focus }: {
-  turn: Turn; anchor?: Anchor; seek: (target: Seek) => void; focus: (anchor: Anchor) => void
+function ChatTurn({ turn, anchor, seek, focus, activity }: {
+  turn: Turn; anchor?: Anchor; seek: (target: Seek) => void; focus: (anchor: Anchor) => void; activity?: ReactNode
 }) {
   const [expanded, setExpanded] = useState(false)
   const { assistant, contract } = turn
@@ -49,14 +51,15 @@ function ChatTurn({ turn, anchor, seek, focus }: {
   const clips = assistant.stale ? [] : assistant.recommendations ?? []
   return <article className="chat-turn">
     <p className="user-question">{turn.user.text}</p>
-    <div className="answer-block">
+    {activity}
+    {(assistant.answer || citations.length > 0 || clips.length > 0) && <div className="answer-block">
       <header className="row"><span className="answer-mark"><Icon name="play" size={15} /></span><strong>AskYourFootage</strong>
         {status && <span className="answer-status">{status}</span>}</header>
-      <div className="answer-prose"><AnswerText answer={assistant.answer} reference={label => {
+      <div className="answer-prose">{activity ? <p className="stream-answer">{assistant.answer}</p> : <AnswerText answer={assistant.answer} reference={label => {
         const citation = citations.find(item => item.label === label && item.playback_available)
         return citation ? { title: 'Jump to ' + citation.filename + ' at ' + clock(citation.start),
           open: () => seek({ sourceId: citation.video_id, start: citation.start }) } : undefined
-      }} /></div>
+      }} />}</div>
       {assistant.stale && <p className="workspace-note">Historical answer. Its evidence has changed.</p>}
       {limits.length > 0 && <details className="answer-limits"><summary>Evidence notes</summary>
         {limits.map(note => <p key={note}>{note}</p>)}</details>}
@@ -80,10 +83,10 @@ function ChatTurn({ turn, anchor, seek, focus }: {
             onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer' : 'Show all ' + citations.length}</button>}</div>
         {(expanded ? citations : citations.slice(0, 4)).map((cite, index) =>
           <CiteTile key={cite.id + ':' + index} cite={cite} seek={seek}
-            follow={index < 8 ? () => focus({ turn: turn.turn, index }) : undefined}
+            follow={!activity && index < 8 ? () => focus({ turn: turn.turn, index }) : undefined}
             focused={anchor?.turn === turn.turn && anchor.index === index} />)}
       </section>}
-    </div>
+    </div>}
   </article>
 }
 
@@ -108,7 +111,7 @@ export function ChatWorkspace({ project, id, onChange, allowCloud = false, chatW
   const scrolling = useRef<HTMLDivElement>(null)
   const explorerToggle = useRef<HTMLButtonElement>(null)
   useChatRequests()
-  const { pending, running, completed } = chatRequest(project.id, id)
+  const { pending, running, stopping, preview, completed } = chatRequest(project.id, id)
   const session = history.data
   const sources = project.videos.filter(item => session?.scope === 'project' || session?.video_ids.includes(item.id))
   const { jobs } = useProcessing()
@@ -127,9 +130,13 @@ export function ChatWorkspace({ project, id, onChange, allowCloud = false, chatW
   ])
 
   useEffect(() => {
+    if (session?.pending_request) restoreChatRequest(project.id, id, session.pending_request)
+  }, [project.id, id, session?.pending_request])
+
+  useEffect(() => {
     const panel = scrolling.current
     if (panel) panel.scrollTop = panel.scrollHeight
-  }, [latest, pending?.question.text])
+  }, [latest, pending?.question.text, preview?.answer.length])
 
   useEffect(() => {
     if (completed) { history.refresh(); onChange() }
@@ -185,8 +192,20 @@ export function ChatWorkspace({ project, id, onChange, allowCloud = false, chatW
 
   function retry() {
     if (pending && !running && (pending.creation || session)) {
-      void runChatRequest(project.id, id)
+      void runChatRequest(project.id, id, undefined, true)
     }
+  }
+
+  async function dismiss() {
+    try {
+      await dismissChatRequest(project.id, id)
+      history.refresh()
+    } catch (error) { setError(errorMessage(error)) }
+  }
+
+  async function stop() {
+    try { await stopChatRequest(project.id, id) }
+    catch (error) { setError(errorMessage(error)) }
   }
 
   async function loadEarlier(before: number) {
@@ -260,19 +279,25 @@ export function ChatWorkspace({ project, id, onChange, allowCloud = false, chatW
           {!history.loading && !history.error && !turns.length && !pending &&
             <Empty icon="chat" title="Start the conversation"><p>Ask a question about this footage to see the answer and its sources.</p></Empty>}
           {turns.map(turn => <ChatTurn key={turn.turn} turn={turn} anchor={anchor} seek={showEvidence} focus={useCitation} />)}
-          {pending && <article className="chat-turn"><p className="user-question">{pending.question.text}</p>
-            {running ? <p className="inline-activity" role="status"><Icon name="activity" size={15} />Searching the selected recordings…</p>
-              : <div className="chat-readiness"><Problem message={pending.error || 'The response was interrupted.'} />
+          {pending && <ChatTurn turn={{
+            turn: (latest ?? 0) + 1, user: { text: pending.question.text }, contract: preview?.contract,
+            assistant: { answer: preview?.answer ?? '', citations: preview?.citations ?? [],
+              recommendations: preview?.recommendations },
+          }} seek={showEvidence} focus={useCitation} activity={running
+            ? <details className="chat-activity">
+              <summary><Icon name="activity" size={14} /><span role="status">
+                {stopping ? 'Stopping generation…' : preview?.activities.at(-1) ?? 'Connecting…'}
+              </span></summary>
+              {!!preview?.activities.length && <ol>{preview.activities.map((label, index) =>
+                <li key={label + index}>{label}</li>)}</ol>}
+            </details>
+            : <div className="chat-readiness"><Problem message={pending.error || 'The response was interrupted.'} />
                 <div className="row wrap">
-                  <button className="studio-button" type="button" disabled={!pending.creation && !session}
-                    onClick={retry}>Retry message</button>
-                  <button className="studio-button" type="button" onClick={() => {
-                    discardChatRequest(id)
-                    history.refresh()
-                  }}>Dismiss pending message</button>
+                  {pending.retryable !== false && <button className="studio-button" type="button"
+                    disabled={!pending.creation && !session} onClick={retry}>Retry message</button>}
+                  <button className="studio-button" type="button" onClick={() => void dismiss()}>Dismiss pending message</button>
                 </div>
-              </div>}
-          </article>}
+              </div>} />}
         </div>
         <div className="follow-up-box">
           <Problem message={error} />
@@ -291,7 +316,7 @@ export function ChatWorkspace({ project, id, onChange, allowCloud = false, chatW
             <button type="button" className="icon-button" aria-label="Clear follow-up reference" onClick={() => setAnchor(undefined)}>
               <Icon name="close" size={15} /></button></div>}
           <Composer text={text} setText={setText} submit={() => send(text)} disabled={!ready || Boolean(pending)} busy={running}
-            cancel={() => stopChatRequest(id)} placeholder="Ask a follow-up about this footage…"
+            cancel={stopping ? undefined : () => void stop()} placeholder="Ask a follow-up about this footage…"
             mode={<ReasoningMode allowed={allowCloud} cloud={cloud} disabled={running} onChange={setCloud} />} />
         </div>
       </section>

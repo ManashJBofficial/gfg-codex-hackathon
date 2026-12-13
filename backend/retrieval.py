@@ -5,7 +5,7 @@ import re
 
 import numpy as np
 
-from .telemetry import stage
+from .telemetry import progress, stage
 
 from .config import US
 from .semantic import encoder as semantic_encoder
@@ -213,6 +213,7 @@ def retrieve(db, source, encoder, query, transcripts=True, *, only_visual=False)
     with stage("query_interpretation"):
         phrases = reformulate(query)
     timeline = Timeline(source["duration"])
+    progress("visual")
     rows = db.execute(
         """SELECT frame.time, embedding.vector, embedding.dtype FROM frame
            JOIN embedding ON frame.image=embedding.image AND embedding.model=?
@@ -246,6 +247,7 @@ def visual_prompts(query):
 
 
 def precise_visual_candidates(db, source, encoder, query, *, intent="scene", limit=CANDIDATES, observe_channels=None):
+    progress("visual")
     """Rank visual windows with saved frame, visual observation and verified-event priors."""
     phrases = visual_prompts(query)
     timeline = Timeline(source["duration"])

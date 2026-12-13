@@ -221,6 +221,18 @@ CREATE TABLE IF NOT EXISTS conversational_cache (
     created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY(project,key)
 );
+CREATE TABLE IF NOT EXISTS conversation_stream_request (
+    conversation TEXT NOT NULL REFERENCES conversation ON DELETE CASCADE,
+    request_key TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    retry_keys TEXT NOT NULL DEFAULT '[]',
+    state TEXT NOT NULL CHECK(state IN ('running','complete','failed','cancelled','interrupted','dismissed')),
+    error TEXT,
+    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(conversation,request_key)
+);
 CREATE TABLE IF NOT EXISTS workspace_cloud_consent (
     slot INTEGER PRIMARY KEY CHECK(slot=1),
     provider TEXT NOT NULL,

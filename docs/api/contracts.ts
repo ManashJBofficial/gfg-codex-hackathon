@@ -37,6 +37,7 @@ export type Registration = { "path": string };
 export type ResultMetadata = { "version"?: "1"; "timestamp_unit"?: "us"; "request_id": string; "project_id"?: string | null; "conversation_id"?: string | null; "message_id"?: number | null; "source_ids": Array<string>; "outcome": "answered" | "partial" | "insufficient_evidence" | "clarification_required" | "temporarily_unavailable" | "scope_not_ready" | "failed"; "origin": string; "retryable"?: boolean; "limitations"?: Array<string>; "evidence"?: Array<PlaybackInterval>; "suggested_cuts"?: Array<PlaybackInterval> };
 export type SourceSummary = { "id": string; "filename": string; "display_name"?: string | null; "duration": number; "status": string; "audio_status": string; "context_status": string; [key: string]: unknown };
 export type SpeechConsent = { "endpoint": string; "model": string; "version": string };
+export type StreamingMessage = { "text": string; "anchor"?: ConversationAnchor | null; "cloud"?: boolean | null; "request_id": string; "retry_id"?: string | null };
 export type TranscriptPage = { "items": Array<TranscriptSegment>; "next_offset": number | null; "status": string; "timestamp_unit"?: "us" };
 export type TranscriptSegment = { "id": string; "track": number; "start": number; "end": number; "text": string; "details": { [key: string]: unknown } };
 export type WorkspaceConsent = { "provider": string; "endpoint": string; "model": string; "version": string; "modalities": Array<"frames" | "context" | "transcripts"> };

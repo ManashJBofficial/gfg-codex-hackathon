@@ -10,12 +10,13 @@ import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+import httpx
 import uvicorn
 
 from backend.app import create_app
@@ -198,6 +199,156 @@ class Task5Tests(unittest.TestCase):
             self.assertEqual(client.get(f"/api/projects/{isolated}/conversations/{new_id}").status_code, 404)
             self.assertEqual(client.delete(route).status_code, 204)
             self.assertEqual(client.get(route).status_code, 404)
+
+    def test_chat_stream_progress_reconnect_stop_and_restart(self):
+        from backend.config import key
+        from backend.conversational import converse
+        from backend.evidence import evidence_record
+        from backend.telemetry import progress
+
+        settings = replace(self.settings("chat-stream"), cloud_enabled=False, api_key="", decode_backend="cpu")
+        with self.dashboard(settings) as (engine, client):
+            project, isolated, first, _, _, _ = self.populate(engine, client)
+            chat = client.post(f"/api/projects/{project}/conversations", json={
+                "name": "Stream test", "scope": "video", "video_ids": [first]}).json()["id"]
+            with engine.store.connect() as db:
+                speech = evidence_record(db, first, first + "-speech-0", kind="transcript")
+        path = f"/projects/{project}/conversations/{chat}"
+        release = Event()
+        invocations = []
+
+        def gated(*args, **kwargs):
+            text, cancelled = args[3], args[6]
+            invocations.append(text)
+            progress("retrieval")
+            if text == "Wait for cancellation":
+                if not cancelled.wait(5):
+                    raise AssertionError("The explicit stop did not reach the running request.")
+            elif text == "Fail the stream":
+                from backend.config import ConfigurationError
+                raise ConfigurationError("Mock provider was unavailable.")
+            elif text == "Suggest Shorts":
+                cut = dict(video_id=first, start=speech["start"], end=speech["end"], evidence=[speech])
+                item = cut | dict(id=speech["id"], kind="transcript", answer=speech["text"],
+                                  title="Planning a beacon", recommended_clip=cut,
+                                  editorial_status="in_cut_semantically_reviewed")
+                return dict(answer=speech["text"], findings=[item], mode="local")
+            elif text == "Find the studio monitor.":
+                if not release.wait(5):
+                    raise AssertionError("The client did not release the test response.")
+            return converse(*args, **kwargs)
+
+        def events(response):
+            name = None
+            for line in response.iter_lines():
+                if line.startswith("event: "):
+                    name = line[7:]
+                if line.startswith("data: "):
+                    yield name, json.loads(line[6:])
+
+        question = dict(text="Find the studio monitor.", request_id="stream-first", cloud=False)
+        stop = dict(text="Wait for cancellation", request_id="stream-cancel", cloud=False)
+        post = path + "/messages/stream"
+        with (patch("backend.conversational.converse", side_effect=gated),
+              patch("backend.chat_streams.HEARTBEAT_SECONDS", .05), self.running_http(settings) as (_, url),
+              self.streaming_proxy(url) as target, httpx.Client(base_url=target, timeout=5) as client):
+            with client.stream("POST", post, json=question) as response:
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["x-accel-buffering"], "no")
+                early = []
+                for kind, body in events(response):
+                    early.append(kind)
+                    if kind == "heartbeat":
+                        break
+                self.assertIn("progress", early)
+                self.assertIn("heartbeat", early)
+                self.assertNotIn("answer_delta", early)
+            self.assertEqual(client.get(path).json()["pending_request"]["state"], "running")
+            release.set()
+            streamed = list(events(client.post(post, json=question)))
+            self.assertEqual(streamed[-1][0], "complete")
+            answer = streamed[-1][1]["turn"]
+            self.assertEqual("".join(body["text"] for kind, body in streamed if kind == "answer_delta"),
+                             answer["assistant"]["answer"])
+            self.assertEqual(dict(streamed)["evidence"]["citations"], answer["assistant"]["citations"])
+            self.assertEqual(dict(streamed)["recommendations"]["items"], answer["assistant"]["recommendations"])
+            self.assertEqual(client.post(path + "/messages", json=question).json()["assistant"], answer["assistant"])
+            self.assertEqual(invocations, [question["text"]])
+            self.assertEqual(client.post(post.replace(project, isolated), json=question).status_code, 404)
+            with client.stream("POST", post, json=stop) as response:
+                feed = events(response)
+                self.assertEqual(next(feed)[0], "accepted")
+                for kind, detail in feed:
+                    if kind == "progress" and detail["phase"] == "retrieval":
+                        break
+                self.assertIn(stop["text"], invocations)
+                self.assertEqual(client.post(post + "/" + stop["request_id"] + "/stop").status_code, 204)
+                failure = list(feed)[-1]
+                self.assertEqual(failure[0], "error")
+                self.assertEqual(failure[1]["code"], "cancelled")
+            self.assertEqual(dict(events(client.post(post, json=stop)))["error"]["code"], "cancelled")
+            self.assertEqual(invocations, [question["text"], stop["text"]])
+            self.assertEqual(client.delete(post + "/" + stop["request_id"]).status_code, 204)
+            self.assertIsNone(client.get(path).json()["pending_request"])
+            failed = dict(text="Fail the stream", request_id="stream-failed", cloud=False)
+            self.assertEqual(dict(events(client.post(post, json=failed)))["error"]["code"], "provider_unavailable")
+            self.assertEqual(dict(events(client.post(post, json=failed)))["error"]["code"], "failed")
+            retry = failed | {"retry_id": "same-retry-attempt"}
+            self.assertEqual(dict(events(client.post(post, json=retry)))["error"]["code"], "provider_unavailable")
+            self.assertEqual(dict(events(client.post(post, json=retry)))["error"]["code"], "failed")
+            self.assertEqual(dict(events(client.post(post, json=retry | {"retry_id": "later-retry-attempt"})))["error"]["code"],
+                             "provider_unavailable")
+            self.assertEqual(dict(events(client.post(post, json=retry)))["error"]["code"], "failed")
+            self.assertEqual(invocations.count(failed["text"]), 3)
+            cuts = dict(events(client.post(post, json=dict(text="Suggest Shorts", request_id="stream-shorts", cloud=False))))
+            self.assertEqual(cuts["recommendations"]["items"][0]["title"], "Planning a beacon")
+            self.assertEqual(cuts["recommendations"]["items"], cuts["complete"]["turn"]["assistant"]["recommendations"])
+        interrupted = dict(text="Resume this question", anchor=None, cloud=False, request_id="stream-crashed")
+        with Store(settings.database).connect() as db:
+            db.execute("""INSERT INTO conversation_stream_request(conversation,request_key,digest,payload,state)
+                          VALUES (?,?,?,?,'running')""",
+                       (chat, interrupted["request_id"], key(interrupted["text"], None, False), encode(interrupted)))
+        with self.dashboard(settings) as (_, restarted):
+            self.assertEqual(restarted.get("/api" + path).json()["pending_request"]["state"], "interrupted")
+            self.assertEqual(dict(events(restarted.post("/api" + post, json=interrupted)))["error"]["code"], "interrupted")
+            self.assertEqual(restarted.get("/api" + path).json()["turns"][0]["assistant"], answer["assistant"])
+
+    @contextmanager
+    def streaming_proxy(self, backend):
+        if os.getenv("ASKYOURFOOTAGE_STREAM_PROXY") != "1":
+            yield backend
+            return
+        with socket.socket() as port_probe:
+            port_probe.bind(("127.0.0.1", 0))
+            port = port_probe.getsockname()[1]
+        frontend = ROOT / "frontend"
+        url = f"http://127.0.0.1:{port}/api"
+        with subprocess.Popen(["node", str(frontend / "node_modules/vite/bin/vite.js"), "preview",
+                               "--host", "127.0.0.1", "--port", str(port), "--strictPort"], cwd=frontend,
+                              env=os.environ | {"ASKYOURFOOTAGE_API_URL": backend.removesuffix("/api")},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proxy:
+            try:
+                deadline = monotonic() + 8
+                with httpx.Client(timeout=1) as client:
+                    while monotonic() < deadline and proxy.poll() is None:
+                        try:
+                            if client.get(url + "/projects").is_success:
+                                break
+                        except httpx.TransportError:
+                            pass
+                        sleep(.05)
+                    else:
+                        self.fail("Vite did not start its loopback streaming proxy.")
+                yield url
+            finally:
+                if proxy.poll() is None:
+                    proxy.terminate()
+                    try:
+                        proxy.wait(3)
+                    except subprocess.TimeoutExpired:
+                        proxy.kill()
+                        proxy.wait(2)
 
     def test_discovery_workspace_restores_reviewed_moments_and_rechecks_evidence(self):
         from backend.evidence import evidence_record

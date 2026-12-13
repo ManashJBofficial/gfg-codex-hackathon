@@ -95,7 +95,7 @@ try {
   await jump.click()
   await page.locator('video[data-recording="' + first + '"]').waitFor()
 
-  await page.route('**/conversations/' + chatId + '/messages', route => route.fulfill({
+  await page.route('**/conversations/' + chatId + '/messages/stream', route => route.fulfill({
     status: 503, json: { detail: 'Interrupted test request' },
   }), { times: 1 })
   await main.getByRole('textbox', { name: 'Ask about your footage' }).fill('What happened next?')
@@ -110,7 +110,7 @@ try {
   let continueRequest
   const sent = new Promise(resolve => { requestSent = resolve })
   const proceed = new Promise(resolve => { continueRequest = resolve })
-  await page.route('**/conversations/' + chatId + '/messages', async route => {
+  await page.route('**/conversations/' + chatId + '/messages/stream', async route => {
     requestSent()
     await proceed
     await route.continue()
@@ -118,15 +118,17 @@ try {
   await main.getByRole('textbox', { name: 'Ask about your footage' }).fill('What happened before that?')
   await main.getByRole('button', { name: 'Send question', exact: true }).click()
   await sent
-  await sidebar.getByRole('link', { name: 'Library', exact: true }).click()
-  const settled = page.waitForResponse(response => response.url().endsWith('/' + chatId + '/messages'))
+  await main.locator('.chat-activity').getByText('Connecting…', { exact: true }).waitFor()
+  await main.getByText('What happened before that?', { exact: true }).waitFor()
+  await switchProject('Studio')
+  const settled = page.waitForResponse(response => response.url().endsWith('/' + chatId + '/messages/stream'))
   continueRequest()
-  assert.equal((await settled).status(), 201)
+  assert.equal((await settled).status(), 200)
   await page.goBack()
   await main.locator('.answer-block').nth(2).waitFor()
   assert.equal(page.url(), chatURL)
   await page.goForward()
-  await main.getByRole('heading', { name: 'Library', exact: true }).waitFor()
+  await main.getByRole('heading', { name: 'Ask about your footage', exact: true }).waitFor()
   await page.goto(chatURL)
   await main.locator('.answer-block').nth(1).waitFor()
 

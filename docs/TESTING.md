@@ -201,12 +201,18 @@ $env:PYTHONPATH = (Resolve-Path .\tests).Path
 $env:VIDEO_CLOUD_ENABLED = '0'
 $env:VIDEO_SERVE_FRONTEND = '1'
 $env:ASKYOURFOOTAGE_PROJECT_BROWSER = '1'
+$env:ASKYOURFOOTAGE_STREAM_PROXY = '1'
 try {
-    .\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_conversation_creation_retry_search_and_history_after_restart test_task5.Task5Tests.test_project_management_preserves_shared_sources_and_history -v
+    .\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_chat_stream_progress_reconnect_stop_and_restart test_task5.Task5Tests.test_conversation_creation_retry_search_and_history_after_restart test_task5.Task5Tests.test_project_management_preserves_shared_sources_and_history -v
 } finally {
     Remove-Item Env:ASKYOURFOOTAGE_PROJECT_BROWSER
+    Remove-Item Env:ASKYOURFOOTAGE_STREAM_PROXY
 }
 ```
+
+The streaming check uses real loopback HTTP through the Vite proxy. It
+requires progress and a heartbeat before releasing the fixture answer, then
+checks reconnect, stop, error, evidence and Shorts parity, and restart recovery.
 
 ## Backend and database acceptance
 

@@ -19,7 +19,10 @@ export type Turn = { turn: number; request_id?: string | null; user: { text: str
   assistant: { answer: string; stale?: boolean; notice?: string; uncertainty?: string;
     citations: Citation[]; recommendations?: Cut[] } }
 export type Session = Omit<Conversation, 'turns'> & { video_ids: string[]; include_speech: boolean; turns: Turn[];
-  next_before: number | null }
+  pending_request?: {
+    question: { text: string; cloud: boolean; anchor?: { turn: number; index: number }; request_id: string }
+    state: 'running' | 'failed' | 'cancelled' | 'interrupted'; error?: string
+  } | null; next_before: number | null }
 export type Seek = { sourceId: string; start: number; end?: number; play?: boolean }
 
 export const sourcePath = (id: string) => '/sources/' + encodeURIComponent(id)

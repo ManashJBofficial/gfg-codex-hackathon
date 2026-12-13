@@ -5,7 +5,7 @@ import logging
 
 from .media import ANCHOR, CHANGE, US, Frame, assert_original, frame_record, frames, marks, timed_packet
 from .store import db_asset
-from .telemetry import stage
+from .telemetry import progress, stage
 
 
 def targets_for(rows, start, end, count):
@@ -23,6 +23,7 @@ def indexed_selection(rows, start, end, count):
 
 
 def _recover(asset, stream, selected, end, backend, stats):
+    progress("frames")
     pending = {(row["pts"], row["time_base"]): row for row in selected}
     result = {}
     start = max(0, selected[0]["time"] - 2)

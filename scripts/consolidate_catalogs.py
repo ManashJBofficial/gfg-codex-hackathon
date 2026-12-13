@@ -29,6 +29,7 @@ TABLES = (
 )
 OMITTED = {"dashboard_migration", "consent", "workspace_cloud_consent", "provider_request", "provider_account",
            "conversational_cache"}
+OPTIONAL = ("conversation_stream_request",)
 ACTIVE = ("queued", "running", "pausing", "canceling", "rate_limited", "retry_pending")
 FTS = "text,kind,source,ref,start,end"
 
@@ -113,6 +114,10 @@ def copy_table(db, catalog, table):
     elif table == "conversation_turn":
         overrides = {"conversation": "c.new"}
         join = " JOIN conversation_map c ON c.old=s.conversation"
+    elif table == "conversation_stream_request":
+        overrides = {"conversation": "c.new",
+                     "state": "CASE WHEN s.state='running' THEN 'interrupted' ELSE s.state END"}
+        join = " JOIN conversation_map c ON c.old=s.conversation"
     elif "project" in metadata:
         overrides = {"project": "p.new"}
         join = " JOIN project_map p ON p.old=s.project"
@@ -160,7 +165,7 @@ def merge(db, catalog, label, source):
         return {"catalog": label, "state": "already_imported"}
     verify(db, catalog)
     actual = {row[0] for row in db.execute(f"SELECT name FROM {catalog}.sqlite_schema WHERE type='table'")}
-    allowed = set(TABLES) | OMITTED | {"search", "search_config", "search_content", "search_data",
+    allowed = set(TABLES + OPTIONAL) | OMITTED | {"search", "search_config", "search_content", "search_data",
                                       "search_docsize", "search_idx", "sqlite_sequence"}
     if actual - allowed:
         raise ValueError(f"Unrecognized catalog tables: {', '.join(sorted(actual - allowed))}.")
@@ -175,6 +180,9 @@ def merge(db, catalog, label, source):
     db.execute("CREATE TEMP TABLE original_sources AS SELECT id FROM main.source")
     db.execute("CREATE TEMP TABLE original_projects AS SELECT id FROM main.project")
     counts = {table: copy_table(db, catalog, table) for table in TABLES}
+    for table in OPTIONAL:
+        if table in actual:
+            counts[table] = copy_table(db, catalog, table)
     counts["unmanaged_jobs_paused"] = db.execute(f"""INSERT INTO main.ingestion_job (source,state,updated)
         SELECT s.id,'paused',? FROM {catalog}.source s WHERE s.status IN ('queued','indexing')
         AND NOT EXISTS (SELECT 1 FROM original_sources o WHERE o.id=s.id)
