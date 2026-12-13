@@ -70,6 +70,38 @@ class BackendReleaseTests(unittest.TestCase):
             self.assertTrue(good.json()["canceled"])
             self.assertEqual(client.get("/api/projects").status_code, 200)
 
+    def test_picker_selection_and_batched_processing_are_separate_from_ingestion(self):
+        file = self.video("held.mp4", "red")
+        backend = Engine(replace(self.settings, auto_index=False), encoder=Encoder())
+        with patch("backend.app.Engine", return_value=backend), self.client(backend) as client:
+            route = "/api/projects/library/import"
+            with patch("backend.app.select_local_recordings", return_value=[str(file)]) as picker:
+                self.assertEqual(client.post(route + "/choose", json={}).status_code, 403)
+                picker.assert_not_called()
+                selection = client.post(route + "/choose", json={}, headers={"Origin": "http://127.0.0.1"})
+            self.assertEqual(selection.json(), {"paths": [str(file)], "canceled": False})
+            self.assertEqual(client.get("/api/library").json()["items"], [])
+            request = {"paths": selection.json()["paths"], "start_ingestion": False}
+            registered = client.post(route, json=request)
+            self.assertEqual(registered.status_code, 202, registered.text)
+            original = registered.json()["videos"][0]
+            duplicate = client.post(route, json=request).json()["videos"][0]
+            self.assertEqual(original["id"], duplicate["id"])
+            self.assertFalse(original["reused_registration"])
+            self.assertTrue(duplicate["reused_registration"])
+            response = client.get("/api/processing", params=[
+                ("source_id", original["id"]), ("source_id", original["id"]), ("source_id", "missing")])
+            self.assertEqual(response.status_code, 200, response.text)
+            item, = response.json()["items"]
+            self.assertEqual(item["source_id"], original["id"])
+            self.assertEqual(item["state"], "paused")
+            self.assertFalse(item["readiness"]["ready"])
+            self.assertEqual(item["coverage"]["indexed_us"], 0)
+            self.assertEqual((item["width"], item["height"], item["size_bytes"]), (160, 90, file.stat().st_size))
+            self.assertIsNone(item["thumbnail_id"])
+            self.assertFalse(item["has_audio"])
+            self.assertNotIn("path", item)
+
     def test_native_picker_checks_origin_and_preserves_changed_source_history(self):
         first = self.video("Vidéo one.mp4", "red")
         replacement = self.video("new contents.mp4", "blue")

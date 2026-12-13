@@ -147,7 +147,8 @@ class Engine:
                 self.ingestion.wake.set()
             elif self.settings.auto_index:
                 self.ingestion.request(source_id)
-        return self.view(source_id) | {"registration_probe_s": registration_probe_s}
+        return self.view(source_id) | {"registration_probe_s": registration_probe_s,
+                                       "reused_registration": bool(previous and not changed)}
 
     def _invalidate_visual(self, db, source, version, encoder):
         source_id = source["id"]

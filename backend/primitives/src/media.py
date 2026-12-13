@@ -32,7 +32,7 @@ class Asset:
     duration: int
     streams: list
 
-def probe(path, asset_key=None):
+def probe(path, asset_key=None, *, timeout=None):
     path = Path(path).resolve(strict=True)
     if not path.is_file():
         raise ValueError("Source must be a local media file")
@@ -41,7 +41,7 @@ def probe(path, asset_key=None):
     info = json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json",
         str(path)
-    ], stdin=subprocess.DEVNULL))
+    ], stdin=subprocess.DEVNULL, timeout=timeout))
     after = path.stat()
     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
         raise ValueError("Source changed during probe")

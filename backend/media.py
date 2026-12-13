@@ -6,6 +6,7 @@ from functools import lru_cache
 from io import BytesIO
 import os
 from pathlib import Path
+from subprocess import TimeoutExpired
 
 from .config import US, key, load_research
 from .telemetry import active, stage
@@ -47,7 +48,12 @@ def register_metadata(path):
     if resolved.anchor.startswith(("\\\\", "//")) or not resolved.is_file():
         raise ValueError("Choose a regular recording on a local drive.")
     before = resolved.stat()
-    asset = probe(resolved, os.path.normcase(str(resolved)))
+    try:
+        asset = probe(resolved, os.path.normcase(str(resolved)), timeout=30)
+    except TimeoutExpired:
+        raise ValueError("Reading the recording metadata timed out. Try again or check the file.") from None
+    except (KeyError, ArithmeticError):
+        raise ValueError("The recording is missing required stream or duration metadata.") from None
     after = resolved.stat()
     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
         raise ValueError("The video changed during registration. Try again.")

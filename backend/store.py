@@ -111,12 +111,17 @@ class Store:
                 "SELECT MIN(time) AS first, MAX(time) AS last FROM frame WHERE source=? AND flags>0",
                 (source_id,)
             ).fetchone()
+            poster = db.execute(
+                "SELECT id FROM frame WHERE source=? AND time=? AND flags>0 ORDER BY id LIMIT 1",
+                (source_id, playback["first"]),
+            ).fetchone() if playback["first"] is not None else None
         source["filename"] = Path(source["path"]).name
         source["streams"] = json.loads(source["streams"])
         source["coverage"] = dict(
             indexed_us=visual[0], anchors=visual[1], changes=visual[2], visual_seconds=visual[3],
             observation_count=context[0], observed_us=context[1], transcript_segments=speech[0],
             first_frame_us=playback["first"], last_frame_us=playback["last"],
+            thumbnail_id=poster["id"] if poster else None,
         )
         source["search_ready"] = visual[1] + visual[2] > 0
         source["context_ready"] = source["context_status"] == "complete"

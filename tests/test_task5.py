@@ -59,6 +59,50 @@ class Task5Tests(unittest.TestCase):
             sleep(.04)
         self.fail("Synthetic video failed to complete its local stages.")
 
+    def test_discovery_workspace_readiness_provenance_and_preview_ranges(self):
+        from backend.conversations import conversation_row, coverage_snapshot, normalized_citation
+        from backend.evidence import evidence_record
+
+        with self.dashboard(self.settings("discovery-workspace")) as (engine, client):
+            project, _, first, second, other, _ = self.populate(engine, client)
+            route = f"/api/projects/{project}"
+            workspace = route + "/discovery/workspace"
+            chat = client.post(route + "/conversations", json={"name": "Shorts", "scope": "video", "video_ids": [first]})
+            self.assertEqual(chat.status_code, 201, chat.text)
+            conversation = chat.json()["id"]
+            with engine.store.connect() as db:
+                db.execute("UPDATE source SET status='indexing' WHERE id=?", (second,))
+                raw = evidence_record(db, first, first + "-speech-0", kind="transcript")
+                item = {"id": raw["id"], "video_id": first, "start": 0, "end": US,
+                        "answer": raw["text"], "kind": "transcript", "evidence": [raw]}
+                citation = normalized_citation(db, item, [first], True)
+                cut = {"video_id": first, "start": 0, "end": US, "evidence": [raw],
+                       "title": "Existing reviewed title", "description": raw["text"]}
+                assistant = {"answer": raw["text"], "citations": [citation], "recommendations": [
+                    cut | {"editorial_status": "in_cut_semantically_reviewed"},
+                    cut | {"title": "Unreviewed", "start": 1}]}
+                snapshot = coverage_snapshot(db, conversation_row(db, project, conversation))
+                db.execute("INSERT INTO conversation_turn(conversation,turn,user_text,assistant,snapshot) VALUES (?,1,?,?,?)",
+                           (conversation, "Suggest a cut.", encode(assistant), encode(snapshot)))
+            moments = client.get(workspace).json()
+            self.assertEqual(moments["excluded_count"], 1)
+            self.assertTrue(moments["items"])
+            self.assertEqual({item["video_id"] for item in moments["items"]}, {first})
+            self.assertFalse(any(item["kind"] in {"transcript", "source_utterances"} for item in moments["items"]))
+            self.assertEqual(client.get(workspace, params={"video_id": other}).status_code, 404)
+            speech, = client.get(workspace, params={"kind": "speech", "video_id": first, "q": "beacon"}).json()["items"]
+            self.assertEqual(speech["kind"], "transcript_match")
+            self.assertFalse(speech["preview_frame"]["cited"])
+            self.assertTrue(speech["start"] <= speech["preview_frame"]["time"] < speech["end"])
+            reviewed, = client.get(workspace, params={"kind": "reviewed"}).json()["items"]
+            self.assertEqual(reviewed["title"], "Existing reviewed title")
+            self.assertEqual(reviewed["conversation_id"], conversation)
+            context = client.get(f"/api/sources/{first}/transcript", params={"start_us": 3*US, "end_us": 5*US}).json()
+            self.assertEqual([line["start"] for line in context["items"]], [4*US])
+            with engine.store.connect() as db:
+                db.execute("DELETE FROM transcript WHERE id=?", (raw["id"],))
+            self.assertEqual(client.get(workspace, params={"kind": "reviewed"}).json()["items"], [])
+
     def populate(self, engine, client):
         project = client.post("/api/projects", json={"name": "Studio", "automatic_reasoning": False}).json()["id"]
         isolated = client.post("/api/projects", json={"name": "Private studio", "automatic_reasoning": False}).json()["id"]

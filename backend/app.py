@@ -29,7 +29,7 @@ from .evidence import evidence_record
 from .media import assert_original
 from .original_frames import load_original_frame
 from .projects import project_row
-from .project_discovery import discovery
+from .project_discovery import discovery, workspace_discovery
 from .project_search import search_project
 from .store import unpack_body
 from .reasoner import BudgetExhausted, ModelError, RateLimited, TemporaryProviderError
@@ -512,24 +512,31 @@ def create_app(settings=None):
                 errors.append({"path": path, "error": local._message(error)})
         return {"videos": imported, "errors": errors}
 
+    def choose_import_paths(project_id, request):
+        require_own_origin(request, browser_only=True)
+        engine(request).projects.detail(project_id)
+        if not picker.acquire(blocking=False):
+            raise BusyError("The recording picker is already open.")
+        try:
+            return select_local_recordings()
+        finally:
+            picker.release()
+
     @app.post("/api/projects/{project_id}/import", status_code=202)
     def import_videos(project_id: str, body: ProjectImport, request: Request):
         local = engine(request)
         local.projects.detail(project_id)
         return register_paths(local, project_id, body.paths, body.start_ingestion)
 
+    @app.post("/api/projects/{project_id}/import/choose")
+    def choose_local_recordings(project_id: str, request: Request):
+        paths = choose_import_paths(project_id, request)
+        return {"paths": paths, "canceled": not paths}
+
     @app.post("/api/projects/{project_id}/import/local-picker", status_code=202, response_model=LocalImportResult)
     def import_local_picker(project_id: str, body: LocalSelection, request: Request):
-        require_own_origin(request, browser_only=True)
-        local = engine(request)
-        local.projects.detail(project_id)
-        if not picker.acquire(blocking=False):
-            raise BusyError("The recording picker is already open.")
-        try:
-            paths = select_local_recordings()
-        finally:
-            picker.release()
-        return register_paths(local, project_id, paths, body.start_ingestion) | {"canceled": not paths}
+        paths = choose_import_paths(project_id, request)
+        return register_paths(engine(request), project_id, paths, body.start_ingestion) | {"canceled": not paths}
 
     @app.post("/api/projects/{project_id}/videos", status_code=201)
     def add_project_video(project_id: str, body: ProjectMembership, request: Request):
@@ -626,6 +633,12 @@ def create_app(settings=None):
     @app.get("/api/projects/{project_id}/discovery")
     def project_discovery(project_id: str, request: Request, include_transcripts: bool = True, limit: int = 8):
         return discovery(engine(request), project_id, include_transcripts, min(20, max(1, limit)))
+
+    @app.get("/api/projects/{project_id}/discovery/workspace")
+    def discovery_workspace(project_id: str, request: Request, video_id: str | None = None,
+                            kind: Literal["moments", "ideas", "reviewed", "speech"] = "moments",
+                            q: str = Query("", max_length=200), limit: int = Query(16, ge=1, le=24)):
+        return workspace_discovery(engine(request), project_id, video_id, kind, q.strip(), limit)
 
     @app.get("/api/projects/{project_id}/queue")
     def project_queue(project_id: str, request: Request, limit: int = 30):
@@ -756,6 +769,25 @@ def create_app(settings=None):
     def source_processing(source_id: str, request: Request):
         return processing(engine(request).view(source_id))
 
+    @app.get("/api/processing")
+    def recording_processing(request: Request, source_id: list[str] = Query(min_length=1, max_length=64)):
+        local = engine(request)
+        snapshots = []
+        for sid in dict.fromkeys(source_id):
+            try:
+                source = local.view(sid)
+            except KeyError:
+                continue
+            stream = next((row for row in source["streams"] if row["index"] == source["video_stream"]), {})
+            snapshots.append(processing(source).model_dump() | {
+                "width": stream.get("width"), "height": stream.get("height"), "size_bytes": source["size"],
+                "thumbnail_id": source["coverage"]["thumbnail_id"],
+                "has_audio": any(row.get("codec_type") == "audio" for row in source["streams"]),
+                "audio_status": source["audio_status"], "context_status": source["context_status"],
+                "semantic_run": source.get("semantic_run"), "fusion_progress": source["readiness"]["fusion_progress"],
+            })
+        return {"items": snapshots}
+
     @app.patch("/api/sources/{source_id}")
     def rename_source(source_id: str, body: ConversationName, request: Request):
         local = engine(request)
@@ -807,16 +839,21 @@ def create_app(settings=None):
 
     @app.get("/api/sources/{source_id}/transcript", response_model=TranscriptPage)
     def transcript(source_id: str, request: Request, q: str = "", track: int | None = None,
-                   offset: int = 0, limit: int = 50):
+                   offset: int = 0, limit: int = 50, start_us: int | None = Query(None, ge=0),
+                   end_us: int | None = Query(None, gt=0)):
         store = engine(request).store
         source = store.source(source_id)
         if len(q) > 600:
             raise ValueError("Use up to 600 characters for a transcript search.")
+        if (start_us is None) != (end_us is None) or (start_us is not None and not start_us < end_us <= source["duration"]):
+            raise ValueError("Choose a valid transcript interval on the source timeline.")
         offset, limit = max(0, offset), min(100, max(1, limit))
         with store.connect() as db:
             rows = db.execute("""SELECT id,track,start,end,text,details FROM transcript
                 WHERE source=? AND (? IS NULL OR track=?) AND (?='' OR instr(lower(text),lower(?))>0)
-                ORDER BY start,track,id LIMIT ? OFFSET ?""", (source_id, track, track, q, q, limit+1, offset)).fetchall()
+                AND (? IS NULL OR (start<? AND end>?))
+                ORDER BY start,track,id LIMIT ? OFFSET ?""",
+                (source_id, track, track, q, q, start_us, end_us, start_us, limit+1, offset)).fetchall()
         return dict(items=[dict(row) | {"details": json.loads(row["details"] or "{}")} for row in rows[:limit]], timestamp_unit="us",
                     next_offset=offset+limit if len(rows)>limit else None, status=source["audio_status"])
 
