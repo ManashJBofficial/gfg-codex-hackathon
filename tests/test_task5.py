@@ -378,10 +378,10 @@ class Task5Tests(unittest.TestCase):
             timestamps = [part["text"] for part in parts[1:] if part["type"] == "text"]
             images = sum(part["type"] == "image_url" for part in parts)
             packets.append((timestamps, images))
-            reply = {"views": {"F1": "F01 shows a red field."}}
+            reply = {"description": "F01 shows a red field. " + "The still shows a uniformly red background. " * 8}
             if images == 2:
-                reply["views"]["F2"] = "A red field remains visible."
-                reply["comparison"] = "Both views show a red field."
+                reply = {"views": {"F1": "F01 shows a red field.", "F2": "A red field remains visible."},
+                         "comparison": "Both F01 and F02 show a red field."}
             return httpx.Response(200, json={"model": "fixture-model",
                 "choices": [{"message": {"content": encode(reply)}}],
                 "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
@@ -417,6 +417,7 @@ class Task5Tests(unittest.TestCase):
                     exact = client.post(url, json={"text": "Describe what is visible on screen at exactly 0:03. "
                                                            "Do not use audio transcripts.", "cloud": True})
                     self.assertEqual(exact.status_code, 201, exact.text)
+                    self.assertIn("The image shows a red field.", exact.json()["assistant"]["answer"])
                     anchor = {"turn": exact.json()["turn"], "index": 0}
                     compared = client.post(url, json={"text": "Compare the visual environment at 0:01 and 0:04. "
                                                               "Describe the differences using actual video frames.",
@@ -472,7 +473,8 @@ class Task5Tests(unittest.TestCase):
             self.assertEqual(kind, "visual_occurrence_verification")
             self.assertGreater(len(images), 1)
             checks = {name: dict(state="unresolved", observation="", refs=[]) for name in VISUAL_REQUIREMENTS}
-            checks["presence"] = dict(state="supported", observation="The red field fills the frame.",
+            checks["presence"] = dict(state="supported", observation="The red field fills the frame in F01, F02, and F03. "
+                                      "Three distinct ordered moments show it.",
                                       refs=[alias for alias, _ in images])
             return {"checks": checks}
 
@@ -495,8 +497,59 @@ class Task5Tests(unittest.TestCase):
             self.assertEqual(message["contract"]["outcome"], "partial")
             self.assertEqual(result["evidence_plan"]["execution"]["count"], 3)
             self.assertIn("Verified 1 of 3", result["answer"])
+            self.assertIn("The red field fills the frame.", result["answer"])
+            self.assertNotRegex(result["answer"], r"\bF\d+\b|the cited view|distinct ordered moments")
             self.assertEqual(len(result["citations"]), 1)
             self.assertTrue(all(ref["kind"] == "frame" for ref in result["citations"][0]["evidence"]))
+
+    def test_visual_sighting_stream_persists_no_match_and_keeps_provider_failures(self):
+        from backend.reaction_verification import VISUAL_REQUIREMENTS
+        from backend.reasoner import InvalidModelOutput
+
+        settings = replace(self.settings("visual-no-match"), decode_backend="cpu", query_seconds=12)
+        calls = []
+        broken = Event()
+
+        def provider(source, prompt, schema, images=(), *, kind, **kwargs):
+            calls.append(kind)
+            self.assertFalse(kwargs.get("transcript"))
+            if kind == "predicate_requirements":
+                return {"required": ["presence"]}
+            self.assertEqual(kind, "visual_occurrence_verification")
+            self.assertTrue(list(images))
+            if broken.is_set():
+                raise InvalidModelOutput("Model output failed the structured evidence contract at response.checks.")
+            return {"checks": {name: dict(state="unresolved", observation="", refs=[]) for name in VISUAL_REQUIREMENTS}}
+
+        with self.dashboard(settings) as (engine, client), patch("backend.setup_profile.verified", return_value=True):
+            project, _, first, _, _, _ = self.populate(engine, client)
+            engine.store.set_workspace_cloud_consent(settings, {"context", "frames"})
+            engine.reasoner.infer.side_effect = provider
+            root = f"/api/projects/{project}/conversations"
+            created = client.post(root, json={"name": "Visual search", "scope": "video", "video_ids": [first]})
+            self.assertEqual(created.status_code, 201, created.text)
+            route = f"{root}/{created.json()['id']}"
+            body = {"text": "Find moments where a blue circle is visible. Do not use audio transcripts.", "cloud": True}
+            stream = client.post(route + "/messages/stream", json=body | {"request_id": "valid-negative"})
+            self.assertEqual(stream.status_code, 200, stream.text)
+            self.assertIn("event: complete", stream.text)
+            self.assertNotIn("event: error", stream.text)
+            history = client.get(route).json()
+            turn, = history["turns"]
+            self.assertEqual(turn["contract"]["outcome"], "insufficient_evidence")
+            self.assertEqual(turn["assistant"]["citations"], [])
+            self.assertIn("No matching visual occurrence was confirmed", turn["assistant"]["answer"])
+            self.assertFalse(history.get("pending_request"))
+            broken.set()
+            stream = client.post(route + "/messages/stream", json=body | {"request_id": "failed-review"})
+            self.assertEqual(stream.status_code, 200, stream.text)
+            self.assertIn("event: error", stream.text)
+            history = client.get(route).json()
+            self.assertEqual(len(history["turns"]), 1)
+            diagnostic = history["pending_request"]["failure_diagnostics"]
+            self.assertIn({"phase": "visual_occurrence_verification", "reason": "malformed_output", "validation": "schema"},
+                          diagnostic["failures"])
+            self.assertEqual(calls, ["predicate_requirements", "visual_occurrence_verification"] * 2)
 
     def test_speech_packet_keeps_repeat_and_track_evidence(self):
         from backend.conversation_context import original_dialogue

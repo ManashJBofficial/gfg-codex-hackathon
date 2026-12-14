@@ -37,12 +37,18 @@ TOTAL_DURATION = re.compile(r"\b(?:combined|total|overall)\b.{0,24}\b(?:duration
 CUT_REQUEST = re.compile(r"\b(?:clips?|cuts?|shorts?|hooks?|payoff|montage|episode|reel)\b", re.I)
 COUNTED_MOMENTS = re.compile(rf"\b({N})\s+(?:(?:distinct|separate|different)\s+)?"
                              r"(?:moments?|times?|instances?|occurrences?|sightings?)\b", re.I)
+SIGHTING_REQUEST = re.compile(r"\b(?:moments?|times?|instances?|occurrences?|sightings?)\s+"
+                              r"(?:where|when|in which)\b", re.I)
+
+
+def visual_sighting_request(query):
+    return bool((SIGHTING_REQUEST.search(query) or COUNTED_MOMENTS.search(query)) and SELECT_EVENTS.search(query)
+                and not CUT_REQUEST.search(query)
+                and (visual_only(query) or VISUAL.search(query) and not SPEECH_REQUEST.search(query)))
 
 
 def visual_occurrence_count(query):
-    match = COUNTED_MOMENTS.search(query)
-    if (match and SELECT_EVENTS.search(query) and not CUT_REQUEST.search(query)
-            and (visual_only(query) or VISUAL.search(query) and not SPEECH_REQUEST.search(query))):
+    if match := COUNTED_MOMENTS.search(query):
         count = number(match[1].lower())
         if count.is_integer() and count > 0:
             return int(count)
@@ -117,9 +123,9 @@ def local_execution(query, tool, sources, focus=None):
         return Execution("episode_plan", "episode_plan", ids, "whole_scope", timing=timing,
                          count=count, distinct=True, chronological=True, non_overlap=True,
                          verification="episode")
-    if count := visual_occurrence_count(query):
+    if visual_sighting_request(query):
         return Execution("occurrences", "occurrences", ids, "whole_scope", required=("visual",),
-                         excluded=("speech",), count=count, distinct=True,
+                         excluded=("speech",), count=visual_occurrence_count(query), distinct=True,
                          verification="coverage")
     if OCCURRENCES.search(query):
         return Execution("occurrences", "occurrences", ids, "whole_scope",

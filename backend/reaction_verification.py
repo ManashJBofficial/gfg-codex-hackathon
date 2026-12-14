@@ -61,7 +61,8 @@ def predicate_requirements(query, invoke):
     return tuple(name for name in VISUAL_REQUIREMENTS if name in required)
 
 
-def verify_occurrence_frames(store, reasoner, source, start, end, predicate, budget, *, required):
+def verify_occurrence_frames(store, reasoner, source, start, end, predicate, budget, *, required, on_inspected=None,
+                             anchor_at=None):
     """Verify the original request against ordered original frames within one interval."""
     if not required:
         return None
@@ -76,8 +77,13 @@ def verify_occurrence_frames(store, reasoner, source, start, end, predicate, bud
         minimum = 2 if ORDERED_REQUIREMENTS.intersection(required) else 1
         if len(indexed) < minimum:
             return None
-        steps = min(5, len(indexed))
+        steps = min(3 if anchor_at is not None and minimum == 1 else 5, len(indexed))
         picks = [indexed[i*(len(indexed)-1)//max(1, steps-1)] for i in range(steps)]
+        if anchor_at is not None:
+            nearest = min(indexed, key=lambda row: abs(row["time"] - anchor_at))
+            if nearest not in picks:
+                replace_at = min(range(len(picks)), key=lambda index: abs(picks[index]["time"] - anchor_at))
+                picks[replace_at] = nearest
         frames = sample_originals(source, picks, gap_us=4*US, skip_unavailable=True, min_remaining=2)
         images = {f"F{i}": frames[row["id"]] for i, row in enumerate(picks, 1) if row["id"] in frames}
         if len(images) < minimum:
@@ -97,8 +103,10 @@ def verify_occurrence_frames(store, reasoner, source, start, end, predicate, bud
             "Interaction must show the connection between that actor and target, not merely simultaneous presence. "
             "Use unresolved when an actor is hidden or a relationship cannot be established. For action, interaction "
             "and sequence supply at least two distinct ordered views showing the behavior or change. "
-            "Give positive observations only for supported checks and include their exact frame IDs. "
-            "Required conditions: " + json.dumps(required) + ". Question: " + json.dumps(predicate, ensure_ascii=False),
+            "Write each positive observation as a concise visible fact about this one interval. "
+            "Do not count occurrences, enumerate frames in the prose, or include their labels in the observation. "
+            "Put the exact supporting frame IDs in refs. "
+            "Required conditions: " + json.dumps(required) + ". Predicate: " + json.dumps(predicate, ensure_ascii=False),
             schema, images.items(), limit=650, pixels=560, kind="visual_occurrence_verification")
         budget.check()
     checks, observations, support = {}, {}, {}
@@ -106,14 +114,15 @@ def verify_occurrence_frames(store, reasoner, source, start, end, predicate, bud
         item = result["checks"][name]
         refs = set(item["refs"])
         state = item["state"]
+        observation = readable_visual_text(item["observation"], occurrence=True)
         if state == "contradicted" and (not refs or not refs <= images.keys()):
             state = "unresolved"
         if state == "supported":
             if (len(refs) < (2 if name in ORDERED_REQUIREMENTS else 1) or not refs <= images.keys()
-                    or not item["observation"].strip()):
+                    or not observation):
                 state = "unresolved"
             else:
-                observations[name] = item["observation"].strip()
+                observations[name] = observation
         if state == "supported" and name == "sequence":
             times = [images[ref].at for ref in item["refs"]]
             if times != sorted(set(times)):
@@ -145,8 +154,12 @@ def verify_occurrence_frames(store, reasoner, source, start, end, predicate, bud
                 budget.check()
             checks.update(review["states"])
         except (ConfigurationError, ModelError, QueryStopped):
+            if on_inspected is not None:
+                raise
             checks.update((name, "unresolved") for name in required)
         verified = all(checks[name] == "supported" for name in required)
+    if on_inspected is not None:
+        on_inspected()
     if not observations:
         return None
     included = required if verified else tuple(name for name in observations if checks[name] == "supported")
@@ -171,10 +184,32 @@ def omit_unrequested_reading(description):
     return result.strip()
 
 
-def readable_visual_text(text):
-    text = re.sub(r"\b(?:in|on)\s+(?:frame\s+)?F\d+\s*,\s*", "", text, flags=re.I)
-    return re.sub(r"\b(?:frame\s+)?F\d+(?:\s*(?:/|,|and)\s*F\d+)*\b",
-                  "the cited view", text, flags=re.I).strip()
+FRAME_LABEL = r"\bF\d+\b"
+FRAME_LIST = rf"(?:frames?\s+)?{FRAME_LABEL}(?:\s*(?:,\s*(?:and\s+)?|[/–—-]\s*|\s+and\s+)(?:frames?\s+)?{FRAME_LABEL})*"
+OCCURRENCE_TALLY = re.compile(r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|multiple|several)"
+                              r"\s+(?:(?:separate|distinct|different|ordered|visible)\s+)*"
+                              r"(?:moments?|occurrences?|sightings?|instances?)\b", re.I)
+
+
+def readable_visual_text(text, *, occurrence=False, timestamps=None):
+    if timestamps:
+        text = re.sub(FRAME_LABEL, lambda match: timestamps.get(match[0].upper().lstrip("F0"), match[0]),
+                      text, flags=re.I)
+    if occurrence:
+        text = re.sub(r",\s*(?:providing|representing|counting as|showing)\s+[^.!?;]*", lambda match:
+                      "" if OCCURRENCE_TALLY.search(match[0]) else match[0], text, flags=re.I)
+        text = " ".join(sentence for sentence in re.split(r"(?<=[.!?])\s+", text)
+                        if not OCCURRENCE_TALLY.search(sentence))
+    # Remove evidence-label lists as a unit, including their introductory preposition.
+    text = re.sub(rf"\s+(?:in|on|across|throughout|from)\s+(?:(?:the\s+)?(?:ordered|sampled)\s+)?{FRAME_LIST}",
+                  "", text, flags=re.I)
+    text = re.sub(rf"\(\s*{FRAME_LIST}\s*\)", "", text, flags=re.I)
+    text = re.sub(rf"^(?:{FRAME_LIST}\s*[:–—-]\s*|(?:in|on)\s+{FRAME_LIST},?\s*)", "", text, flags=re.I)
+    text = re.sub(rf"\b(?:later|earlier|ordered|sampled) frames?\s+{FRAME_LIST}", "the frames", text, flags=re.I)
+    text = re.sub(rf"^{FRAME_LIST}(?=\s+(?:shows?|depicts?|contains?)\b)", "The image", text, flags=re.I)
+    text = re.sub(FRAME_LIST, "", text, flags=re.I)
+    text = re.sub(r"\s+([,.;:!?])", r"\1", re.sub(r"\s{2,}", " ", text)).strip(" ,;:")
+    return text[:1].upper() + text[1:] if text else ""
 
 
 def inspect_clock_points(store, reasoner, source, points, query, budget, *, infer):
@@ -214,25 +249,31 @@ def inspect_clock_points(store, reasoner, source, points, query, budget, *, infe
     compared, error = "", None
     if rows and infer:
         images = {f"F{index}": frame for index, (_, frame) in enumerate(rows, 1)}
-        fields = {"views": object_schema({alias: short_text(320) for alias in images})}
-        if len(rows) > 1:
-            fields["comparison"] = short_text(500)
+        single = len(rows) == 1
+        fields = ({"description": short_text(640)} if single else
+                  {"views": object_schema({alias: short_text(320) for alias in images}),
+                   "comparison": short_text(500)})
+        instruction = (
+            'Return {"description":"..."}. In at most two concise sentences, describe only the supplied still. '
+            if single else "Describe each supplied still under its own key and summarize only visible differences. "
+        )
         try:
             with budget.use():
                 progress("review")
                 response = reasoner.infer(
-                    source, "Describe only what is visibly supported at each supplied timestamp. "
-                    "Preserve each view's identity and compare exactly the supplied views when asked. "
+                    source, instruction +
                     "Do not infer movement, speech or events between stills. Use empty text if unclear. "
                     "Do not put image aliases in user-facing descriptions. Question: " + query,
                     object_schema(fields), images.items(), limit=650, pixels=768,
                     kind="source_clock_comparison" if len(rows) > 1 else "source_clock_frame")
                 budget.check()
             for (row, _), alias in zip(rows, images, strict=True):
-                if description := readable_visual_text(response["views"][alias]):
+                value = response["description"] if single else response["views"][alias]
+                if description := readable_visual_text(value):
                     row.update(kind="sampled_frame_observation", answer=description)
-            if len(rows) == len(points) and all(row["kind"] == "sampled_frame_observation" for row, _ in rows):
-                compared = readable_visual_text(response.get("comparison", ""))
+            if not single and len(rows) == len(points) and all(row["kind"] == "sampled_frame_observation" for row, _ in rows):
+                timestamps = {str(i): f"{frame.at/US:.3f}s" for i, frame in enumerate(images.values(), 1)}
+                compared = readable_visual_text(response["comparison"], timestamps=timestamps)
         except (ConfigurationError, ModelError, QueryStopped) as failure:
             error = failure
     return [row for row, _ in rows], samples, compared, error

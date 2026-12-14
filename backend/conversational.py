@@ -30,7 +30,7 @@ from .project_facts import words
 from .project_search import search_project
 from .production_planning import (Execution, episode_selection, global_event_request, individual_window,
                                   local_execution, normalize_plan_scope, project_execution, request_plan,
-                                  visual_occurrence_count)
+                                  visual_sighting_request)
 from .reasoner import BudgetExhausted, InvalidModelOutput, ModelError, ProviderAccountUnavailable, RateLimited, array_of, choice, conforms, object_schema, short_text
 from .reasoner_errors import QueryStopped
 from .telemetry import Profile, answer_execution, progress, stage
@@ -466,7 +466,7 @@ def execution_bounds(execution, source, focus):
 
 
 def structured_records(engine, project, sources, execution, query, speech, focus, cancelled, budget,
-                       *, occurrence_requirements=()):
+                       *, occurrence_requirements=(), occurrence_inspection=None):
     if not execution or execution.disposition != "plan":
         return [], []
     if execution.tool == "episode_plan":
@@ -516,8 +516,8 @@ def structured_records(engine, project, sources, execution, query, speech, focus
             return rows, []
         if "speech" in execution.required:
             return [], []
-        return visual_occurrence_rows(engine, sources, query, cancelled, budget, execution=execution,
-                                      focus=focus, required=occurrence_requirements)
+        return visual_occurrence_rows(engine, project, sources, query, cancelled, budget, execution=execution,
+                                      focus=focus, required=occurrence_requirements, inspection=occurrence_inspection)
     # The anchor establishes an indexed interval, not exact event boundaries or causation.
     anchor = focus if focus and focus["video_id"] in sources and focus.get("evidence") else None
     if not anchor:
@@ -550,10 +550,15 @@ def structured_records(engine, project, sources, execution, query, speech, focus
     return rows, ranges
 
 
-def occurrence_predicate(query):
+def occurrence_predicate(query, *, keep_modality=False):
     """Remove the search preamble without dropping actors, actions or logic."""
-    return re.sub(r"^\s*(?:find|show|list|give|locate|search for)\b.*?\bwhere\b\s*", "",
-                  query, count=1, flags=re.I).strip() or query
+    predicate = re.sub(r"^\s*(?:find|show|list|give|locate|search for)\b.*?\b(?:where|when|in which)\b\s*", "",
+                       query, count=1, flags=re.I).strip()
+    if keep_modality:
+        return predicate or query
+    return re.sub(r"(?<=[.!?])\s+(?:use (?:only )?(?:visual evidence|visuals|frames)|"
+                  r"(?:do not|don't) (?:use|include|rely on) (?:the )?(?:audio|speech|transcripts?))\b[^.!?]*[.!?]?",
+                  "", predicate, flags=re.I).strip() or query
 
 
 def occurrence_anchor_times(times, matrix, scores, limit):
@@ -562,29 +567,53 @@ def occurrence_anchor_times(times, matrix, scores, limit):
     similarity = np.einsum("ij,ij->i", matrix[:-1], matrix[1:]) / np.maximum(norms[:-1] * norms[1:], 1e-9)
     runs = np.r_[0, np.cumsum((np.diff(times) > 2*US) | (similarity < .985))]
     chosen, selected_runs = [], set()
-    for index in np.argsort(-scores, kind="stable"):
-        at = int(times[index])
-        if runs[index] in selected_runs or any(abs(at - previous) < 8*US for previous, _ in chosen):
-            continue
-        selected_runs.add(runs[index])
-        chosen.append((at, float(scores[index])))
-        if len(chosen) >= limit:
-            break
+    ranked = np.argsort(-scores, kind="stable")
+    # Give distinct temporal neighborhoods an early verification slot. Fill
+    # unused slots with nearby candidates without merging separate sightings.
+    for separation in (45*US, 8*US):
+        for index in ranked:
+            at = int(times[index])
+            if runs[index] in selected_runs or any(abs(at - previous) < separation for previous, _ in chosen):
+                continue
+            selected_runs.add(runs[index])
+            chosen.append((at, float(scores[index])))
+            if len(chosen) == limit:
+                return chosen
     return chosen
 
 
-def visual_occurrence_rows(engine, sources, query, cancelled, budget, *, execution, focus, required):
+def prior_visual_anchors(db, project, sources, predicate):
+    """Reuse visual citations only as shortlist seeds for the same scoped predicate."""
+    rows = db.execute("""SELECT t.user_text,t.assistant FROM conversation_turn t
+                         JOIN conversation c ON c.id=t.conversation
+                         WHERE c.project=? ORDER BY t.created DESC,t.turn DESC LIMIT 24""", (project,))
+    for turn in reversed(rows.fetchall()):
+        if normalized_claim(occurrence_predicate(turn["user_text"])) != normalized_claim(predicate):
+            continue
+        for citation in json.loads(turn["assistant"]).get("citations", []):
+            sid = citation["video_id"]
+            if sid not in sources or citation["kind"] != "sampled_frame_observation":
+                continue
+            for ref in citation["evidence"]:
+                if ref["kind"] == "frame" and (current := evidence_record(db, sid, ref["id"], kind="frame")):
+                    yield sid, current["time"]
+                    break
+
+
+def visual_occurrence_rows(engine, project, sources, query, cancelled, budget, *, execution, focus, required, inspection):
     """CLIP-rank the predicate and verify it in a bounded pool of original frames."""
-    from .reaction_verification import readable_visual_text, verify_occurrence_frames
+    from .reaction_verification import verify_occurrence_frames
 
     rows, ranges = [], []
     if not required:
         return rows, ranges
+    predicate = occurrence_predicate(query)
     encoder = engine.encoder
-    query_vector = encoder.text([occurrence_predicate(query)])[0]
+    query_vector = encoder.text([occurrence_predicate(query, keep_modality=True)])[0]
     candidates = []
     candidate_limit = min(8, execution.count * 2) if execution.count else 2
     with engine.store.connect() as db:
+        seeds = list(prior_visual_anchors(db, project, sources, predicate)) if execution.count else []
         for sid, source in sources.items():
             budget.check()
             if source.get("encoder") != encoder.identity:
@@ -601,20 +630,40 @@ def visual_occurrence_rows(engine, sources, query, cancelled, budget, *, executi
             matrix = np.stack([np.frombuffer(row["vector"], dtype=np.float16 if row["dtype"] == "f16"
                                             else np.float32).astype(np.float32) for row in frames])
             times = np.array([row["time"] for row in frames])
-            chosen = occurrence_anchor_times(times, matrix, matrix @ query_vector, candidate_limit)
-            for rank, (at, score) in enumerate(chosen):
-                candidates.append((rank, -score, sid, max(lo, at-4*US), min(hi, at+4*US)))
-    for _, score, sid, start, end in sorted(candidates)[:8]:
+            ranked = occurrence_anchor_times(times, matrix, matrix @ query_vector, candidate_limit)
+            chosen = ranked[:1]
+            for seed_sid, at in seeds:
+                if seed_sid == sid and lo <= at < hi and all(abs(at - other) >= 8*US for other, _ in ranked[:2]):
+                    chosen.append((at, None))
+                    break
+            for at, score in ranked[1:]:
+                if all(abs(at - other) >= 8*US for other, _ in chosen):
+                    chosen.append((at, score))
+            for rank, (at, score) in enumerate(chosen[:candidate_limit]):
+                candidates.append((rank, -score if score is not None else None, sid,
+                                   max(lo, at-4*US), min(hi, at+4*US), at))
+    shortlisted = sorted(candidates, key=lambda item: (item[0], float("-inf") if item[1] is None else item[1]))[:8]
+    inspection["shortlisted"] = len(shortlisted)
+
+    def inspected():
+        inspection["reviewed"] += 1
+
+    for _, score, sid, start, end, at in shortlisted:
         if cancelled.is_set() or not budget.remaining():
+            inspection["failures"].append(provider_failure(QueryStopped("Search stopped before all candidates were checked."),
+                                                           cancelled, "visual_occurrence_verification"))
             break
+        bounds = dict(video_id=sid, start=start, end=end)
+        bounds.update({"origin": "prior_frame_citation"} if score is None else {"score": round(-score, 4)})
+        ranges.append(bounds)
         try:
-            row = verify_occurrence_frames(engine.store, engine.reasoner, sources[sid], start, end, query, budget,
-                                           required=required)
-        except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError):
+            row = verify_occurrence_frames(engine.store, engine.reasoner, sources[sid], start, end, predicate, budget,
+                                           required=required, on_inspected=inspected,
+                                           anchor_at=at if score is None else None)
+        except (ConfigurationError, ModelError, QueryStopped, OSError, ValueError) as error:
+            inspection["failures"].append(provider_failure(error, cancelled, "visual_occurrence_verification"))
             continue
-        ranges.append(dict(video_id=sid, start=start, end=end, score=round(-score, 4)))
         if row:
-            row["answer"] = readable_visual_text(row["answer"])
             rows.append(row)
             if execution.count and sum(bool(item.get("occurrence_verified")) for item in rows) >= execution.count:
                 break
@@ -810,7 +859,8 @@ def tool_records(engine, project, command, sources, speech, focus, cancelled, bu
     if tool in {"episode_plan", "events", "occurrences", "sequence"}:
         return structured_records(engine, project, {sid: sources[sid] for sid in videos},
                                   execution, query, speech, focus, cancelled, budget,
-                                  occurrence_requirements=command.get("occurrence_requirements", ()))
+                                  occurrence_requirements=command.get("occurrence_requirements", ()),
+                                  occurrence_inspection=command.get("occurrence_inspection"))
     if tool == "temporal":
         if not ordinal and focus and command["part"] in {"before", "after"}:
             videos = [focus["video_id"]] if focus["video_id"] in videos else []
@@ -1478,7 +1528,15 @@ def provider_failure(error, cancelled, phase):
         code = "http_" + match[1]
     else:
         code = "provider_transport"
-    return dict(phase=phase, reason=code, detail=detail)
+    failure = dict(phase=phase, reason=code, detail=detail)
+    if isinstance(error, InvalidModelOutput):
+        if detail.startswith("Model output failed the structured evidence contract"):
+            failure["validation"] = "schema"
+        elif detail == "Model returned an unreadable structured result.":
+            failure["validation"] = "unreadable_result"
+        elif detail == "DeepSeek returned an empty JSON response.":
+            failure["validation"] = "empty_result"
+    return failure
 
 
 def navigation_context(store, sources, speech):
@@ -1734,7 +1792,7 @@ def needs_comparison_sources(query, tool, source_count):
 
 
 def apply_visual_only(query, speech):
-    return speech and not (visual_only(query) or visual_clock_request(query) or visual_occurrence_count(query))
+    return speech and not (visual_only(query) or visual_clock_request(query) or visual_sighting_request(query))
 
 
 def provider_plan(offline_plan, tool, visual_location, compare_regions, sources, make_plan,
@@ -1895,7 +1953,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                         [(sid, s["fingerprint"], s["context_version"]) for sid, s in sources.items()],
                         engine.settings.model_scope if available else "local", engine.settings.query_thinking,
                         *(("recording-analysis-v2", frame_sources) if analysis or whole_requested else ()),
-                        *(("precise-visual-v1",) if visual_clock_request(query) or visual_occurrence_count(query) else ()))
+                        *(("precise-visual-v2",) if visual_clock_request(query) or visual_sighting_request(query) else ()))
         if persist:
             with engine.store.connect() as db:
                 cached = db.execute("SELECT body FROM conversational_cache WHERE project=? AND key=?",
@@ -2042,6 +2100,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             r"around the base|surroundings)\b", query, re.I))
         thematic = THEMATIC_MOMENTS.search(query) if tool == "discovery" and not CREATOR.search(query) and clip_spec is None else None
         occurrence_requirements = ()
+        occurrence_inspection = dict(shortlisted=None, reviewed=0, failures=failures)
         if available and tool == "occurrences" and "speech" not in execution.required:
             from .reaction_verification import predicate_requirements
             from .setup_profile import read, verified
@@ -2053,7 +2112,9 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     if execution.distinct:
                         for source in sources.values():
                             engine.reasoner.authorize(source, {"context", "frames"})
-                    occurrence_requirements = predicate_requirements(query, invoke)
+                    occurrence_requirements = predicate_requirements(occurrence_predicate(query), invoke)
+                    if not occurrence_requirements:
+                        raise InvalidModelOutput("The model did not specify any occurrence evidence requirements.")
                 except ConfigurationError:
                     failures.append(dict(phase="visual_verification", reason="frame_authorization"))
                 except (ModelError, QueryStopped) as error:
@@ -2073,7 +2134,8 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     rows, chosen = tool_records(engine, project, operation.command() | {"slice_words": compare_regions, "user_query": query,
                                                 "execution": execution, "clip_spec": clip_spec, "verify_occurrences": available,
                                                 "semantic_speech": available and use_cloud_speech and not scope_limited,
-                                                "occurrence_requirements": occurrence_requirements},
+                                                "occurrence_requirements": occurrence_requirements,
+                                                "occurrence_inspection": occurrence_inspection},
                                                 sources, speech, focus, cancelled, budget)
                 if operation.tool == "occurrences":
                     attempts += sum(call["kind"].startswith("visual_occurrence_") for call in profile.calls[before:])
@@ -2094,8 +2156,10 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 used_tools.extend(op["tool"] for op in plan)
             else:
                 collect(plan[:2])
-        except QueryStopped:
+        except QueryStopped as error:
             notice = "The query deadline left some evidence unread."
+            if tool == "occurrences":
+                failures.append(provider_failure(error, cancelled, "visual_occurrence_retrieval"))
         if thematic and available and use_cloud_speech and not (execution and execution.timing) and budget.remaining() > 5:
             try:
                 variants = invoke(
@@ -2337,6 +2401,10 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             else:
                 answer = ("No matching speech excerpt was found." if spoken else
                           "No matching visual occurrence was confirmed in the bounded candidate search.")
+                if occurrence_inspection["reviewed"] and not failures:
+                    mode = provider_mode
+                elif occurrence_inspection["shortlisted"] and not failures:
+                    failures.append(dict(phase="visual_occurrence_verification", reason="visual_frames_unavailable"))
             has_shortfall = not execution.count or occurrences_found < execution.count
             partial = [row for row in rows if row.get("occurrence_verified") is False][:2] if has_shortfall else []
             if partial:
@@ -2352,7 +2420,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             elif "speech" in execution.required:
                 notice = "Joint speech and visual occurrence verification is unavailable."
             else:
-                notice = (f"Original-frame verification considered {len(ranges)} shortlisted intervals. "
+                notice = (f"Original-frame verification completed for {occurrence_inspection['reviewed']} intervals. "
                           "Other intervals may contain additional occurrences."
                           if available else "Original-frame verification is unavailable in the selected scope.")
             if execution.count and occurrences_found < execution.count:
@@ -3485,6 +3553,8 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                       reaction_verification=reaction_trace, synthesis_packets=synthesis_packets,
                       event_candidate_batches=event_candidate_batches,
                       provider_usage=profile.metrics(), elapsed_seconds=round(perf_counter()-started, 3))
+        if tool == "occurrences" and outcome == "insufficient_evidence" and occurrence_inspection["shortlisted"] == 0 and not failures:
+            result["completed_empty_visual_search"] = True
         if (persist and selected and outcome is None and not failures and not cancelled.is_set()
                 and budget.remaining() and (not available or mode == provider_mode)):
             with engine.store.connect() as db:

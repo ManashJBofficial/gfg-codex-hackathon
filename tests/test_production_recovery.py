@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from backend.config import US
+from backend.config import US, encode
 from backend.clip_duration import episode_candidate_pool
 from backend.conversations import contiguous_anchor
 from backend.deadline import Budget
@@ -15,7 +15,7 @@ from backend.media import Frame
 from backend.conversation_relevance import requested_count
 from backend.conversational import (event_context_reply, format_claims, local_plan, location_qualifiers,
                                      occurrence_anchor_times, occurrence_predicate, overview_comparison_covered,
-                                     progression_overview)
+                                     progression_overview, visual_occurrence_rows)
 from backend.intent import scene_confirmation
 from backend.production_planning import (Execution, episode_selection, individual_window, local_execution, project_execution,
                                          request_plan)
@@ -44,6 +44,46 @@ class ProductionRecoveryTests(TestCase):
         scores = np.array([.99, 1., .98, .96, .93, .91, .90, .89, .88, .87, .86, .80, .81])
         selected = occurrence_anchor_times(times, vectors, scores, 6)
         self.assertEqual([at for at, _ in selected], [US, 25*US])
+
+    def test_visual_occurrence_rechecks_prior_scoped_citation_inside_the_existing_budget(self):
+        prior = {"citations": [
+            dict(video_id="other", kind="sampled_frame_observation", evidence=[dict(kind="frame", id="private", time=10*US)]),
+            dict(video_id="a", kind="sampled_frame_observation", evidence=[dict(kind="frame", id="earlier", time=60*US)]),
+        ]}
+        times = [10, 60, 120, 180, 240, 300, 360, 420, 480]
+        scores = [.90, .01, .99, .91, .89, .88, .87, .86, .85]
+        records = [dict(time=at*US, dtype="f32", vector=np.array([score, 1-score], dtype=np.float32).tobytes())
+                   for at, score in zip(times, scores)]
+        db = Mock()
+        db.execute.side_effect = [
+            Mock(**{"fetchall.return_value": [dict(user_text="Find three moments where a blue circle is visible.",
+                                                  assistant=encode(prior))]}),
+            Mock(**{"fetchall.return_value": records}),
+        ]
+        store = SimpleNamespace(connect=lambda: nullcontext(db))
+        engine = SimpleNamespace(store=store, reasoner=Mock(),
+                                 encoder=SimpleNamespace(identity="fixture", text=lambda queries: [[1., 0.]]))
+        inspection = dict(shortlisted=None, reviewed=0, failures=[])
+        execution = Execution("occurrences", "occurrences", ("a",), count=3, required=("visual",))
+
+        def verify(store, reasoner, source, start, end, predicate, budget, *, required, on_inspected, anchor_at):
+            self.assertEqual(predicate, "a blue circle is visible.")
+            self.assertEqual(anchor_at, 60*US if start == 56*US else None)
+            on_inspected()
+            return {"occurrence_verified": True}
+
+        with (patch("backend.conversational.evidence_record", return_value={"kind": "frame", "time": 60*US}) as resolve,
+              patch("backend.reaction_verification.verify_occurrence_frames", side_effect=verify)):
+            rows, intervals = visual_occurrence_rows(
+                engine, "project", {"a": dict(id="a", encoder="fixture", duration=500*US)},
+                "Find three distinct moments where a blue circle is visible. Use visual evidence only.",
+                SimpleNamespace(is_set=lambda: False), Budget(perf_counter()+5),
+                execution=execution, focus=None, required=("presence",), inspection=inspection)
+        resolve.assert_called_once_with(db, "a", "earlier", kind="frame")
+        self.assertEqual(len(rows), 3)
+        self.assertEqual([row["start"] for row in intervals], [116*US, 56*US, 176*US])
+        self.assertEqual(intervals[1]["origin"], "prior_frame_citation")
+        self.assertEqual(inspection, dict(shortlisted=6, reviewed=3, failures=[]))
 
     def test_highlights_use_event_selection_even_with_a_why_clause(self):
         sources = {"a": {}, "b": {}}

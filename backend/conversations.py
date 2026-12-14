@@ -40,7 +40,7 @@ class HybridUnavailable(RuntimeError):
             usage = call.get("usage")
             safe_usage = {field: usage[field] for field in ("prompt_tokens", "completion_tokens")
                           if isinstance(usage, dict) and type(usage.get(field)) is int and usage[field] >= 0}
-            calls.append({field: call.get(field) for field in ("kind", "frames", "wall_ms")} | safe_usage)
+            calls.append({field: call.get(field) for field in ("kind", "frames", "wall_ms", "finish")} | safe_usage)
         self.diagnostics = {
             "elapsed_seconds": result.get("elapsed_seconds"),
             "attempts": result.get("attempts"),
@@ -48,7 +48,8 @@ class HybridUnavailable(RuntimeError):
             "ranges": [{field: bounds[field] for field in ("start", "end")} for bounds in result.get("ranges", [])],
             "context_bytes": (result.get("knowledge_context") or {}).get("bytes"),
             "stages_ms": profile.get("stages_ms", {}),
-            "failures": [{field: item.get(field) for field in ("phase", "reason")} for item in result.get("failures", [])],
+            "failures": [{field: item[field] for field in ("phase", "reason", "validation") if field in item}
+                         for item in result.get("failures", [])],
             "model_calls": calls,
         }
         reasons = execution.get("fallback") or []
@@ -69,6 +70,8 @@ class HybridUnavailable(RuntimeError):
             "provider_transport": "The provider is unavailable.",
             "citation_validation": "The model did not return valid supporting evidence.",
             "malformed_output": "The model returned an incompatible response.",
+            "output_limit": "The model stopped before completing its response.",
+            "visual_frames_unavailable": "The shortlisted frames could not be inspected.",
         }
         reason = next((explanations[code] for code in reversed(reasons) if code in explanations), None)
         if not reason:
@@ -676,6 +679,7 @@ class Conversations:
             result = converse(self.engine, project, convo["video_ids"] or None, text, convo["include_speech"],
                               cloud, cancelled, focus=focus, observe_validation=checks.append, require_ready=require_ready)
             if (strict_cloud and cloud and result.get("outcome") != "clarification_required"
+                    and not result.get("completed_empty_visual_search")
                     and (execution := result.get("execution")) and execution["mode"] == "local"):
                 raise HybridUnavailable(execution, result)
             message, items, links, mode = result["answer"], result["findings"], [], result["mode"]
