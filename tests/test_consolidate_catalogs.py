@@ -51,6 +51,13 @@ class CatalogConsolidationTests(TestCase):
     def test_dry_run_transactional_merge_and_idempotence(self):
         series, first_snapshot = self.catalog("series", "a")
         roundtable, second_snapshot = self.catalog("roundtable", "b")
+        with Store(series).connect() as db:
+            db.execute("""INSERT INTO conversation_stream_request(conversation,request_key,digest,payload,state)
+                          VALUES ('chat','failed-test','digest','{}','failed')""")
+            db.execute("INSERT INTO conversation_failure_diagnostics VALUES ('chat','failed-test',?)",
+                       (encode({"failures": [{"phase": "synthesis", "reason": "deadline"}]}),))
+        with Store(roundtable).connect() as db:
+            db.execute("DROP TABLE conversation_failure_diagnostics")
         catalogs = [("series", series), ("roundtable", roundtable)]
         digests = {path: sha256(path.read_bytes()).digest() for _, path in catalogs}
         plan = consolidate(self.destination.path, catalogs)
@@ -69,6 +76,10 @@ class CatalogConsolidationTests(TestCase):
             self.assertEqual([row[0] for row in db.execute("SELECT ref FROM search WHERE search MATCH 'lantern' ORDER BY ref")],
                              ["a-words", "b-words"])
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            failure = db.execute("""SELECT c.project,d.body FROM conversation_failure_diagnostics d
+                                    JOIN conversation c ON c.id=d.conversation""").fetchone()
+            self.assertEqual(tuple(failure), (projects[0], encode({"failures": [
+                {"phase": "synthesis", "reason": "deadline"}]})))
             for project, expected in zip(projects, (first_snapshot, second_snapshot), strict=True):
                 self.assertEqual(coverage_snapshot(db, dict(project=project, scope="project", video_ids=[])), expected)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM conversation_turn t JOIN conversation c "

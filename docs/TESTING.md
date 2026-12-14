@@ -263,6 +263,15 @@ $env:PYTHONPATH = (Resolve-Path .\tests).Path
 .\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_detailed_overview_samples_indexes_only_with_verified_frame_consent test_task5.Task5Tests.test_conversation_time_scope_keeps_explicit_ranges_and_real_followups test_task5.Task5Tests.test_local_overview_cites_native_speech_and_respects_speech_exclusion -v
 ```
 
+To compare fresh and existing chat execution, run
+`test_task5.Task5Tests.test_whole_recording_stream_uses_same_packet_with_history_and_keeps_deadline_diagnostics`.
+The mocked HTTP transport checks that both conversations send the same
+provider packet. It also checks failure timings, replay without a duplicate
+provider request, and explicit retry with history intact. Failed hybrid stream
+requests retain timing, phase, scope, and token metadata under
+`pending_request.failure_diagnostics` while pending. The metadata excludes
+prompts, transcripts, images, and provider credentials.
+
 ```powershell
 npm --prefix .\frontend run build
 $env:PYTHONPATH = (Resolve-Path .\tests).Path

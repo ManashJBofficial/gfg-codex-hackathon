@@ -82,7 +82,10 @@ class ChatStreams:
                 if json.loads(prior["snapshot"]).get("request_digest") != digest:
                     raise TurnChanged("This message request ID was already used for different input.")
                 return public_turn(db, prior, coverage_snapshot(db, convo))
-            saved = db.execute("""SELECT * FROM conversation_stream_request WHERE conversation=? AND request_key=?""",
+            saved = db.execute("""SELECT r.*,d.body AS failure_diagnostics
+                                  FROM conversation_stream_request r LEFT JOIN conversation_failure_diagnostics d
+                                  ON d.conversation=r.conversation AND d.request_key=r.request_key
+                                  WHERE r.conversation=? AND r.request_key=?""",
                                (conversation, request_id)).fetchone()
             if saved and saved["digest"] != digest:
                 raise TurnChanged("This message request ID was already used for different input.")
@@ -103,7 +106,10 @@ class ChatStreams:
                                   error='The response was interrupted.' WHERE conversation=? AND request_key=?""",
                                (conversation, request_id))
                 if state == "dismissed" or not retry or retry in retry_keys:
-                    return error_body(state, saved["error"] or "Retry this message to continue.", retryable=state != "dismissed")
+                    error = error_body(state, saved["error"] or "Retry this message to continue.", retryable=state != "dismissed")
+                    if saved["failure_diagnostics"] and state != "dismissed":
+                        error["diagnostics"] = json.loads(saved["failure_diagnostics"])
+                    return error
             if db.execute("""SELECT 1 FROM conversation_stream_request WHERE conversation=? AND state='running'""",
                           (conversation,)).fetchone():
                 raise TurnChanged("Another message is already running in this conversation.")
@@ -115,6 +121,9 @@ class ChatStreams:
                           VALUES (?,?,?,?,?,'running') ON CONFLICT(conversation,request_key)
                           DO UPDATE SET state='running',retry_keys=excluded.retry_keys,error=NULL,updated=CURRENT_TIMESTAMP""",
                        (conversation, request_id, digest, encode(question), encode(retry_keys)))
+            if saved and saved["failure_diagnostics"]:
+                db.execute("DELETE FROM conversation_failure_diagnostics WHERE conversation=? AND request_key=?",
+                           (conversation, request_id))
             return None
 
     async def start(self, project, conversation, question, retry, contract, provider=None):
@@ -151,7 +160,7 @@ class ChatStreams:
         if isinstance(error, ScopeNotReady):
             return error_body("scope_not_ready", str(error), retryable=error.retryable)
         if isinstance(error, HybridUnavailable):
-            return error_body("hybrid_unavailable", str(error))
+            return error_body("hybrid_unavailable", str(error)) | {"diagnostics": error.diagnostics}
         if isinstance(error, TurnChanged):
             return error_body("conflict", str(error))
         if isinstance(error, KeyError):
@@ -186,6 +195,9 @@ class ChatStreams:
                 db.execute("""UPDATE conversation_stream_request SET state=?,error=?,updated=CURRENT_TIMESTAMP
                               WHERE conversation=? AND request_key=? AND state='running'""",
                            (state, detail["message"], conversation, request_id))
+                if "diagnostics" in detail:
+                    db.execute("INSERT OR REPLACE INTO conversation_failure_diagnostics VALUES (?,?,?)",
+                               (conversation, request_id, encode(detail["diagnostics"])))
             return None, detail
 
     async def _work(self, identity, run, work):

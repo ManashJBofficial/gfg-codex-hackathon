@@ -575,6 +575,79 @@ class Task5Tests(unittest.TestCase):
             self.assertEqual(client.delete(route).status_code, 204)
             self.assertEqual(client.get(route).status_code, 404)
 
+    def test_whole_recording_stream_uses_same_packet_with_history_and_keeps_deadline_diagnostics(self):
+        import re
+        from backend.reasoner import Reasoner
+
+        settings = replace(self.settings("whole-recording-history"), decode_backend="cpu")
+        packets = []
+
+        def provider(request):
+            payload = json.loads(request.content)
+            packets.append(payload["messages"])
+            if len(packets) == 1:
+                raise httpx.ReadTimeout("Synthetic read timeout", request=request)
+            prompt = payload["messages"][-1]["content"][0]["text"]
+            packet = json.loads(prompt.rsplit(" Evidence: ", 1)[1])
+            label, evidence = next(iter(packet.items()))
+            answer = {"claims": [{"type": "fact", "text": evidence["text"], "refs": [label]}],
+                      "uncertainty": "", "more": []}
+            return httpx.Response(200, json={"model": "fixture-model",
+                "choices": [{"message": {"content": encode(answer)}}],
+                "usage": {"prompt_tokens": 200, "completion_tokens": 20}})
+
+        with self.dashboard(settings) as (engine, client):
+            project, _, first, _, _, _ = self.populate(engine, client)
+            engine.store.set_workspace_cloud_consent(settings, {"context", "transcripts"})
+            root = f"/api/projects/{project}/conversations"
+            body = {"name": "Scope comparison", "scope": "video", "video_ids": [first]}
+            existing = client.post(root, json=body).json()["id"]
+            fresh = client.post(root, json=body).json()["id"]
+            old_route, new_route = root + "/" + existing, root + "/" + fresh
+            earlier = client.post(old_route + "/messages", json={"text": "Find the studio monitor.", "cloud": False})
+            self.assertEqual(earlier.status_code, 201, earlier.text)
+            self.assertTrue(earlier.json()["assistant"]["citations"], earlier.text)
+            text = "Analyze this recording from beginning to end. Identify five distinct activities."
+            question = {"text": text, "cloud": True, "request_id": "existing-analysis",
+                        "anchor": {"turn": earlier.json()["turn"], "index": 0}}
+            stream = "/messages/stream"
+
+            def event(response, name):
+                self.assertEqual(response.status_code, 200, response.text)
+                return next(json.loads(line) for line in re.findall(
+                    r"event: " + name + r"\ndata: ([^\n]+)", response.text))
+
+            with httpx.Client(transport=httpx.MockTransport(provider)) as transport, patch.object(
+                    engine.reasoner, "_client", transport):
+                engine.reasoner.infer.side_effect = Reasoner.infer.__get__(engine.reasoner)
+                error = event(client.post(old_route + stream, json=question), "error")
+                self.assertEqual(error["code"], "hybrid_unavailable")
+                diagnostics = error["diagnostics"]
+                self.assertEqual(diagnostics["tasks"], ["progression"])
+                self.assertIn({"phase": "synthesis", "reason": "deadline"}, diagnostics["failures"])
+                self.assertGreater(diagnostics["stages_ms"]["provider_conversation_answer"], 0)
+                self.assertGreater(diagnostics["context_bytes"], 0)
+                self.assertNotIn(text, json.dumps(diagnostics))
+                history = client.get(old_route).json()
+                self.assertEqual(len(history["turns"]), 1)
+                self.assertEqual(history["pending_request"]["failure_diagnostics"], diagnostics)
+                replay = event(client.post(old_route + stream, json=question), "error")
+                self.assertEqual(replay["diagnostics"], diagnostics)
+                self.assertEqual(len(packets), 1)
+                new_turn = event(client.post(new_route + stream, json={
+                    "text": text, "cloud": True, "request_id": "fresh-analysis"}), "complete")["turn"]
+                retried = event(client.post(old_route + stream, json=question | {"retry_id": "approved-retry"}),
+                                "complete")["turn"]
+                self.assertEqual(len(packets), 3)
+                self.assertEqual(packets[0], packets[1])
+                self.assertEqual(packets[1], packets[2])
+                self.assertEqual(new_turn["assistant"]["ranges"], retried["assistant"]["ranges"])
+                self.assertEqual(retried["assistant"]["ranges"],
+                                 [dict(video_id=first, start=0, end=engine.store.source(first)["duration"])])
+                history = client.get(old_route).json()
+                self.assertEqual(len(history["turns"]), 2)
+                self.assertIsNone(history["pending_request"])
+
     def test_chat_stream_progress_reconnect_stop_and_restart(self):
         from backend.config import key
         from backend.conversational import converse

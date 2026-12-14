@@ -233,6 +233,14 @@ CREATE TABLE IF NOT EXISTS conversation_stream_request (
     updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY(conversation,request_key)
 );
+CREATE TABLE IF NOT EXISTS conversation_failure_diagnostics (
+    conversation TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    body TEXT NOT NULL,
+    PRIMARY KEY(conversation,request_key),
+    FOREIGN KEY(conversation,request_key)
+        REFERENCES conversation_stream_request(conversation,request_key) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS workspace_cloud_consent (
     slot INTEGER PRIMARY KEY CHECK(slot=1),
     provider TEXT NOT NULL,

@@ -29,7 +29,7 @@ TABLES = (
 )
 OMITTED = {"dashboard_migration", "consent", "workspace_cloud_consent", "provider_request", "provider_account",
            "conversational_cache", "application_setup"}
-OPTIONAL = ("conversation_stream_request",)
+OPTIONAL = ("conversation_stream_request", "conversation_failure_diagnostics")
 ACTIVE = ("queued", "running", "pausing", "canceling", "rate_limited", "retry_pending")
 FTS = "text,kind,source,ref,start,end"
 
@@ -117,6 +117,9 @@ def copy_table(db, catalog, table):
     elif table == "conversation_stream_request":
         overrides = {"conversation": "c.new",
                      "state": "CASE WHEN s.state='running' THEN 'interrupted' ELSE s.state END"}
+        join = " JOIN conversation_map c ON c.old=s.conversation"
+    elif table == "conversation_failure_diagnostics":
+        overrides = {"conversation": "c.new"}
         join = " JOIN conversation_map c ON c.old=s.conversation"
     elif "project" in metadata:
         overrides = {"project": "p.new"}

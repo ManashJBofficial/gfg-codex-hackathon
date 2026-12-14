@@ -32,8 +32,25 @@ class TurnChanged(RuntimeError):
 
 
 class HybridUnavailable(RuntimeError):
-    def __init__(self, execution):
+    def __init__(self, execution, result):
         self.execution = execution
+        profile = result.get("provider_usage") or {}
+        calls = []
+        for call in profile.get("model_calls", []):
+            usage = call.get("usage")
+            safe_usage = {field: usage[field] for field in ("prompt_tokens", "completion_tokens")
+                          if isinstance(usage, dict) and type(usage.get(field)) is int and usage[field] >= 0}
+            calls.append({field: call.get(field) for field in ("kind", "frames", "wall_ms")} | safe_usage)
+        self.diagnostics = {
+            "elapsed_seconds": result.get("elapsed_seconds"),
+            "attempts": result.get("attempts"),
+            "tasks": result.get("tools", []),
+            "ranges": [{field: bounds[field] for field in ("start", "end")} for bounds in result.get("ranges", [])],
+            "context_bytes": (result.get("knowledge_context") or {}).get("bytes"),
+            "stages_ms": profile.get("stages_ms", {}),
+            "failures": [{field: item.get(field) for field in ("phase", "reason")} for item in result.get("failures", [])],
+            "model_calls": calls,
+        }
         reasons = execution.get("fallback") or []
         explanations = {
             "http_401": "The provider rejected the API key.",
@@ -542,15 +559,18 @@ class Conversations:
             snapshot = coverage_snapshot(db, convo)
             rows = db.execute("""SELECT * FROM conversation_turn WHERE conversation=? AND (? IS NULL OR turn<?)
                                  ORDER BY turn DESC LIMIT ?""", (conversation, before, before, limit+1)).fetchall()
-            active = db.execute("""SELECT r.payload,r.state,r.error,r.created,r.updated,
+            active = db.execute("""SELECT r.payload,r.state,r.error,d.body AS failure_diagnostics,r.created,r.updated,
                                       EXISTS(SELECT 1 FROM conversation_turn t WHERE t.conversation=r.conversation
                                              AND t.request_key=r.request_key) AS committed
-                                   FROM conversation_stream_request r WHERE r.conversation=?
+                                   FROM conversation_stream_request r LEFT JOIN conversation_failure_diagnostics d
+                                   ON d.conversation=r.conversation AND d.request_key=r.request_key WHERE r.conversation=?
                                    ORDER BY r.rowid DESC LIMIT 1""", (conversation,)).fetchone()
             pending = None
             if before is None and active and not active["committed"] and active["state"] not in {"complete", "dismissed"}:
                 pending = {field: active[field] for field in ("state", "error", "created", "updated")}
                 pending["question"] = json.loads(active["payload"])
+                if active["failure_diagnostics"]:
+                    pending["failure_diagnostics"] = json.loads(active["failure_diagnostics"])
             return convo | dict(turns=[public_turn(db, row, snapshot) for row in reversed(rows[:limit])],
                                pending_request=pending,
                                next_before=rows[limit-1]["turn"] if len(rows) > limit else None)
@@ -654,7 +674,7 @@ class Conversations:
                               cloud, cancelled, focus=focus, observe_validation=checks.append, require_ready=require_ready)
             if (strict_cloud and cloud and result.get("outcome") != "clarification_required"
                     and (execution := result.get("execution")) and execution["mode"] == "local"):
-                raise HybridUnavailable(execution)
+                raise HybridUnavailable(execution, result)
             message, items, links, mode = result["answer"], result["findings"], [], result["mode"]
             extras = {key: result[key] for key in ("ranges", "notice", "uncertainty", "attempts",
                                                   "provider_usage", "elapsed_seconds", "failures",

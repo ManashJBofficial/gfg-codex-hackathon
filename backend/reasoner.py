@@ -555,7 +555,8 @@ class Reasoner:
                 remaining = min(self.settings.timeout, self.settings.query_seconds)
                 options["timeout"] = httpx.Timeout(remaining, connect=min(8, remaining))
             try:
-                response = self._post(data, sources=sources, modalities=modalities, **options)
+                with stage("provider_" + kind):
+                    response = self._post(data, sources=sources, modalities=modalities, **options)
                 response.raise_for_status()
             except httpx.HTTPStatusError as error:
                 if self.settings.cloud and error.response.status_code == 429:
