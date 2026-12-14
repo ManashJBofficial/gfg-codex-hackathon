@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 
-export const screens = ['chat', 'library', 'discover', 'projects', 'processing', 'settings', 'recording'] as const
+export const screens = ['chat', 'library', 'discover', 'projects', 'project', 'processing', 'settings', 'recording'] as const
 export type Screen = typeof screens[number]
 export type Route = { screen: Screen; project: string; item?: string; notFound?: boolean }
 
 export function page(screen: Screen, project = '', item?: string) {
+  if (screen === 'projects') return '/projects'
   if (screen === 'chat' && item && (!project || project === 'library')) return '/c/' + encodeURIComponent(item)
   if (!project) return '/'
-  const section = screen === 'chat' ? (item ? 'c' : 'new') : screen === 'projects' ? 'overview' : screen
+  const section = screen === 'chat' ? (item ? 'c' : 'new') : screen === 'project' ? 'overview' : screen
   return '/projects/' + [project, section, ...(item ? [item] : [])].map(encodeURIComponent).join('/')
 }
 
@@ -16,18 +17,20 @@ function parse(url: URL): Route | undefined {
     if (url.hash.startsWith('#/')) {
       const [screen, project, item, extra] = url.hash.slice(2).split('/').map(decodeURIComponent)
       if (!extra && screens.some(value => value === screen)) {
-        return { screen: screen as Screen, project: project === '_' ? '' : project || '', item }
+        const projectId = project === '_' ? '' : project || ''
+        return { screen: screen === 'projects' && projectId ? 'project' : screen as Screen, project: projectId, item }
       }
     }
     const parts = url.pathname.split('/').slice(1).map(decodeURIComponent)
     if (parts.length === 1 && !parts[0]) return { screen: 'chat', project: '' }
+    if (parts.length === 1 && parts[0] === 'projects') return { screen: 'projects', project: '' }
     if (parts.length === 2 && parts[0] === 'c' && parts[1]) {
       return { screen: 'chat', project: 'library', item: parts[1] }
     }
     if (parts[0] !== 'projects' || !parts[1]) return
     const [, project, section, item] = parts
     if (parts.length === 3 && ['new', 'library', 'discover', 'overview', 'processing', 'settings'].includes(section)) {
-      return { screen: section === 'new' ? 'chat' : section === 'overview' ? 'projects' : section as Screen, project }
+      return { screen: section === 'new' ? 'chat' : section === 'overview' ? 'project' : section as Screen, project }
     }
     if (parts.length === 4 && item && ['c', 'recording', 'processing'].includes(section)) {
       return { screen: section === 'c' ? 'chat' : section as Screen, project, item }

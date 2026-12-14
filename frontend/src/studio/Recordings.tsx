@@ -66,7 +66,7 @@ export function RecordingTile({ recording, selected, onClick, blockedInProject }
   return blockedInProject ? <div className="recording-tile unavailable-tile">
     {preview}
     <p className="tile-blocker" title={reason}>{reason}</p>
-    <a className="tile-processing-link" href={page('processing', blockedInProject, recording.id)}>View processing</a>
+    <a className="tile-processing-link" href={page('processing', blockedInProject, recording.id)}>View recording status</a>
   </div> : <button type="button" className="recording-tile" aria-pressed={selected} onClick={onClick}>{preview}</button>
 }
 

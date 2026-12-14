@@ -8,7 +8,7 @@ import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import {
   ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronUp, CircleAlert, Clock, Copy, Ellipsis, Film, Folder, Layers, ListTodo,
   Link, LoaderCircle, MessageSquare, PanelLeft, PanelRight, Pause, Play, Plus, RotateCcw, Scissors, Search, Send, Settings,
-  ShieldCheck, Sparkles, Square, Upload, X,
+  ShieldCheck, Sparkles, Square, Upload, X, SlidersHorizontal, Cpu, Plug, ChartNoAxesColumnIncreasing, CircleHelp, ArrowLeft, WandSparkles,
 } from 'lucide-react'
 
 const icons = {
@@ -17,6 +17,7 @@ const icons = {
   chevron: ChevronDown, arrow: ArrowRight, send: Send, close: X, upload: Upload, check: Check,
   link: Link, scissors: Scissors, shield: ShieldCheck, alert: CircleAlert, stop: Square, pause: Pause, retry: RotateCcw, queue: ListTodo,
   up: ArrowUp, down: ArrowDown, explorer: PanelRight, copy: Copy, more: Ellipsis,
+  sliders: SlidersHorizontal, cpu: Cpu, plug: Plug, usage: ChartNoAxesColumnIncreasing, info: CircleHelp, back: ArrowLeft, setup: WandSparkles,
 }
 export type IconName = keyof typeof icons
 
@@ -44,9 +45,9 @@ export function SearchField(props: Omit<ComponentPropsWithoutRef<'input'>, 'type
   </div>
 }
 
-export function Select({ label, value, options, onChange, icon, className, disabled, tooltip, placeholder = 'Choose a project' }: {
-  label: string; value: string; options: { id: string; name: string; detail?: string }[];
-  onChange: (value: string) => void; icon?: IconName; className?: string; disabled?: boolean; tooltip?: string; placeholder?: string
+export function Select({ label, value, options, onChange, icon, className, popupClassName, disabled, tooltip, placeholder = 'Choose a project' }: {
+  label: string; value: string; options: { id: string; name: string; detail?: string; icon?: IconName }[];
+  onChange: (value: string) => void; icon?: IconName; className?: string; popupClassName?: string; disabled?: boolean; tooltip?: string; placeholder?: string
 }) {
   const trigger = <SelectPrimitive.Trigger className={'studio-select ' + (className ?? '')} aria-label={label}>
       {icon && <Icon name={icon} size={16} />}
@@ -56,11 +57,12 @@ export function Select({ label, value, options, onChange, icon, className, disab
   return <SelectPrimitive.Root value={value} onValueChange={onChange} disabled={disabled || !options.length}>
     {tooltip ? <Tooltip label={tooltip} side="right">{trigger}</Tooltip> : trigger}
     <SelectPrimitive.Portal>
-      <SelectPrimitive.Content className="studio-select-popup" position="popper" sideOffset={6} collisionPadding={12}>
+      <SelectPrimitive.Content className={'studio-select-popup ' + (popupClassName ?? '')} position="popper" sideOffset={6} collisionPadding={12}>
         <SelectPrimitive.ScrollUpButton className="select-scroll"><ChevronUp size={15} aria-hidden="true" /></SelectPrimitive.ScrollUpButton>
         <SelectPrimitive.Viewport className="select-options">
-          {options.map(option => <SelectPrimitive.Item key={option.id} value={option.id} className="select-option"
+          {options.map(option => <SelectPrimitive.Item key={option.id} value={option.id} className={'select-option' + (option.icon ? ' has-option-icon' : '')}
             textValue={option.name}>
+            {option.icon && <span className="select-option-icon"><Icon name={option.icon} size={15} /></span>}
             <SelectPrimitive.ItemIndicator className="select-check"><Icon name="check" size={15} /></SelectPrimitive.ItemIndicator>
             <SelectPrimitive.ItemText>{option.name}</SelectPrimitive.ItemText>
             {option.detail && <span className="select-detail" aria-hidden="true">{option.detail}</span>}
@@ -70,6 +72,18 @@ export function Select({ label, value, options, onChange, icon, className, disab
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   </SelectPrimitive.Root>
+}
+
+export function Switch({ checked, onChange, disabled, children, description }: {
+  checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean; children: ReactNode; description?: string
+}) {
+  const id = useId()
+  return <label className="studio-switch-row">
+    <span><span id={id}>{children}</span>{description && <small id={id + '-description'}>{description}</small>}</span>
+    <button type="button" className="studio-switch" role="switch" aria-checked={checked} aria-labelledby={id}
+      aria-describedby={description ? id + '-description' : undefined} disabled={disabled}
+      onClick={() => onChange(!checked)}><span /></button>
+  </label>
 }
 
 export function Checkbox({ checked, onChange, disabled, className, children }: {

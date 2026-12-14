@@ -73,9 +73,11 @@ $env:ASKYOURFOOTAGE_PROJECT_BROWSER = '1'
 .\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_setup_provider_consent_restart_and_chat_attribution test_task5.Task5Tests.test_provider_change_drains_admitted_work_with_its_original_client -v
 ```
 
-For visual acceptance, start the workspace and use **Settings → Reopen setup**.
-Check the four steps, then skip setup and verify that the composer opens in
-local mode. To perform live acceptance, explicitly approve the synthetic
+For visual acceptance, start with a fresh workspace and skip setup to verify
+that the composer opens in local mode. In an existing workspace, open **Setup
+wizard** from the sidebar, browse the steps, then close it and verify that
+the provider, reasoning mode, and permissions are preserved. To perform live
+acceptance, explicitly approve the synthetic
 connection check, complete setup, then submit a hybrid question only if you
 also approve sharing evidence from that recording. Inspect the turn's
 execution metadata and the Settings usage ledger for the requested model,
@@ -299,9 +301,15 @@ try {
 }
 ```
 
-The project browser check also verifies that a fresh workspace opens setup,
-keeps the current step across reload, and enters local mode when setup is
-skipped. The Windows provider acceptance is fully mocked at the HTTP
+The project browser check covers the searchable Projects directory, workspace
+tabs, project counts, and built-in workspace membership. It checks Settings
+categories and non-destructive setup reopening at 1440 × 900 and 430 × 844,
+including the expanded and collapsed sidebar. Set
+`ASKYOURFOOTAGE_MANAGEMENT_SCREENSHOTS` to an ignored directory under
+`runtime/acceptance` to save screenshots of the synthetic fixture. The test
+also verifies initial setup and local mode after skipping setup.
+
+The Windows provider acceptance is fully mocked at the HTTP
 transport boundary and exercises DPAPI, compatibility, consent, restart,
 both chat endpoints, provider errors and credential removal:
 

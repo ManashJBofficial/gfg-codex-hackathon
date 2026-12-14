@@ -423,7 +423,7 @@ export function ChatWorkspace({ project, id, title, onChange, cloudAccess, chatW
             <p className="workspace-note" role="status">This conversation includes footage that isn’t ready for chat.
               {' '}{chatReadiness(blocker, jobs[blocker.id])?.blockers[0]?.reason ?? 'Checking readiness.'}</p>
             <div className="row wrap">
-              <a className="studio-button" href={page('processing', project.id, blocker.id)}>View processing</a>
+              <a className="studio-button" href={page('processing', project.id, blocker.id)}>View recording status</a>
               {readySources.length > 0 && <button type="button" className="studio-button"
                 onClick={() => chatWithReady(readySources.map(source => source.id))}>New chat with ready recordings</button>}
             </div>

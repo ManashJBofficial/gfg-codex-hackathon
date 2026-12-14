@@ -1335,8 +1335,9 @@ def create_app(settings=None):
 
     dist = DIST_ROOT
     if os.getenv("VIDEO_SERVE_FRONTEND", "1") == "1" and (dist / "index.html").is_file():
+        @app.get("/projects", include_in_schema=False)
         @app.get("/c/{item}", include_in_schema=False)
-        def studio_library_chat(item: str):
+        def studio_entry(item: str | None = None):
             return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
 
         @app.get("/projects/{project_id}/{screen}", include_in_schema=False)

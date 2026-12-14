@@ -77,7 +77,7 @@ export function SourceChooser({ project, recordings, whole, selected, setWhole, 
           </div>
           {!ready && <div className="source-picker-blocker">
             <p>{status?.blockers[0]?.reason ?? 'Checking chat readiness.'}</p>
-            <a href={page('processing', project, recording.id)} onClick={onClose}>View processing</a>
+            <a href={page('processing', project, recording.id)} onClick={onClose}>View recording status</a>
           </div>}
         </li>
       })}

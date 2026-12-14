@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { api, errorMessage } from '../api'
 import type { Project, ProjectDetails } from '../api'
 import { projectPath, recordingName, useResource } from './data'
-import { Checkbox, Confirm, Icon, Problem, Select, SkeletonRows } from './ui'
+import { Checkbox, Confirm, Icon, Problem, Select, SkeletonRows, Switch } from './ui'
+import { projectLabel } from './ProjectEditor'
 
 type SourceMode = 'environment' | 'managed' | 'local'
 export type SetupState = {
@@ -150,9 +151,14 @@ export function PrivacySetup({ state, changed }: { state: SetupState; changed: C
   }
   return <div className="setup-fields">
     <p className="studio-muted">Original recordings and raw audio stay on this computer.</p>
-    <Checkbox checked={cloud} onChange={setCloud}>Cloud reasoning from indexed context</Checkbox>
-    <Checkbox checked={speech} disabled={!cloud} onChange={setSpeech}>Share transcript excerpts when needed</Checkbox>
-    <Checkbox checked={frames} disabled={!cloud} onChange={setFrames}>Share sampled frames when needed</Checkbox>
+    <div className="privacy-controls">
+      <Switch checked={cloud} disabled={busy} onChange={setCloud}
+        description="Allow the verified provider to reason over indexed evidence.">Cloud reasoning</Switch>
+      <Switch checked={speech} disabled={!cloud || busy} onChange={setSpeech}
+        description="Send relevant excerpts when a question needs speech evidence.">Transcript excerpts</Switch>
+      <Switch checked={frames} disabled={!cloud || busy} onChange={setFrames}
+        description="Send selected images when a question needs visual evidence.">Sampled frames</Switch>
+    </div>
     {cloud && !state.provider.verified && <p className="workspace-note">Verify your provider before enabling sharing.</p>}
     <button className="studio-button" type="button" disabled={busy || (cloud && !state.provider.verified)}
       onClick={() => cloud ? setConfirm(true) : void save()}>{cloud ? 'Save sharing permissions' : 'Keep evidence local'}</button>
@@ -186,7 +192,7 @@ export function MCPSetup({ projects }: { projects: Project[] }) {
   }
   return <div className="setup-fields">
     <p className="studio-muted">Grant an MCP client read-only access to selected recordings. This grant is independent of the chat provider.</p>
-    <Select label="MCP project" value={project} placeholder="Choose a project" options={projects.map(p => ({ id: p.id, name: p.name }))}
+    <Select label="MCP project" value={project} placeholder="Choose a project" options={projects.map(p => ({ id: p.id, name: projectLabel(p) }))}
       onChange={value => { setProject(value); setSelected([]) }} />
     <div className="setup-mcp-recordings">{detail.data?.videos.map(source =>
       <Checkbox key={source.id} checked={selected.includes(source.id)} onChange={enabled =>
@@ -222,6 +228,11 @@ export function Setup({ state, error, retry, close, changed, reopening }: {
   const [busy, setBusy] = useState(false)
   async function go(next: number, complete = false, choice?: 'local' | 'auto') {
     if (!state || busy) return
+    if (reopening) {
+      if (complete) close()
+      else setStep(next)
+      return
+    }
     setBusy(true)
     setProblem('')
     try {
@@ -251,15 +262,16 @@ export function Setup({ state, error, retry, close, changed, reopening }: {
           {step === 1 && <Diagnostics />}
           {step === 2 && <ProviderSetup state={state} changed={changed} onConnected={() => void go(3, false, 'auto')} />}
           {step === 3 && <dl className="setup-checks">
-            <div><dt>Chat mode</dt><dd>{state.provider.verified && !state.provider.restart_required && state.privacy.includes('context')
-              ? 'Hybrid reasoning' : 'Local search'}</dd></div>
+            <div><dt>Default chat mode</dt><dd>{state.default_cloud ? 'Hybrid reasoning' : 'Local search'}</dd></div>
             {state.provider.verified && !state.provider.restart_required && <div><dt>Active model</dt><dd>{state.provider.active_model}</dd></div>}
           </dl>}
           <Problem message={problem} />
           <footer className="row wrap setup-footer">
             {step > 0 && <button className="studio-button" type="button" disabled={busy} onClick={() => void go(step - 1)}>Back</button>}
             {step < 3 && <button className="studio-button setup-skip" type="button" disabled={busy}
-              onClick={() => void go(3, true, 'local')}>Skip setup and use local search</button>}
+              onClick={() => void go(3, true, 'local')}>{reopening ? 'Close setup wizard' : 'Skip setup and use local search'}</button>}
+            {reopening && step === 2 && <button className="studio-button" type="button" disabled={busy}
+              onClick={() => void go(3)}>Keep current settings</button>}
             {step !== 2 && <button className="studio-button primary" type="button" disabled={busy}
               onClick={() => void go(Math.min(step + 1, 3), step === 3)}>{step === 3 ? 'Open workspace' : 'Continue'}</button>}
           </footer>

@@ -161,6 +161,7 @@ export type Project = {
   automatic_reasoning: boolean
   status: string
   video_count: number
+  conversation_count?: number
   visual_complete: number
   semantic_complete: number
 }

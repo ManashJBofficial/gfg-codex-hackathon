@@ -7,7 +7,7 @@ import { Dialog, Problem } from './ui'
 export const libraryProject = 'library'
 
 export function projectLabel(project: Project) {
-  return project.id === libraryProject ? 'Library workspace' : project.name
+  return project.id === libraryProject ? 'Default workspace' : project.name
 }
 
 export function projectCoverage(project: Project) {

@@ -9,7 +9,7 @@
 .segmented button { border: 1px solid transparent; border-radius: 4px; padding: 5px 8px;
   color: var(--muted); background: transparent; font-size: 12px; }
 .segmented button:hover { color: var(--text); background: var(--raised); }
-.segmented button[aria-pressed="true"], .project-options button[aria-pressed="true"] {
+.segmented button[aria-pressed="true"] {
   background: var(--accent-surface); color: var(--accent); border-color: var(--accent-line);
 }
 .library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 13px; }
@@ -17,15 +17,6 @@
 .back-link:hover { color: var(--text); }
 .studio-section { display: grid; gap: 12px; padding: 15px 0 4px; border-top: 1px solid var(--line); font-size: 14px; }
 .studio-section > p { max-width: 69ch; }
-.project-options { display: flex; gap: 6px; flex-wrap: wrap; }
-.project-options .studio-button { min-width: 0; max-width: 100%; }
-.project-options .studio-button span { overflow: hidden; text-overflow: ellipsis; }
-.project-options .project-tile { justify-content: flex-start; text-align: left; min-width: min(170px, 100%); min-height: 54px; }
-.project-tile > span { display: grid; gap: 3px; }
-.project-tile small { color: var(--quiet); font-size: 11px; }
-.project-management .studio-button:last-child { color: var(--danger); }
-.project-recording { min-width: 0; display: grid; grid-template-rows: 1fr auto; gap: 5px; }
-.project-recording > .studio-button { justify-self: start; min-height: 31px; font-size: 12px; }
 .dialog-form { display: grid; gap: 10px; }
 .dialog-form label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
 .discovery-page { max-width: 1320px; }
@@ -132,7 +123,6 @@
 .processing-details dd { margin: 2px 0 0; overflow-wrap: anywhere; }
 .import-warning { display: grid; gap: 4px; max-width: 690px; }
 .explorer-readiness { display: grid; gap: 5px; justify-items: start; font-size: 12px; color: var(--accent); }
-.settings-page { max-width: 870px; }
 .permission-options { display: grid; justify-items: start; gap: 7px; }
 .permission-options label { display: flex; align-items: center; gap: 5px; color: var(--muted); }
 .workspace-problem { padding: 10px 12px 0; }

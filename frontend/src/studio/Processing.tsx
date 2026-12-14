@@ -211,7 +211,7 @@ export function Processing({ project, target, registered, importWarning, dismiss
   useWatchProcessing([...registered.map(video => video.id), ...(target ? [target] : [])])
   const visible = [...(focused ? [focused] : []), ...[...records.values()].filter(video => video.id !== focused?.id)]
   return <div className="studio-page processing-page">
-    <header className="page-heading row spread wrap"><div><h1>Processing</h1>
+    <header className="page-heading row spread wrap"><div><h1>Recording status</h1>
       <p>Indexing and chat readiness for {project.name}.</p></div>
       <button type="button" className="studio-button primary" onClick={add}><Icon name="plus" />Add recordings</button></header>
     {importWarning && <section className="import-warning" aria-label="Files that could not be imported">

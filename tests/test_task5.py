@@ -151,6 +151,9 @@ class Task5Tests(unittest.TestCase):
             self.assertEqual(imported.json()["videos"][0]["id"], second)
             self.assertEqual(client.patch(route, json={"name": "Edited selects", "description": ""}).status_code, 200)
             chat = client.post(route + "/conversations", json={"name": "Review", "scope": "video", "video_ids": [first]}).json()
+            summaries = {item["id"]: item for item in client.get("/api/projects").json()}
+            self.assertEqual(summaries[project]["conversation_count"], 1)
+            self.assertEqual(summaries[original]["conversation_count"], 0)
             chat_route = route + "/conversations/" + chat["id"]
             self.assertEqual(client.post(chat_route + "/messages", json={"text": "Did they finish it?", "cloud": False}).status_code, 201)
             self.assertEqual(client.delete(route + "/videos/" + second).status_code, 204)
@@ -164,6 +167,7 @@ class Task5Tests(unittest.TestCase):
             saved = client.get(route).json()
             self.assertEqual((saved["name"], saved["description"]), ("Edited selects", ""))
             self.assertEqual([video["id"] for video in saved["videos"]], [first])
+            self.assertEqual(saved["conversation_count"], 1)
             history = client.get(chat_route).json()
             self.assertEqual(history["video_ids"], [first])
             self.assertEqual(len(history["turns"]), 1)

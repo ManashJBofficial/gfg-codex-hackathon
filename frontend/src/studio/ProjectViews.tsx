@@ -1,20 +1,94 @@
 import { useState } from 'react'
+import * as Tabs from '@radix-ui/react-tabs'
 import { api, errorMessage } from '../api'
 import type { Project, ProjectDetails } from '../api'
 import { projectPath, recordingName } from './data'
 import type { Conversation, Recording } from './data'
-import { RecordingTile } from './Recordings'
-import { openPage, page } from './route'
-import { Confirm, Empty, Icon, Problem } from './ui'
+import { RecordingStatus, Thumbnail } from './Recordings'
+import { page } from './route'
+import { Confirm, Empty, Icon, Problem, SearchField, Skeleton, SkeletonRows } from './ui'
 import { useFeedback } from './feedback'
 import { chatReadiness, useProcessing } from './processingState'
-import { libraryProject, projectCoverage, ProjectEditor, projectLabel } from './ProjectEditor'
+import { libraryProject, ProjectEditor, projectLabel } from './ProjectEditor'
 import { AddFromLibrary } from './ProjectMembership'
 
-export function Projects({ project, projects, chats, choose, create, refresh, deleted, add, startChat }: {
-  project: ProjectDetails; projects: Project[]; chats: Conversation[]; choose: (id: string) => void;
-  create: () => void; refresh: () => void; deleted: (id: string) => void; add: () => void; startChat: () => void
+const projectStates: Record<string, string> = {
+  empty: 'Empty', processing: 'Indexing', attention: 'Needs attention', ready: 'Indexed', partial: 'Partially indexed',
+}
+
+function ProjectStats({ project, conversations = project.conversation_count }: { project: Project; conversations?: number }) {
+  return <dl className="project-stats">
+    <div><dt>Recordings</dt><dd>{project.video_count.toLocaleString()}</dd></div>
+    <div><dt>Indexed</dt><dd>{project.visual_complete.toLocaleString()}</dd></div>
+    {conversations !== undefined && <div><dt>Conversations</dt><dd>{conversations.toLocaleString()}</dd></div>}
+  </dl>
+}
+
+export function Projects({ projects, loading, error, refresh, create }: {
+  projects: Project[]; loading: boolean; error?: string; refresh: () => void; create: () => void
 }) {
+  const [search, setSearch] = useState('')
+  const query = search.trim().toLocaleLowerCase()
+  const visible = projects.filter(project => (projectLabel(project) + ' ' + project.description)
+    .toLocaleLowerCase().includes(query))
+  return <div className="studio-page management-page projects-directory">
+    <header className="page-heading row spread wrap">
+      <div><h1>Projects</h1><p>Keep related recordings and their conversations in one place.</p></div>
+      <button type="button" className="studio-button primary" onClick={create}><Icon name="plus" size={17} />Create project</button>
+    </header>
+    <div className="project-filters"><SearchField aria-label="Search projects" placeholder="Search projects"
+      value={search} onChange={event => setSearch(event.target.value)} /></div>
+    {error && <div className="row wrap"><Problem message={error} />
+      <button type="button" className="studio-button" onClick={refresh}>Retry</button></div>}
+    {loading && !projects.length ? <div className="project-directory-grid" role="status" aria-label="Loading projects">
+      {[0, 1, 2].map(index => <div className="project-card project-card-loading" key={index}>
+        <Skeleton className="project-emblem" /><Skeleton className="project-loading-title" /><Skeleton className="project-loading-stats" />
+      </div>)}
+    </div> : visible.length ? <div className="project-directory-grid">{visible.map(project => {
+      const builtIn = project.id === libraryProject
+      return <a className="project-card" data-default={builtIn || undefined} key={project.id} href={page('project', project.id)}>
+        <div className="project-card-top">
+          <span className="project-emblem"><Icon name={builtIn ? 'film' : 'folder'} size={22} /></span>
+          <span className="project-state" data-state={project.status}>{builtIn ? 'Built-in' : projectStates[project.status] ?? project.status}</span>
+        </div>
+        <div className="project-card-title"><h2 className="clamp-two" title={projectLabel(project)}>{projectLabel(project)}</h2>
+          <Icon name="arrow" size={17} /></div>
+        {(builtIn || project.description) && <p className="project-card-description clamp-two">
+          {builtIn ? 'The built-in space for recordings and conversations.' : project.description}
+        </p>}
+        <ProjectStats project={project} />
+      </a>
+    })}</div> : !error && <Empty icon="folder" title={query ? 'No matching projects' : 'No projects yet'}>
+      {query ? <button type="button" className="studio-button" onClick={() => setSearch('')}>Clear search</button>
+        : <button type="button" className="studio-button" onClick={create}>Create project</button>}
+    </Empty>}
+  </div>
+}
+
+function Actions({ label, items }: { label: string; items: { label: string; run: () => void; danger?: boolean }[] }) {
+  return <details className="project-actions chat-actions"
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }}
+    onKeyDown={event => {
+      if (event.key !== 'Escape') return
+      event.currentTarget.querySelector('summary')?.focus()
+      event.currentTarget.open = false
+    }}>
+    <summary className="icon-button" title={label} aria-label={label}><Icon name="more" size={17} /></summary>
+    <div>{items.map(item => <button key={item.label} className={item.danger ? 'danger-text' : undefined} type="button"
+      onClick={event => {
+        const menu = event.currentTarget.closest('details')
+        menu?.querySelector('summary')?.focus()
+        menu?.removeAttribute('open')
+        item.run()
+      }}>{item.label}</button>)}</div>
+  </details>
+}
+
+export function ProjectWorkspace({ project, chats, chatsLoading, chatsError, reloadChats, refresh, deleted, add, startChat }: {
+  project: ProjectDetails; chats: Conversation[]; chatsLoading: boolean; chatsError?: string; reloadChats: () => void;
+  refresh: () => void; deleted: (id: string) => void; add: () => void; startChat: () => void
+}) {
+  const [tab, setTab] = useState('overview')
   const [editing, setEditing] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -26,6 +100,7 @@ export function Projects({ project, projects, chats, choose, create, refresh, de
   const ready = project.videos.filter(video => chatReadiness(video, jobs[video.id])?.ready).length
   const builtIn = project.id === libraryProject
   async function deleteProject() {
+    if (busy) return
     setBusy(true)
     setError('')
     try {
@@ -36,6 +111,7 @@ export function Projects({ project, projects, chats, choose, create, refresh, de
     finally { setBusy(false) }
   }
   async function removeRecording(recording: Recording) {
+    if (busy) return
     setBusy(true)
     setError('')
     try {
@@ -45,49 +121,75 @@ export function Projects({ project, projects, chats, choose, create, refresh, de
     } catch (failure) { setError(errorMessage(failure)) }
     finally { setBusy(false) }
   }
-  return <div className="studio-page">
-    <header className="page-heading row spread wrap">
-      <div><h1>Projects</h1><p>Organize related footage and keep its conversations together.</p></div>
-      <button type="button" className="studio-button primary" onClick={create}><Icon name="plus" />Create project</button>
+  const recordings = (items: Recording[]) => items.length ? <div className="project-recording-grid">{items.map(recording =>
+    <article className="project-recording-card" key={recording.id}>
+      <a className="project-recording-link" href={page('recording', project.id, recording.id)}>
+        <Thumbnail recording={recording} />
+        <div><strong className="truncate" title={recordingName(recording)}>{recordingName(recording)}</strong>
+          <RecordingStatus recording={recording} /></div>
+      </a>
+      <Actions label={'Actions for ' + recordingName(recording)} items={[
+        { label: 'Remove from project', run: () => setRemoving(recording), danger: true },
+      ]} />
+    </article>
+  )}</div> : <Empty icon="film" title="No recordings in this workspace">
+    <button type="button" className="studio-button" onClick={builtIn ? add : () => setAdding(true)}>
+      <Icon name={builtIn ? 'upload' : 'plus'} size={16} />{builtIn ? 'Import footage' : 'Add from Library'}
+    </button>
+  </Empty>
+  const conversations = (items: Conversation[], includeAction = true) => chatsError ? <div className="row wrap">
+    <Problem message={chatsError} /><button type="button" className="studio-button" onClick={reloadChats}>Retry conversations</button>
+  </div> : chatsLoading && !chats.length ? <SkeletonRows label="Loading project conversations" />
+    : items.length ? <div className="project-chats">{items.map(chat => <a key={chat.id} href={page('chat', project.id, chat.id)}>
+      <Icon name="chat" size={16} /><span className="truncate" title={chat.name}>{chat.name}</span>
+      {chat.turns !== undefined && <small>{chat.turns} {chat.turns === 1 ? 'turn' : 'turns'}</small>}<Icon name="arrow" size={15} />
+    </a>)}</div> : <Empty icon="chat" title="No conversations yet">
+      <p>{ready ? 'Start a chat with the recordings in this workspace.' : 'Add ready footage to start a conversation.'}</p>
+      {includeAction && ready > 0 && <button type="button" className="studio-button" onClick={startChat}>Start a conversation</button>}
+    </Empty>
+  return <div className="studio-page management-page project-workspace">
+    <a href={page('projects')} className="back-link project-back"><Icon name="back" size={15} />All projects</a>
+    <header className="page-heading project-workspace-header">
+      <div className="project-identity">
+        <span className="project-emblem" data-default={builtIn || undefined}><Icon name={builtIn ? 'film' : 'folder'} size={24} /></span>
+        <div><h1>{projectLabel(project)}</h1>
+          {builtIn ? <p>The built-in space for recordings and conversations. Browse all imported footage in Library.</p>
+            : project.description && <p>{project.description}</p>}</div>
+      </div>
+      <div className="row wrap project-workspace-actions">
+        <button type="button" className="studio-button" onClick={() => setAdding(true)}><Icon name="plus" size={16} />Add from Library</button>
+        <button type="button" className="studio-button" onClick={add}><Icon name="upload" size={16} />Import footage</button>
+        {ready > 0 ? <button type="button" className="studio-button primary" onClick={startChat}><Icon name="chat" size={16} />
+          {ready < project.videos.length ? 'Chat with ready recordings' : 'Start a conversation'}</button>
+          : project.videos.length > 0 && <a className="studio-button" href={page('processing', project.id)}>View recording status</a>}
+        {!builtIn && <Actions label="Project actions" items={[
+          { label: 'Edit project', run: () => setEditing(true) },
+          { label: 'Delete project', run: () => setConfirmDelete(true), danger: true },
+        ]} />}
+      </div>
     </header>
-    <div className="project-options" aria-label="Switch project">{projects.map(item => <button key={item.id} type="button"
-      className="studio-button project-tile" aria-pressed={item.id === project.id} onClick={() => choose(item.id)}>
-      <Icon name={item.id === libraryProject ? 'film' : 'layers'} size={17} />
-      <span><strong className="truncate" title={projectLabel(item)}>{projectLabel(item)}</strong>
-        <small>{projectCoverage(item)}</small></span>
-    </button>)}</div>
     <Problem message={error} />
-    <section className="studio-section">
-      <div className="row spread wrap">
-        <div><h2>{projectLabel(project)}</h2>{project.description && <p className="studio-muted">{project.description}</p>}
-          {builtIn && <p className="workspace-note">Default chat workspace. Open Library to browse all imported recordings.</p>}
-          {project.videos.length > 0 && <p className="workspace-note">{ready} of {project.videos.length} ready to chat</p>}</div>
-        <div className="row wrap">
-          <button type="button" className="studio-button" onClick={() => setAdding(true)}><Icon name="plus" size={16} />Add from Library</button>
-          <button type="button" className="studio-button" onClick={add}><Icon name="upload" size={16} />Import into project</button>
-          {ready > 0 ? <button type="button" className="studio-button primary" onClick={startChat}><Icon name="chat" />
-            {ready < project.videos.length ? 'Chat with ready recordings' : 'Open project chat'}</button>
-            : project.videos.length > 0 && <a className="studio-button" href={page('processing', project.id)}>View processing</a>}</div>
-      </div>
-      {project.videos.length ? <div className="library-grid">{project.videos.map(recording =>
-        <div className="project-recording" key={recording.id}>
-          <RecordingTile recording={recording} onClick={() => openPage('recording', project.id, recording.id)} />
-          <button type="button" className="studio-button" disabled={busy} onClick={() => setRemoving(recording)}
-            aria-label={'Remove ' + recordingName(recording) + ' from project'}>Remove from project</button>
-        </div>)}</div>
-        : <Empty title="No recordings in this project" />}
-    </section>
-    <section className="studio-section"><h2>Project chats</h2>
-      {chats.length ? chats.map(chat => <a className="nav-link" key={chat.id} href={page('chat', project.id, chat.id)}>
-        <Icon name="chat" size={16} /><span>{chat.name}</span></a>) : <p className="studio-muted">No conversations yet.</p>}
-    </section>
-    {!builtIn && <section className="studio-section project-management">
-      <h2>Project settings</h2>
-      <div className="row wrap">
-        <button type="button" className="studio-button" disabled={busy} onClick={() => setEditing(true)}>Edit project</button>
-        <button type="button" className="studio-button" disabled={busy} onClick={() => setConfirmDelete(true)}>Delete project</button>
-      </div>
-    </section>}
+    <Tabs.Root className="project-tabs" value={tab} onValueChange={setTab}>
+      <Tabs.List className="project-tab-list" aria-label="Project workspace">
+        <Tabs.Trigger value="overview">Overview</Tabs.Trigger>
+        <Tabs.Trigger value="recordings">Recordings</Tabs.Trigger>
+        <Tabs.Trigger value="conversations">Conversations</Tabs.Trigger>
+      </Tabs.List>
+      <Tabs.Content value="overview" className="project-panel">
+        <div className="project-summary"><ProjectStats project={project}
+          conversations={chatsLoading || chatsError ? project.conversation_count : chats.length} />
+          {project.video_count > 0 && <p><Icon name={ready ? 'check' : 'clock'} size={15} />
+            {ready} of {project.video_count} ready to chat</p>}</div>
+        <section className="project-lane"><div className="row spread wrap"><h2>Recordings</h2>
+          {project.videos.length > 3 && <button type="button" className="studio-button" onClick={() => setTab('recordings')}>View all recordings</button>}
+        </div>{recordings(project.videos.slice(0, 3))}</section>
+        <section className="project-lane"><div className="row spread wrap"><h2>Recent conversations</h2>
+          {chats.length > 4 && <button type="button" className="studio-button" onClick={() => setTab('conversations')}>View all conversations</button>}
+        </div>{conversations(chats.slice(0, 4), false)}</section>
+      </Tabs.Content>
+      <Tabs.Content value="recordings" className="project-panel">{recordings(project.videos)}</Tabs.Content>
+      <Tabs.Content value="conversations" className="project-panel">{conversations(chats)}</Tabs.Content>
+    </Tabs.Root>
     {editing && <ProjectEditor project={project} close={() => setEditing(false)} saved={() => {
       setEditing(false); refresh(); notify('Project updated')
     }} />}

@@ -65,6 +65,7 @@ class Projects:
     def detail(self, project):
         with self.store.connect() as db:
             result = project_row(db, project)
+            conversations = db.execute("SELECT COUNT(*) FROM conversation WHERE project=?", (project,)).fetchone()[0]
         rows = self.members(project)
         states = [row["ingestion_state"] or row["status"] for row in rows]
         complete = sum(row["status"] == "complete" for row in rows)
@@ -77,7 +78,7 @@ class Projects:
             state = "attention"
         else:
             state = "ready" if complete == len(rows) else "partial"
-        return result | dict(status=state, video_count=len(rows), visual_complete=complete,
+        return result | dict(status=state, video_count=len(rows), conversation_count=conversations, visual_complete=complete,
                              semantic_complete=semantic, speech_searchable=sum(row["speech_ready"] for row in rows),
                              overviews_ready=sum(row["overview_ready"] for row in rows),
                              multimodal_complete=sum(row["fusion_ready"] for row in rows))

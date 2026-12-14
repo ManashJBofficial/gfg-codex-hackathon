@@ -271,7 +271,7 @@ export function Discover({ project, open, draft, allowCloud, allowSpeech, onSave
     </nav>
     {excluded > 0 && <div className="discovery-readiness row spread wrap">
       <p><Icon name="clock" size={15} /> {excluded} {excluded === 1 ? 'recording is' : 'recordings are'} still getting ready for discovery.</p>
-      <a href={page('processing', project.id)}>View processing</a>
+      <a href={page('processing', project.id)}>View recording status</a>
     </div>}
     {ready.length > 0 && <div className="discovery-controls row wrap">
       <Select label="Recording" value={isSpeech && selected === allRecordings ? '' : selected} options={recordingOptions}

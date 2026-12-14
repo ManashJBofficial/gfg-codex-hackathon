@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { Project, ProjectDetails } from '../api'
 import type { WorkspaceConsentStatus } from '../../../docs/api/contracts'
 import { chatPath, projectPath, useResource } from './data'
@@ -11,7 +11,7 @@ import { NewChat } from './NewChat'
 import { ChatWorkspace } from './ChatWorkspace'
 import { Explorer, Library } from './Library'
 import { Discover } from './Discover'
-import { Projects } from './ProjectViews'
+import { Projects, ProjectWorkspace } from './ProjectViews'
 import { Settings } from './Operations'
 import { Setup } from './Setup'
 import type { SetupState } from './Setup'
@@ -76,6 +76,7 @@ export function App() {
   }, [project.refresh, projects.refresh])
 
   function refresh() { projects.refresh(); project.refresh() }
+  const refreshChats = useCallback(() => { chats.refresh(); projects.refresh() }, [chats.refresh, projects.refresh])
   function refreshSetup() { setup.refresh(); caps.refresh(); consent.refresh(); project.refresh() }
 
   function changeProject(id: string, screen?: typeof route.screen) {
@@ -89,7 +90,7 @@ export function App() {
   function projectCreated(saved: Project) {
     setCreatingProject(false)
     projects.refresh()
-    changeProject(saved.id, 'projects')
+    changeProject(saved.id, 'project')
     notify('Project created')
   }
 
@@ -137,6 +138,10 @@ export function App() {
   if (route.notFound || project.status === 404 && route.project) view = <div className="studio-page">
     <Empty title={route.notFound ? 'Page not found' : 'Project not found'}><a href="/">Back to workspace</a></Empty>
   </div>
+  else if (route.screen === 'projects') view = <Projects projects={all} loading={projects.loading} error={projects.error}
+    refresh={projects.refresh} create={() => setCreatingProject(true)} />
+  else if (route.screen === 'settings') view = <Settings state={setup.data} error={setup.error} projects={all} capabilities={caps.data}
+    refresh={refreshSetup} reopen={() => setShowSetup(true)} />
   else if (!active) view = <div className="studio-page">
     <Problem message={startupError} />
     {startupError ? <button type="button" className="studio-button" onClick={refresh}>Retry connection</button>
@@ -149,15 +154,15 @@ export function App() {
   </div>
   else if (route.screen === 'chat' && route.item) view = <ChatWorkspace key={projectId + '/' + route.item}
     project={active} id={route.item} title={chats.data?.find(chat => chat.id === route.item)?.name}
-    onChange={chats.refresh} cloudAccess={cloudAccess}
+    onChange={refreshChats} cloudAccess={cloudAccess}
     chatWithReady={sources => startDraft('', sources)} />
   else if (route.screen === 'library') view = <Library key={projectId} project={active} projects={all} add={importFootage}
     create={() => setCreatingProject(true)} refresh={refresh} />
   else if (route.screen === 'recording' && route.item) view = <Explorer key={projectId + '/' + route.item}
     project={active} id={route.item} refresh={refresh} chat={sources => startDraft('', sources)}
     request={explore?.projectId === projectId && explore.target.sourceId === route.item ? explore.target : undefined} />
-  else if (route.screen === 'projects') view = <Projects key={projectId} project={active} projects={all}
-    chats={chats.data ?? []} choose={changeProject} create={() => setCreatingProject(true)}
+  else if (route.screen === 'project') view = <ProjectWorkspace key={projectId} project={active}
+    chats={chats.data ?? []} chatsLoading={chats.loading} chatsError={chats.error} reloadChats={chats.refresh}
     refresh={refresh} deleted={projectDeleted} add={importFootage} startChat={() => startDraft()} />
   else if (route.screen === 'discover') view = <Discover key={projectId} project={active} open={openExplorer}
     draft={startDraft} allowCloud={allowCloudContext} allowSpeech={allowCloud} onSaved={chats.refresh} />
@@ -165,21 +170,19 @@ export function App() {
     add={importFootage} target={route.item} registered={recentImport?.project === projectId ? recentImport.videos : []}
     importWarning={recentImport?.project === projectId ? importErrors(recentImport.errors) : ''}
     dismissWarning={() => setRecentImport(undefined)} />
-  else if (route.screen === 'settings') view = <Settings state={setup.data} projects={all} capabilities={caps.data}
-    refresh={refreshSetup} reopen={() => setShowSetup(true)} />
   else view = <NewChat key={projectId + ':' + (currentDraft?.revision ?? 0)} active={active} addFootage={importFootage}
-    created={created} onChange={chats.refresh} initialText={currentDraft?.text} initialSources={currentDraft?.sources}
+    created={created} onChange={refreshChats} initialText={currentDraft?.text} initialSources={currentDraft?.sources}
     cloudAccess={cloudAccess} />
 
   if (showSetup || (setup.status !== 404 && !setup.data?.completed)) {
     return <Setup key={showSetup ? 'reopen' : setup.data ? 'first' : 'connecting'} state={setup.data}
       error={setup.error} retry={refreshSetup} changed={refreshSetup} reopening={showSetup}
-      close={() => { setShowSetup(false); navigate({ screen: 'chat', project: projectId }, true) }} />
+      close={() => { setShowSetup(false); if (!showSetup) navigate({ screen: 'chat', project: projectId }, true) }} />
   }
   return <ProcessingProvider projectSources={active?.videos.map(video => video.id) ?? []} invalidation={processingInvalidation}>
   <Shell route={route} project={projectId} projects={all} chats={chats.data ?? []} videos={active?.videos ?? []}
-    chatsLoading={chats.loading} chatsChanged={chats.refresh}
-    changeProject={changeProject} createProject={() => setCreatingProject(true)}>
+    chatsLoading={chats.loading} chatsChanged={refreshChats} reopenSetup={() => setShowSetup(true)}
+    changeProject={changeProject} createProject={() => setCreatingProject(true)} projectEditorOpen={creatingProject}>
     {startupError && active && <div className="workspace-problem"><Problem message={startupError} /></div>}
     {view}
     {importing && <ImportDialog project={importing} destination={active && active.id === importing ? projectLabel(active) : undefined}

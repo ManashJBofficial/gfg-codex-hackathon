@@ -111,7 +111,7 @@ export function Explorer({ project, id, request, chat, refresh }: {
         {member ? readiness?.ready ? <button className="studio-button primary" type="button" onClick={() => chat([id])}>
           <Icon name="chat" />Chat about this recording</button> : <div className="explorer-readiness">
           <button className="studio-button primary" type="button" disabled>Chat about this recording</button>
-          <a href={page('processing', project.id, id)}>{readiness?.blockers[0]?.reason ?? 'Checking readiness'} · View processing</a>
+          <a href={page('processing', project.id, id)}>{readiness?.blockers[0]?.reason ?? 'Checking readiness'} · View recording status</a>
         </div>
           : <button className="studio-button" type="button" disabled={busy} onClick={() => void add()}>
             <Icon name="plus" />Add to {project.name}</button>}
