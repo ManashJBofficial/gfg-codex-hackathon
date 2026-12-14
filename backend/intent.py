@@ -44,7 +44,8 @@ def clock_microseconds(clock):
 
 
 def requested_clocks(question):
-    clocks = re.findall(r"\b(?:at|around|near|about|approximately|timestamp|versus|vs\.?|and|with)\s+(?:(?:about|approximately)\s+)?"
+    clocks = re.findall(r"\b(?:at|around|near|about|approximately|exactly|timestamp|compare|contrast|between|versus|vs\.?|and|with)"
+                        r"\s+(?:(?:at|about|approximately|exactly)\s+)?"
                         r"(\d{1,3}:\d{2}(?::\d{2})?)\b", question.casefold())
     return list(dict.fromkeys(clock_microseconds(clock) for clock in clocks))
 
@@ -64,6 +65,27 @@ def requested_interval(question):
 
 def requested_clock(question):
     return next(iter(requested_clocks(question)), None)
+
+
+def visual_only(question):
+    return bool(re.search(r"\b(?:visual[- ]only|without (?:the )?(?:audio|speech|transcripts?)|"
+                          r"(?:do not|don't|never) (?:use|rely on|include) (?:the )?(?:audio|speech|transcripts?)|"
+                          r"(?:only|solely) (?:the )?(?:visuals?|frames|visual evidence)|"
+                          r"(?:visuals?|frames|visual evidence) only|visually compare)\b",
+                          question, re.I))
+
+
+def visual_clock_request(question):
+    """A request to inspect what is on screen at a clock point."""
+    visible = re.search(r"\b(?:visibl\w*|visually|see|on.screen|look(?:s|ed)? like|appear\w*|"
+                        r"frames?|show|shown|describe|legible|labels?|tooltip|caption|inscription|"
+                        r"expressions?|colou?r|exactly\s+\d{1,3}:\d{2}|what .{1,35} fills)\b", question, re.I)
+    spoken = re.search(r"\b(?:what (?:did|does) .{0,45}\b(?:say|said|discuss)|transcript|spoken)\b", question, re.I)
+    if not (visual_only(question) or visible and not spoken):
+        return False
+    if not re.search(r"\b(?:compare|contrast|versus|vs)\b", question, re.I) and requested_interval(question):
+        return False
+    return bool(requested_clocks(question))
 
 
 def polar_question(question):

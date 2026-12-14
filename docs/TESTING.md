@@ -470,6 +470,42 @@ Expect `[('ok',)] []`. Review the [consolidation commands](SETUP.md#import-exist
 before any real destination write. Share test totals, the dry-run plan and
 sanitized HTTP statuses.
 
+## Visual retrieval and routing validation
+
+The December 14, 2026 offline runs used synthetic recordings, temporary
+catalogs, and mocked providers. The **focused run passed 35/35 in 22.675 s**.
+The **broader run passed 46/47 in 42.785 s**. The mocked HTTP transport
+observed one image for the exact timestamp and two for the comparison.
+The tests also verified playable frame citations, frame-sharing and model
+capability checks, and the reported shortfall when only one distinct
+occurrence could be verified. No live or paid provider requests were made.
+
+### Open whole-scope regression
+
+`test_conversational.ConversationalTests.test_whole_scope_and_conversation_intents_use_the_right_evidence`
+failed at `tests/test_conversational.py:565`. The same assertion failed when
+replayed with the checked-in planner code from baseline `65a85d4` loaded in
+memory. Both runs expected the opening of a chronological summary and
+received “The selected interval has no playable indexed evidence.”
+
+The fixture asks “How did our activities change from the beginning to the
+end?” The baseline whole-recording predicate recognizes the boundary phrase
+but requires an explicit recording noun for that route. The question omits
+one. The comparison parser recognizes “beginning” but omits the bare word
+“end” from its period alternatives, so it cannot form a pair. Planning
+falls through to a beginning-only temporal interval. The test remains
+enabled and the whole-scope routing issue remains open.
+
+Run the failing test independently from the repository root with the
+offline settings used during validation.
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path .\tests).Path
+$env:VIDEO_CLOUD_ENABLED = '0'
+$env:HF_HUB_OFFLINE = '1'
+.\.venv\Scripts\python.exe -B -m unittest test_conversational.ConversationalTests.test_whole_scope_and_conversation_intents_use_the_right_evidence
+```
+
 ## Interpreting acceptance results
 
 A passing suite does not establish intelligence quality, perfect visual

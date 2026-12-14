@@ -3,14 +3,15 @@ import json
 import re
 from io import BytesIO
 
+from av.error import FFmpegError
 from PIL import Image, ImageChops, ImageStat
 
 from .config import ConfigurationError, US, key
-from .media import Frame, OriginalFrameMissing
+from .media import Frame, OriginalFrameMissing, frame_at_clock
 from .original_frames import load_original_frame, load_original_frames
 from .reasoner import ModelError, array_of, choice, object_schema, short_text
 from .reasoner_errors import QueryStopped
-from .telemetry import stage
+from .telemetry import progress, stage
 
 SIGNALS = re.compile(r"\b(?:laugh\w*|smil\w*|nod\w*|gasp\w*|reac\w*|grin\w*)\b", re.I)
 
@@ -168,6 +169,73 @@ def omit_unrequested_reading(description):
     result = re.sub(r"\s+(?:reading|titled|label(?:l)?ed|named|that says)\s+" + quoted,
                     "", description, flags=re.I)
     return result.strip()
+
+
+def readable_visual_text(text):
+    text = re.sub(r"\b(?:in|on)\s+(?:frame\s+)?F\d+\s*,\s*", "", text, flags=re.I)
+    return re.sub(r"\b(?:frame\s+)?F\d+(?:\s*(?:/|,|and)\s*F\d+)*\b",
+                  "the cited view", text, flags=re.I).strip()
+
+
+def inspect_clock_points(store, reasoner, source, points, query, budget, *, infer):
+    """Inspect time-bound original views together. Indexed substitutes are explicitly labelled."""
+    samples, rows = [], []
+    for requested in points:
+        if not 0 <= requested < source["duration"]:
+            continue
+        try:
+            budget.check()
+            with stage("original_frame_decode"):
+                frame = frame_at_clock(source, requested, budget.check)
+        except (FFmpegError, OSError, ValueError, QueryStopped):
+            frame = None
+        if frame is not None:
+            samples.append(frame)
+            ref = frame.reference()
+            ref["image_url"] = (f"/api/sources/{source['id']}/original-frame/{frame.id}"
+                                f"?time={frame.at}&pts={frame.pts}&time_base={frame.time_base}")
+            jpeg = frame
+        else:
+            with store.connect() as db:
+                old = db.execute("""SELECT f.*, i.jpeg FROM frame f JOIN image i ON i.hash=f.image
+                                    WHERE f.source=? AND f.time BETWEEN ? AND ? AND f.flags<>0
+                                    ORDER BY ABS(f.time-?),f.time LIMIT 1""",
+                                 (source["id"], requested-700_000, requested+700_000, requested)).fetchone()
+            if old is None:
+                continue
+            jpeg = Frame(old["id"], old["time"], old["pts"], old["time_base"], old["image"], old["jpeg"], old["flags"])
+            ref = jpeg.reference()
+        rows.append((dict(id=jpeg.id, video_id=source["id"], start=jpeg.at,
+                          end=min(source["duration"], jpeg.at + 300_000), requested_at=requested,
+                          indexed_substitute=frame is None, kind="frame_candidate",
+                          answer="Original frame preview." if frame else "Nearby indexed frame preview.",
+                          evidence=[dict(kind="frame", **ref)]), jpeg))
+
+    compared, error = "", None
+    if rows and infer:
+        images = {f"F{index}": frame for index, (_, frame) in enumerate(rows, 1)}
+        fields = {"views": object_schema({alias: short_text(320) for alias in images})}
+        if len(rows) > 1:
+            fields["comparison"] = short_text(500)
+        try:
+            with budget.use():
+                progress("review")
+                response = reasoner.infer(
+                    source, "Describe only what is visibly supported at each supplied timestamp. "
+                    "Preserve each view's identity and compare exactly the supplied views when asked. "
+                    "Do not infer movement, speech or events between stills. Use empty text if unclear. "
+                    "Do not put image aliases in user-facing descriptions. Question: " + query,
+                    object_schema(fields), images.items(), limit=650, pixels=768,
+                    kind="source_clock_comparison" if len(rows) > 1 else "source_clock_frame")
+                budget.check()
+            for (row, _), alias in zip(rows, images, strict=True):
+                if description := readable_visual_text(response["views"][alias]):
+                    row.update(kind="sampled_frame_observation", answer=description)
+            if len(rows) == len(points) and all(row["kind"] == "sampled_frame_observation" for row, _ in rows):
+                compared = readable_visual_text(response.get("comparison", ""))
+        except (ConfigurationError, ModelError, QueryStopped) as failure:
+            error = failure
+    return [row for row, _ in rows], samples, compared, error
 
 
 def describe_clock_frame(store, reasoner, source, at, query, budget, *, single_slot=False):

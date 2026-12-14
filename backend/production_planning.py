@@ -6,6 +6,7 @@ from .clip_duration import ClipDuration, N, RANGE, US, micros, number
 from .structured_plan import INSTRUCTIONS, normalize_response, plan_fields, schema_check, validate
 from .reasoner import object_schema
 from .config import encode
+from .intent import visual_only
 
 
 SEQUENCE = re.compile(r"\bbefore\b.{0,60}\bduring\b.{0,60}\bafter\b", re.I)
@@ -34,6 +35,18 @@ EPISODE_REQUEST = re.compile(r"\b(?:episode|chapter|long[- ]form|documentary|mon
 TOTAL_DURATION = re.compile(r"\b(?:combined|total|overall)\b.{0,24}\b(?:duration|runtime|length|minutes?)\b|"
                             r"\b\d+\s*(?:-|to)?\s*(?:minute|min)s?\b.{0,36}\bepisode\b", re.I)
 CUT_REQUEST = re.compile(r"\b(?:clips?|cuts?|shorts?|hooks?|payoff|montage|episode|reel)\b", re.I)
+COUNTED_MOMENTS = re.compile(rf"\b({N})\s+(?:(?:distinct|separate|different)\s+)?"
+                             r"(?:moments?|times?|instances?|occurrences?|sightings?)\b", re.I)
+
+
+def visual_occurrence_count(query):
+    match = COUNTED_MOMENTS.search(query)
+    if (match and SELECT_EVENTS.search(query) and not CUT_REQUEST.search(query)
+            and (visual_only(query) or VISUAL.search(query) and not SPEECH_REQUEST.search(query))):
+        count = number(match[1].lower())
+        if count.is_integer() and count > 0:
+            return int(count)
+    return None
 
 
 def global_event_request(query):
@@ -104,6 +117,10 @@ def local_execution(query, tool, sources, focus=None):
         return Execution("episode_plan", "episode_plan", ids, "whole_scope", timing=timing,
                          count=count, distinct=True, chronological=True, non_overlap=True,
                          verification="episode")
+    if count := visual_occurrence_count(query):
+        return Execution("occurrences", "occurrences", ids, "whole_scope", required=("visual",),
+                         excluded=("speech",), count=count, distinct=True,
+                         verification="coverage")
     if OCCURRENCES.search(query):
         return Execution("occurrences", "occurrences", ids, "whole_scope",
                          required=("speech",) if SPEECH_REQUEST.search(query) and not VISUAL.search(query) else ("visual",),

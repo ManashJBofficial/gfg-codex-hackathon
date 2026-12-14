@@ -21,7 +21,7 @@ def gray_features(pts, time_base, small, previous):
     return {"pts": pts, "time_base": time_base, "change": delta}
 
 
-def frames(asset, start, end, stream_index, threads, profile=None):
+def frames(asset, start, end, stream_index, threads, profile=None, *, include_preroll=False):
     with timed(profile, "video_open", av.open, asset.path) as container:
         stream = container.streams[stream_index]
         stream.codec_context.thread_count = threads
@@ -44,7 +44,7 @@ def frames(asset, start, end, stream_index, threads, profile=None):
             previous = at
             if at >= end:
                 break
-            if at >= start:
+            if at >= start or include_preroll:
                 yield at, frame
 
 

@@ -4,6 +4,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from backend.config import US
 from backend.clip_duration import episode_candidate_pool
 from backend.conversations import contiguous_anchor
@@ -12,7 +14,8 @@ from backend.editorial_concepts import final_clips, review_counts
 from backend.media import Frame
 from backend.conversation_relevance import requested_count
 from backend.conversational import (event_context_reply, format_claims, local_plan, location_qualifiers,
-                                     occurrence_predicate, overview_comparison_covered, progression_overview)
+                                     occurrence_anchor_times, occurrence_predicate, overview_comparison_covered,
+                                     progression_overview)
 from backend.intent import scene_confirmation
 from backend.production_planning import (Execution, episode_selection, individual_window, local_execution, project_execution,
                                          request_plan)
@@ -35,6 +38,13 @@ def provider_plan(**changes):
 
 
 class ProductionRecoveryTests(TestCase):
+    def test_visual_occurrence_shortlist_collapses_similar_runs_and_keeps_distinct_candidates(self):
+        times = np.array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 24, 25]) * US
+        vectors = np.array([[1, 0]] * 11 + [[0, 1]] * 2)
+        scores = np.array([.99, 1., .98, .96, .93, .91, .90, .89, .88, .87, .86, .80, .81])
+        selected = occurrence_anchor_times(times, vectors, scores, 6)
+        self.assertEqual([at for at, _ in selected], [US, 25*US])
+
     def test_highlights_use_event_selection_even_with_a_why_clause(self):
         sources = {"a": {}, "b": {}}
         for query, count in (

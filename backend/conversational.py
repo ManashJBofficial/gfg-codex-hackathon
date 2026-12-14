@@ -23,13 +23,14 @@ from .deadline import Budget
 from .evidence import evidence_record
 from .evidence_plan import Operation, QueryPlan, project_comparison
 from .clip_duration import parse_clip_duration, window_rows
-from .intent import requested_clock, requested_clocks, requested_interval
+from .intent import requested_clock, requested_clocks, requested_interval, visual_clock_request, visual_only
 from .project_discovery import discovery_pool, distribution, rank_shortlist, saved_event_rows
 from .grounded_evidence import episode_rows, inspect_claim, normalized_claim, salient_words
 from .project_facts import words
 from .project_search import search_project
 from .production_planning import (Execution, episode_selection, global_event_request, individual_window,
-                                  local_execution, normalize_plan_scope, project_execution, request_plan)
+                                  local_execution, normalize_plan_scope, project_execution, request_plan,
+                                  visual_occurrence_count)
 from .reasoner import BudgetExhausted, InvalidModelOutput, ModelError, ProviderAccountUnavailable, RateLimited, array_of, choice, conforms, object_schema, short_text
 from .reasoner_errors import QueryStopped
 from .telemetry import Profile, answer_execution, progress, stage
@@ -150,6 +151,13 @@ def local_plan(query, focus=None):
     text = query.casefold()
     ordinals = set(RECORDING_ORDINAL.findall(text))
     video = ORDINALS[next(iter(ordinals))] if len(ordinals) == 1 and not COMPARISON.search(query) else 0
+    if visual_clock_request(query):
+        clocks = requested_clocks(query)
+        if len(clocks) > 3:
+            return [dict(tool="clarify", part="none", seconds=0, span_seconds=0, video=0, query=query)]
+        video = ORDINALS[next(iter(ordinals))] if len(ordinals) == 1 else 0
+        return [dict(tool="temporal", part="clock", seconds=clock//US, span_seconds=0, video=video, query=query)
+                for clock in clocks]
     # A combined-runtime episode request is a plan, never a single clip duration.
     if re.search(r"\b(?:episode|chapter|long[- ]form|documentary|montage)\b", text) and (
             re.search(r"\b(?:combined|total|overall)\b.{0,24}\b(?:duration|runtime|length|minutes?)\b", text)
@@ -424,6 +432,8 @@ def investigation_rows(response, sid):
     """Adapt supported source-level visual findings, retaining their uncertainty and exact evidence."""
     if response.get("source") != sid:
         return []
+    from .reaction_verification import readable_visual_text
+
     result = []
     for clip in response.get("clips", []):
         if (clip.get("verdict") != "supported" or clip.get("basis") not in {"visible_state", "visible_change"}
@@ -436,7 +446,8 @@ def investigation_rows(response, sid):
         result.append(dict(id=key("investigation-finding", sid, clip["start"], clip["end"],
                                   [ref["id"] for ref in refs]), video_id=sid,
                            start=clip["start"], end=clip["end"], kind="sampled_frame_observation",
-                           answer=clip["answer"], evidence=refs, uncertainty=clip.get("uncertainty", "")))
+                           answer=readable_visual_text(clip["answer"]), evidence=refs,
+                           uncertainty=readable_visual_text(clip.get("uncertainty") or "")))
     return result
 
 
@@ -545,9 +556,26 @@ def occurrence_predicate(query):
                   query, count=1, flags=re.I).strip() or query
 
 
+def occurrence_anchor_times(times, matrix, scores, limit):
+    """Rank visual runs once each, leaving room to verify other intervals."""
+    norms = np.linalg.norm(matrix, axis=1)
+    similarity = np.einsum("ij,ij->i", matrix[:-1], matrix[1:]) / np.maximum(norms[:-1] * norms[1:], 1e-9)
+    runs = np.r_[0, np.cumsum((np.diff(times) > 2*US) | (similarity < .985))]
+    chosen, selected_runs = [], set()
+    for index in np.argsort(-scores, kind="stable"):
+        at = int(times[index])
+        if runs[index] in selected_runs or any(abs(at - previous) < 8*US for previous, _ in chosen):
+            continue
+        selected_runs.add(runs[index])
+        chosen.append((at, float(scores[index])))
+        if len(chosen) >= limit:
+            break
+    return chosen
+
+
 def visual_occurrence_rows(engine, sources, query, cancelled, budget, *, execution, focus, required):
     """CLIP-rank the predicate and verify it in a bounded pool of original frames."""
-    from .reaction_verification import verify_occurrence_frames
+    from .reaction_verification import readable_visual_text, verify_occurrence_frames
 
     rows, ranges = [], []
     if not required:
@@ -555,6 +583,7 @@ def visual_occurrence_rows(engine, sources, query, cancelled, budget, *, executi
     encoder = engine.encoder
     query_vector = encoder.text([occurrence_predicate(query)])[0]
     candidates = []
+    candidate_limit = min(8, execution.count * 2) if execution.count else 2
     with engine.store.connect() as db:
         for sid, source in sources.items():
             budget.check()
@@ -571,16 +600,10 @@ def visual_occurrence_rows(engine, sources, query, cancelled, budget, *, executi
                 continue
             matrix = np.stack([np.frombuffer(row["vector"], dtype=np.float16 if row["dtype"] == "f16"
                                             else np.float32).astype(np.float32) for row in frames])
-            scores = matrix @ query_vector
-            chosen = []
-            for index in np.argsort(-scores):
-                at = frames[int(index)]["time"]
-                if any(abs(at - previous) < 15*US for previous in chosen):
-                    continue
-                candidates.append((len(chosen), -float(scores[index]), sid, max(lo, at-4*US), min(hi, at+4*US)))
-                chosen.append(at)
-                if len(chosen) == 2:
-                    break
+            times = np.array([row["time"] for row in frames])
+            chosen = occurrence_anchor_times(times, matrix, matrix @ query_vector, candidate_limit)
+            for rank, (at, score) in enumerate(chosen):
+                candidates.append((rank, -score, sid, max(lo, at-4*US), min(hi, at+4*US)))
     for _, score, sid, start, end in sorted(candidates)[:8]:
         if cancelled.is_set() or not budget.remaining():
             break
@@ -591,7 +614,10 @@ def visual_occurrence_rows(engine, sources, query, cancelled, budget, *, executi
             continue
         ranges.append(dict(video_id=sid, start=start, end=end, score=round(-score, 4)))
         if row:
+            row["answer"] = readable_visual_text(row["answer"])
             rows.append(row)
+            if execution.count and sum(bool(item.get("occurrence_verified")) for item in rows) >= execution.count:
+                break
     return rows, ranges
 
 
@@ -1708,9 +1734,7 @@ def needs_comparison_sources(query, tool, source_count):
 
 
 def apply_visual_only(query, speech):
-    return speech and not re.search(
-        r"\b(?:visual only|without (?:the )?(?:audio|speech|transcripts?))\b",
-        query, re.I)
+    return speech and not (visual_only(query) or visual_clock_request(query) or visual_occurrence_count(query))
 
 
 def provider_plan(offline_plan, tool, visual_location, compare_regions, sources, make_plan,
@@ -1759,7 +1783,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
     parsed_clip = parse_clip_duration(query)
     clip_spec = None
     whole_requested = whole_recording_request(query)
-    if whole_requested or requested_interval(query):
+    if whole_requested or requested_clock(query) is not None or requested_interval(query) or visual_only(query):
         focus = None
     speech_requested = apply_visual_only(query, speech)
     progress("planning")
@@ -1870,7 +1894,8 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                         engine.settings.conversation_context_bytes,
                         [(sid, s["fingerprint"], s["context_version"]) for sid, s in sources.items()],
                         engine.settings.model_scope if available else "local", engine.settings.query_thinking,
-                        *(("recording-analysis-v2", frame_sources) if analysis or whole_requested else ()))
+                        *(("recording-analysis-v2", frame_sources) if analysis or whole_requested else ()),
+                        *(("precise-visual-v1",) if visual_clock_request(query) or visual_occurrence_count(query) else ()))
         if persist:
             with engine.store.connect() as db:
                 cached = db.execute("SELECT body FROM conversational_cache WHERE project=? AND key=?",
@@ -1933,12 +1958,14 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 failures.append(provider_failure(error, cancelled, "editorial_containment_repair"))
                 return None
 
-        execution = local_execution(query, tool, sources, focus)
+        clock_request = visual_clock_request(query)
+        execution = None if clock_request else local_execution(query, tool, sources, focus)
         if execution is None and tool == "episode_plan":
             execution = Execution("episode_plan", "episode_plan", tuple(sources), verification="episode")
         # Keep exact clock and paired-region routes. Structured planning can also improve
         # a visual lookup; it must not replace an explicit local source window.
         structured_candidate = (not whole_requested and not compare_regions and plan[0]["part"] not in {"clock", "range"}
+                                and not (execution and execution.distinct and execution.tool == "occurrences")
                                 and tool not in {"stories", "reactions", "acoustic_event"}
                                 and (execution is not None or tool in {"discovery", "cross_comparison",
                                     "visual_comparison", "progression", "search"}))
@@ -2017,11 +2044,20 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
         occurrence_requirements = ()
         if available and tool == "occurrences" and "speech" not in execution.required:
             from .reaction_verification import predicate_requirements
+            from .setup_profile import read, verified
 
-            try:
-                occurrence_requirements = predicate_requirements(query, invoke)
-            except (ConfigurationError, ModelError, QueryStopped) as error:
-                failures.append(provider_failure(error, cancelled, "predicate_requirements"))
+            if execution.distinct and not verified(read(engine.store), engine.settings):
+                failures.append(dict(phase="visual_verification", reason="vision_unverified"))
+            else:
+                try:
+                    if execution.distinct:
+                        for source in sources.values():
+                            engine.reasoner.authorize(source, {"context", "frames"})
+                    occurrence_requirements = predicate_requirements(query, invoke)
+                except ConfigurationError:
+                    failures.append(dict(phase="visual_verification", reason="frame_authorization"))
+                except (ModelError, QueryStopped) as error:
+                    failures.append(provider_failure(error, cancelled, "predicate_requirements"))
 
         scope_limited = execution and (execution.timing.get("range") or execution.timing.get("relative"))
 
@@ -2050,8 +2086,14 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 raw.extend(rows)
                 ranges.extend(interval for interval in chosen if interval not in ranges)
                 used_tools.append(command["tool"])
+        precise_clock = tool == "temporal" and plan[0]["part"] == "clock" and visual_clock_request(query)
+        saved_clock_frames = False
+        clock_incomplete = False
         try:
-            collect(plan[:2])
+            if precise_clock:
+                used_tools.extend(op["tool"] for op in plan)
+            else:
+                collect(plan[:2])
         except QueryStopped:
             notice = "The query deadline left some evidence unread."
         if thematic and available and use_cloud_speech and not (execution and execution.timing) and budget.remaining() > 5:
@@ -2199,7 +2241,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             if rows and not scope_limited and re.search(r"\b(?:strategy|technique|advice|instructions?|method|(?:what|how) .*suggest)\b",
                                   query, re.I):
                 rows = original_dialogue(engine.store, sources, rows, query) or rows
-        clock_visual = clock_regions and clock_description
+        clock_visual = clock_regions and (precise_clock or clock_description)
         if clock_visual:
             rows = [row for row in rows if any(ref["kind"] == "frame" for ref in row["evidence"])]
         if tool == "temporal" and not compare_regions and not clock_visual and focus_terms and not focus:
@@ -2248,7 +2290,8 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             notice = "Acoustic-event verification is unavailable. Transcript mentions do not establish audible events."
             rows = []
         elif tool == "clarify":
-            answer = ("The requested source is outside the selected scope." if execution and execution.disposition == "scope_conflict" else
+            answer = ("Choose up to three timestamps to inspect together." if clock_request and len(requested_clocks(query)) > 3 else
+                      "The requested source is outside the selected scope." if execution and execution.disposition == "scope_conflict" else
                       "The requested count, durations or time bounds conflict." if execution and execution.disposition == "infeasible" else
                       notice if execution and "excluded from the current request" in notice else
                       "Select at least two recordings for this request." if needs_more_sources else
@@ -2275,22 +2318,27 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 interval = item["video_id"], item["start"], item["end"]
                 distinct.setdefault(interval, item)
             selected = sorted(distinct.values(), key=lambda row: (list(sources).index(row["video_id"]), row["start"]))
+            if execution.count:
+                selected = selected[:execution.count]
+            occurrences_found = len(selected)
             if selected:
                 if not spoken:
                     mode = provider_mode
                 lines = []
-                for row in selected:
+                for index, row in enumerate(selected, 1):
                     source = sources[row["video_id"]]
                     seconds = row["start"] / US
                     stamp = (f"{int(seconds // 60)}:{seconds % 60:04.1f}"
                              if seconds >= 60 else f"{seconds:.1f}s")
-                    lines.append(f"**{Path(source['path']).name} · {stamp}** · {row['answer']}")
+                    row["label"] = str(index)
+                    lines.append(f"**{Path(source['path']).name} · {stamp}** · {row['answer']} [{index}]")
                 answer = ("Indexed speech matches:" if spoken else "Confirmed visual occurrences in the bounded search:")
                 answer += "\n\n" + "\n\n".join(lines)
             else:
                 answer = ("No matching speech excerpt was found." if spoken else
                           "No matching visual occurrence was confirmed in the bounded candidate search.")
-            partial = [row for row in rows if row.get("occurrence_verified") is False][:2]
+            has_shortfall = not execution.count or occurrences_found < execution.count
+            partial = [row for row in rows if row.get("occurrence_verified") is False][:2] if has_shortfall else []
             if partial:
                 mode = provider_mode
                 answer += "\n\nPartial visual observations:\n" + "\n".join(
@@ -2307,6 +2355,8 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 notice = (f"Original-frame verification considered {len(ranges)} shortlisted intervals. "
                           "Other intervals may contain additional occurrences."
                           if available else "Original-frame verification is unavailable in the selected scope.")
+            if execution.count and occurrences_found < execution.count:
+                answer = f"Verified {occurrences_found} of {execution.count} requested distinct moments.\n\n" + answer
             rows = []
         elif tool == "events":
             desired = min(20, execution.count or execution.count_min or min(5, execution.count_max or 5))
@@ -2419,6 +2469,73 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     episode_diagnostics["shortfall"].replace("_", " ") + ".")))
             editorial_review = (editorial_review or review_counts(prepared, concepts, rejected, selected)) | {
                 "sequence": episode_diagnostics}
+            rows = []
+        elif precise_clock and len(overview_sources) != 1:
+            answer, selected, rows = "Choose one recording for these timestamped views.", [], []
+            tool = "clarify"
+        elif precise_clock:
+            from .media import assert_original
+            from .reaction_verification import inspect_clock_points
+            from .setup_profile import read, verified
+            from .store import save_frames
+
+            typed_plan = replace(typed_plan, channels=("original_frames",), verification="original_frame")
+            source = next(iter(overview_sources.values()))
+            points = [op["seconds"] * US for op in plan]
+            can_inspect = available
+            visual_limit = ("Visual reasoning is off for this request." if not cloud_requested
+                            else "The configured provider or sharing settings are unavailable for this scope.")
+            if can_inspect and not verified(read(engine.store), engine.settings):
+                failures.append(dict(phase="visual_verification", reason="vision_unverified"))
+                can_inspect = False
+                visual_limit = "The configured model's image capability has not been verified."
+            if can_inspect:
+                try:
+                    engine.reasoner.authorize(source, {"context", "frames"})
+                except ConfigurationError:
+                    failures.append(dict(phase="visual_verification", reason="frame_authorization"))
+                    can_inspect = False
+                    visual_limit = "Sharing permissions do not allow sending these frames."
+            progress("frames")
+            before = len(profile.calls)
+            selected, originals, comparison, error = inspect_clock_points(
+                engine.store, engine.reasoner, source, points, query, budget, infer=can_inspect)
+            if cancelled.is_set():
+                from .conversations import TurnChanged
+                raise TurnChanged("The request was cancelled before saving the turn.")
+            attempts += len(profile.calls) - before
+            if error:
+                failures.append(provider_failure(error, cancelled, "visual_verification"))
+            if persist and originals:
+                with engine.store.connect() as db:
+                    assert_original(source)
+                    save_frames(db, source, originals)
+                saved_clock_frames = True
+            lines = []
+            for index, row in enumerate(selected, 1):
+                target, actual = row["requested_at"], row["start"]
+                stamp = overview_time(actual) + f".{actual % US // 1000:03}"
+                requested = (f" (requested {overview_time(target)})" if target != actual else "")
+                if row["indexed_substitute"] and row["kind"] == "sampled_frame_observation":
+                    requested += " (nearby indexed frame)"
+                row["label"] = str(index)
+                lines.append(f"**{stamp}**{requested} · {row['answer']} [{index}]")
+            missing = [overview_time(point) for point in points
+                       if not any(row["requested_at"] == point for row in selected)]
+            if missing:
+                lines.append("No nearby frame was recoverable for " + ", ".join(missing) + ".")
+            if not can_inspect:
+                lines.append(visual_limit + " Any cited images are previews.")
+            elif error:
+                lines.append("The visual analysis could not be completed. Any cited images are previews.")
+            elif len(points) > 1 and not comparison:
+                lines.append("The available views do not establish a complete comparison.")
+            if any(row["kind"] == "sampled_frame_observation" for row in selected):
+                mode = provider_mode
+            answer = "\n\n".join(([comparison] if comparison else []) + lines)
+            ranges = [dict(video_id=source["id"], start=row["start"], end=row["end"]) for row in selected]
+            clock_incomplete = bool(missing or len(points) > 1 and not comparison
+                                    or any(row["kind"] == "frame_candidate" for row in selected))
             rows = []
         elif compare_regions and clock_visual and available and len(overview_sources) == 1:
             from .reaction_verification import describe_clock_frame
@@ -3237,6 +3354,13 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             ranking = ranking | {"returned": len(selected)}
         cited = selected + ([aliases[ref] for claim in claims for ref in claim["refs"]] if claims else [])
         progress("validation")
+        if saved_clock_frames:
+            # Query frames were committed without index flags after the initial read snapshot.
+            snapshot = stack.enter_context(engine.store.connect())
+            snapshot.execute("BEGIN")
+            if scope_snapshot(snapshot, project, ids) != starting_scope:
+                from .conversations import TurnChanged
+                raise TurnChanged("The selected recording scope changed while inspecting the timestamp.")
         validate = check_result(cited, list(overview_sources) if full_scope else [],
                                 attempts > 0 or mode == provider_mode, focus)
         if ranking:
@@ -3274,7 +3398,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 answer = " ".join(limitations) + "\n\n" + answer
         if compare_progression and selected and not progression_complete:
             outcome = "partial"
-        if selected and (tool == "occurrences" or
+        if selected and (tool == "occurrences" and (not execution.count or occurrences_found < execution.count) or
                          tool == "sequence" and {row["sequence_phase"] for row in selected} != {"Before", "During", "After"}
                          or tool == "episode_plan" and not editorial_complete
                          or tool == "events" and (mode != provider_mode or events_found < desired
@@ -3299,6 +3423,10 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             outcome = "partial"
         if clock_visual and selected and all(row["kind"] != "sampled_frame_observation" for row in selected):
             outcome = "partial"
+        if tool == "occurrences" and not selected:
+            outcome = "insufficient_evidence"
+        if precise_clock and tool != "clarify" and clock_incomplete:
+            outcome = "partial" if selected else "insufficient_evidence"
         if selected and (all(row["kind"] == "screen_text" for row in selected) or
                          tool == "visual_comparison" and any(row["kind"] == "screen_text" for row in selected)):
             outcome = "partial"

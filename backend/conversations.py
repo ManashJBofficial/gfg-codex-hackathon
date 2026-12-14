@@ -58,6 +58,8 @@ class HybridUnavailable(RuntimeError):
             "http_402": "The provider reports insufficient balance.",
             "http_404": "The provider endpoint or configured model was not found.",
             "authorization": "Sharing permissions do not cover this request.",
+            "frame_authorization": "Sharing permissions do not allow sending frames for this request.",
+            "vision_unverified": "Verify the configured model's image capability in Settings before visual analysis.",
             "local_mode": "Cloud reasoning is disabled.",
             "provider_configuration": "There is no active cloud provider.",
             "provider_timeout": "The provider timed out.",
@@ -586,7 +588,7 @@ class Conversations:
     def _send(self, project, conversation, text, anchor, cancelled, cloud, require_ready, request_key, streaming, strict_cloud):
         from .conversational import FOLLOWUP, UNRESOLVED_SUBJECT, converse
         from .conversation_context import whole_recording_request
-        from .intent import requested_interval
+        from .intent import requested_clock, requested_interval, visual_only
         from .production_planning import global_event_request
 
         with self.store.connect() as db:
@@ -617,7 +619,8 @@ class Conversations:
             focused = bool(point or FOCUSED.search(text))
             implicit_direction = not anchor and ordinal is None and bool(IMPLICIT_DIRECTION.search(text))
             pronoun = UNRESOLVED_SUBJECT.search(text)
-            reset_scope = whole_recording_request(text) or bool(requested_interval(text))
+            reset_scope = (whole_recording_request(text) or requested_clock(text) is not None
+                           or requested_interval(text) is not None or visual_only(text))
             if reset_scope:
                 focus = None
                 focused = implicit_direction = False

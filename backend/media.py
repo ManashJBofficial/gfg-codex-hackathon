@@ -188,6 +188,28 @@ def timed_packet(asset, stream, start, end, targets, *, decoder_profile=None):
     return list({frame.id: frame for frame in selected}.values())
 
 
+def frame_at_clock(source, at, check):
+    """Find the original frame whose presentation covers the requested time."""
+    from .store import db_asset
+
+    assert_original(source)
+    asset = db_asset(source)
+    chosen = None
+    with closing(frames(asset, at, min(asset.duration, at + US), source["video_stream"],
+                        threads=2, include_preroll=True)) as decoded:
+        for time, frame in decoded:
+            check()
+            if time <= at or chosen is None:
+                chosen = time, frame
+            if time >= at:
+                break
+        if chosen is not None:
+            result = frame_record(asset, *chosen)
+            assert_original(source)
+            return result
+    return None
+
+
 @lru_cache(maxsize=256)
 def render_for_model(jpeg, pixels=448):
     from PIL import Image
