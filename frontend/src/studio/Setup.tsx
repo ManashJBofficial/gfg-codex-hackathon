@@ -261,7 +261,7 @@ export function Setup({ state, error, retry, close, changed, reopening }: {
           {step === 0 && <p className="studio-muted">Search your recordings, ask questions, and jump to the evidence. Local search works without a provider. Hybrid reasoning can synthesize indexed context with your permission.</p>}
           {step === 1 && <Diagnostics />}
           {step === 2 && <ProviderSetup state={state} changed={changed} onConnected={() => void go(3, false, 'auto')} />}
-          {step === 3 && <dl className="setup-checks">
+          {step === 3 && <dl className="setup-checks setup-completion-summary">
             <div><dt>Default chat mode</dt><dd>{state.default_cloud ? 'Hybrid reasoning' : 'Local search'}</dd></div>
             {state.provider.verified && !state.provider.restart_required && <div><dt>Active model</dt><dd>{state.provider.active_model}</dd></div>}
           </dl>}

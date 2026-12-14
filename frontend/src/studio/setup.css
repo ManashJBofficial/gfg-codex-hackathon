@@ -29,6 +29,7 @@
 .setup-checks > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 20px; padding: 10px 0;
   border-bottom: 1px solid var(--line); }
 .setup-checks dd { margin: 0; color: var(--muted); }
+.setup-completion-summary > div:last-child { border-bottom: 0; }
 .setup-config { padding: 10px; max-width: min(580px, 80vw); overflow: auto; border: 1px solid var(--line); }
 .setup-mcp-recordings { display: grid; gap: 6px; max-height: 150px; overflow: auto; }
 @media (max-width: 570px) {
