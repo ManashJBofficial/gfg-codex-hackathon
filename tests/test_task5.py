@@ -322,7 +322,7 @@ class Task5Tests(unittest.TestCase):
             self.assertEqual(begun.status_code, 201, begun.text)
             first_turn = begun.json()
             self.assertEqual(first_turn["assistant"]["ranges"], [dict(video_id=first, start=0, end=duration//5)])
-            self.assertTrue(first_turn["assistant"]["citations"])
+            self.assertTrue(first_turn["assistant"]["citations"], begun.text)
             anchor = {"turn": first_turn["turn"], "index": 0}
             whole = client.post(url, json={"text": "Analyze the video from the start to the finish and explain how they progressed.",
                                           "anchor": anchor, "cloud": False})
@@ -338,7 +338,7 @@ class Task5Tests(unittest.TestCase):
                 self.assertEqual(scoped.status_code, 201, scoped.text)
                 answer = scoped.json()["assistant"]
                 self.assertEqual(answer["ranges"], [dict(video_id=first, start=start, end=end)])
-                self.assertTrue(answer["citations"])
+                self.assertTrue(answer["citations"], scoped.text)
                 self.assertTrue(all(start <= row["start"] < row["end"] <= end for row in answer["citations"]))
                 self.assertIn(expected_ref, {ref["id"] for row in answer["citations"] for ref in row["evidence"]})
             next_line = client.post(url, json={"text": "What did they say after that?", "anchor": anchor, "cloud": False})
@@ -348,6 +348,21 @@ class Task5Tests(unittest.TestCase):
             self.assertTrue(followup["citations"])
             self.assertTrue(all(row["start"] >= first_turn["assistant"]["citations"][0]["end"]
                                 for row in followup["citations"]))
+            for subject, should_cite in (("the pump", True), ("giraffes", False)):
+                with self.subTest(subject=subject):
+                    result = client.post(url, json={
+                        "text": f"Summarize what happened with {subject} between 0:02 and 0:04.",
+                        "cloud": False,
+                    })
+                    self.assertEqual(result.status_code, 201, result.text)
+                    turn = result.json()
+                    self.assertEqual(turn["assistant"]["ranges"], [dict(video_id=first, start=2*US, end=4*US)])
+                    refs = {ref["id"] for row in turn["assistant"]["citations"] for ref in row["evidence"]}
+                    if should_cite:
+                        self.assertIn("within-range", refs, result.text)
+                    else:
+                        self.assertFalse(refs, result.text)
+                        self.assertEqual(turn["contract"]["outcome"], "insufficient_evidence")
 
     def test_speech_packet_keeps_repeat_and_track_evidence(self):
         from backend.conversation_context import original_dialogue

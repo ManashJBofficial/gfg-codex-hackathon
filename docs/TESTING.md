@@ -272,6 +272,21 @@ requests retain timing, phase, scope, and token metadata under
 `pending_request.failure_diagnostics` while pending. The metadata excludes
 prompts, transcripts, images, and provider credentials.
 
+**Recorded results (December 14, 2026).** The five focused temporal relevance
+and neighboring tests passed in **16.383 s**. A trace reproduced the original
+empty citation list in a ready synthetic workspace. The transcript passed
+playability validation, then the relevance filter discarded it because
+“analyze” and “only” were treated as evidence topics. The regression now
+checks a supported and an unsupported subject within the same interval.
+
+The deadline diagnostics and catalog compatibility run passed **11 tests in
+25.916 s**. Read-only comparison of the saved live turns established the same
+question, recording scope, and speech setting. The failed request retained
+only its error message, so the original timeout cause could not be
+established. Commit `14ae923` added failure diagnostics, and the mocked
+fresh-versus-existing comparison produced identical provider packets. Neither
+offline run made paid provider requests or reindexed existing recordings.
+
 ```powershell
 npm --prefix .\frontend run build
 $env:PYTHONPATH = (Resolve-Path .\tests).Path

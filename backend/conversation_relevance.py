@@ -25,6 +25,11 @@ QUERY_ACTIONS = salient_words(" ".join(set(ACTION_WORDS) | ACTIONS | set(PAST)
 TIME_SCOPE = salient_words("at around near before after first last final beginning starting opening "
                            "ending end start middle halfway part portion interval seconds minutes hours "
                            "tell give few couple toward towards about description describe occur")
+TEMPORAL_SUMMARY_COMMAND = re.compile(
+    r"^\s*(?:please\s+)?(?:analy[sz]e|summari[sz]e|recap|break down|"
+    r"(?:give|provide)(?: me| us)?\s+(?:an?|the)\s+(?:(?:brief|short|quick|detailed)\s+)?"
+    r"(?:summary|overview|recap|analysis)(?: of)?)\b"
+    r"(?:\s+(?:only|just)\b)?", re.I)
 COUNT_WORDS = dict(one=1, two=2, three=3, four=4, five=5, six=6, seven=7, eight=8,
                    nine=9, ten=10, eleven=11, twelve=12, fifteen=15, twenty=20)
 
@@ -52,6 +57,13 @@ def topics(query):
 def question_topics(query, *, prefer_subjects=False):
     terms = {word for word in topics(query) - TIME_SCOPE if not word.isdecimal()}
     return (terms - QUERY_ACTIONS or terms) if prefer_subjects else terms
+
+
+def temporal_topics(query, *, explicit_range=False):
+    """Separate a request to summarize an interval from the subjects named inside it."""
+    subject = TEMPORAL_SUMMARY_COMMAND.sub("", query)
+    terms = question_topics(subject, prefer_subjects=True)
+    return terms - {"between"} if explicit_range else terms
 
 
 def relevant(row, terms, *, spoken=False):

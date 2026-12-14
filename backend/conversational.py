@@ -16,7 +16,8 @@ from .conversation_context import (BROAD, PHASES, PROGRESSION, SIGNIFICANT, SPEE
                                    overview_time, recording_analysis, saved_context,
                                    whole_recording_request, whole_records)
 from .conversation_relevance import (AUDIO_ONLY, COUNT_WORDS, REACTIONS, global_stories, reaction_records, relevant,
-                                     question_topics, requested_count, select_stories, story_records, visual_reaction_query)
+                                     question_topics, requested_count, select_stories, story_records, temporal_topics,
+                                     visual_reaction_query)
 from .conversation_knowledge import KNOWLEDGE_VERSION, editorial_selection, knowledge_context, playback_segments, row_identity, with_phase
 from .deadline import Budget
 from .evidence import evidence_record
@@ -793,7 +794,9 @@ def tool_records(engine, project, command, sources, speech, focus, cancelled, bu
             bounds = source_range(command, sources[sid], focus)
             if bounds and bounds[0] < bounds[1]:
                 ranges.append(dict(video_id=sid, start=bounds[0], end=bounds[1]))
-                scoped_detail = speech and command["part"] != "clock" and SPEECH.search(query) and not command.get("slice_words")
+                scoped_detail = (speech and command["part"] != "clock" and SPEECH.search(query)
+                                 and not command.get("slice_words")
+                                 and temporal_topics(query, explicit_range=command["part"] == "range"))
                 nearby_speech = speech and command["part"] == "clock" and bool(clock_direction(query))
                 bounded_region = command["part"] in {"range", "beginning", "middle", "ending"}
                 records = temporal_records(engine.store, sources[sid], bounds, speech,
@@ -2001,7 +2004,8 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             plan = [dict(tool="clarify", query=query, part="none", seconds=0, span_seconds=0, video=0)]
         tool = plan[0]["tool"]
         compare_regions = len(plan) == 2 and tool == "temporal"
-        focus_terms = question_topics(query, prefer_subjects=tool in {"search", "temporal", "occurrences"})
+        focus_terms = (temporal_topics(query, explicit_range=plan[0]["part"] == "range") if tool == "temporal"
+                       else question_topics(query, prefer_subjects=tool in {"search", "occurrences"}))
         if tool in {"search", "occurrences"}:
             names = [normalized_claim(term) for term in re.findall(
                 r"\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})+\b", query)]
