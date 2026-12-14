@@ -64,6 +64,15 @@ class Task5Tests(unittest.TestCase):
             sleep(.04)
         self.fail("Synthetic video failed to complete its local stages.")
 
+    def prepare_chat_sources(self, engine, client, *ids):
+        # Fixture writes invalidate knowledge after visual and audio indexing has settled.
+        for sid in ids:
+            engine.project_knowledge.prepare_source(sid)
+            response = client.get(f"/api/sources/{sid}")
+            self.assertEqual(response.status_code, 200, response.text)
+            readiness = response.json()["readiness"]["conversation"]
+            self.assertTrue(readiness["ready"], f"Fixture source {sid} is not ready: {readiness['blockers']}")
+
     def test_discovery_workspace_readiness_provenance_and_preview_ranges(self):
         from backend.conversations import conversation_row, coverage_snapshot, normalized_citation
         from backend.evidence import evidence_record
@@ -175,9 +184,8 @@ class Task5Tests(unittest.TestCase):
             project, _, first, _, _, _ = self.populate(engine, client)
             with engine.store.connect() as db:
                 db.execute("DELETE FROM observation WHERE source=?", (first,))
-            engine.project_knowledge.prepare_source(first)
+            self.prepare_chat_sources(engine, client, first)
             route = f"/api/projects/{project}/discovery/workspace"
-            self.assertTrue(client.get(f"/api/sources/{first}").json()["readiness"]["conversation"]["ready"])
             result = client.get(route, params={"video_id": first}).json()
             self.assertEqual(result["items"], [])
             self.assertTrue(result["indexed_frames"])
@@ -200,7 +208,7 @@ class Task5Tests(unittest.TestCase):
                 db.execute("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)",
                            (first + "-middle-speech", first, 1, 2*US, 3*US, text, "{}"))
                 add_text(db, "transcript", first, first + "-middle-speech", 2*US, 3*US, text)
-            engine.project_knowledge.prepare_source(first)
+            self.prepare_chat_sources(engine, client, first)
             route = f"/api/projects/{project}/ask"
             question = {"query": "What is happening in this recording? Give me a brief overview with relevant timestamps.",
                         "scope": "video", "video_ids": [first], "cloud": False, "read_only": True}
@@ -242,10 +250,15 @@ class Task5Tests(unittest.TestCase):
             project, _, first, _, _, _ = self.populate(engine, client)
             with engine.store.connect() as db:
                 db.execute("DELETE FROM observation WHERE source=?", (first,))
-                db.executemany("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)", [
-                    ("transition", first, 1, 2*US, 3*US, "We move the monitor next to the panel to check the signal.", "{}"),
-                    ("short-fragment", first, 1, 3*US, 4*US, "Okay, there we go.", "{}"),
-                ])
+                db.execute("DELETE FROM search WHERE source=? AND kind='observation'", (first,))
+                for evidence_id, start, end, text in (
+                    ("transition", 2*US, 3*US, "We move the monitor next to the panel to check the signal."),
+                    ("short-fragment", 3*US, 4*US, "Okay, there we go."),
+                ):
+                    db.execute("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)",
+                               (evidence_id, first, 1, start, end, text, "{}"))
+                    add_text(db, "transcript", first, evidence_id, start, end, text)
+            self.prepare_chat_sources(engine, client, first)
             sample_calls = []
             packet_rows = []
 
@@ -286,20 +299,24 @@ class Task5Tests(unittest.TestCase):
             self.assertEqual(len(sample_calls), 1)
 
     def test_conversation_time_scope_keeps_explicit_ranges_and_real_followups(self):
-        from backend.conversational import converse
-
         settings = replace(self.settings("conversation-time-scope"), cloud_enabled=False, api_key="", decode_backend="cpu")
         with self.dashboard(settings) as (engine, client):
             project, _, first, _, _, _ = self.populate(engine, client)
             duration = engine.store.source(first)["duration"]
             with engine.store.connect() as db:
-                db.executemany("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)", [
-                    ("within-range", first, 1, 2*US, 3*US, "The crew sets the controls before restarting the pump.", "{}"),
-                    ("range-overlap", first, 1, 3*US, 5*US, "The crew records readings during the pump trial.", "{}"),
-                    ("ending-line", first, 1, 5*US, 6*US, "We will log the final result and close the valve.", "{}"),
-                ])
+                for evidence_id, start, end, text in (
+                    ("within-range", 2*US, 3*US, "The crew sets the controls before restarting the pump."),
+                    ("range-overlap", 3*US, 5*US, "The crew records readings during the pump trial."),
+                    ("ending-line", 5*US, duration, "We will log the final result and close the valve."),
+                ):
+                    db.execute("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)",
+                               (evidence_id, first, 1, start, end, text, "{}"))
+                    add_text(db, "transcript", first, evidence_id, start, end, text)
+            self.prepare_chat_sources(engine, client, first)
             root = f"/api/projects/{project}/conversations"
-            session = client.post(root, json={"name": "Timeline", "scope": "video", "video_ids": [first]}).json()["id"]
+            created = client.post(root, json={"name": "Timeline", "scope": "video", "video_ids": [first]})
+            self.assertEqual(created.status_code, 201, created.text)
+            session = created.json()["id"]
             url = f"{root}/{session}/messages"
             begun = client.post(url, json={"text": "Analyze only the beginning of this recording.", "cloud": False})
             self.assertEqual(begun.status_code, 201, begun.text)
@@ -314,13 +331,16 @@ class Task5Tests(unittest.TestCase):
             self.assertEqual(assistant["ranges"], [dict(video_id=first, start=0, end=duration)])
             self.assertEqual({((row["start"] + row["end"]) * 3 // 2) // duration for row in assistant["citations"]},
                              {0, 1, 2})
-            for question, start, end in [
-                    ("Analyze only the ending of this recording.", duration-duration//5, duration),
-                    ("Summarize what happened between 0:02 and 0:04.", 2*US, 4*US)]:
-                answer = converse(engine, project, [first], question, True, False, Event(), persist=False)
+            for question, start, end, expected_ref in [
+                    ("Analyze only the ending of this recording.", duration-duration//5, duration, "ending-line"),
+                    ("Summarize what happened between 0:02 and 0:04.", 2*US, 4*US, "within-range")]:
+                scoped = client.post(url, json={"text": question, "cloud": False, "anchor": anchor})
+                self.assertEqual(scoped.status_code, 201, scoped.text)
+                answer = scoped.json()["assistant"]
                 self.assertEqual(answer["ranges"], [dict(video_id=first, start=start, end=end)])
-                self.assertTrue(answer["findings"])
-                self.assertTrue(all(start <= row["start"] < row["end"] <= end for row in answer["findings"]))
+                self.assertTrue(answer["citations"])
+                self.assertTrue(all(start <= row["start"] < row["end"] <= end for row in answer["citations"]))
+                self.assertIn(expected_ref, {ref["id"] for row in answer["citations"] for ref in row["evidence"]})
             next_line = client.post(url, json={"text": "What did they say after that?", "anchor": anchor, "cloud": False})
             self.assertEqual(next_line.status_code, 201, next_line.text)
             followup = next_line.json()["assistant"]
@@ -807,6 +827,7 @@ class Task5Tests(unittest.TestCase):
             transcript(db, first, 0, "We plan to install beacon BX-17.")
             transcript(db, first, 4, "We need to repair panel PX-22.")
             transcript(db, second, 0, "The private passphrase is jasmine cactus.")
+        self.prepare_chat_sources(engine, client, first, second, other)
         ready = client.get(route + "/context")
         self.assertEqual(ready.status_code, 200, ready.text)
         self.assertTrue(any(link["state"] == "supported" for link in ready.json()["relationships"]))
