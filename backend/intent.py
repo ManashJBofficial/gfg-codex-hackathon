@@ -33,19 +33,33 @@ def interpret(question, transitions, speech):
     return Intent("scene")
 
 
+def clock_microseconds(clock):
+    units = [int(part) for part in clock.split(":")]
+    if any(unit >= 60 for unit in units[1:]):
+        raise ValueError("A clock reference must use valid MM:SS or HH:MM:SS.")
+    seconds = 0
+    for unit in units:
+        seconds = seconds * 60 + unit
+    return seconds * US
+
+
 def requested_clocks(question):
     clocks = re.findall(r"\b(?:at|around|near|about|approximately|timestamp|versus|vs\.?|and|with)\s+(?:(?:about|approximately)\s+)?"
                         r"(\d{1,3}:\d{2}(?::\d{2})?)\b", question.casefold())
-    result = []
-    for clock in clocks:
-        units = [int(part) for part in clock.split(":")]
-        if any(unit >= 60 for unit in units[1:]):
-            raise ValueError("A clock reference must use valid MM:SS or HH:MM:SS.")
-        seconds = 0
-        for unit in units:
-            seconds = seconds * 60 + unit
-        result.append(seconds * US)
-    return list(dict.fromkeys(result))
+    return list(dict.fromkeys(clock_microseconds(clock) for clock in clocks))
+
+
+def requested_interval(question):
+    clock = r"\d{1,3}:\d{2}(?::\d{2})?"
+    match = re.search(rf"\b(?:from\s+({clock})\s+to\s+({clock})|"
+                      rf"between\s+({clock})\s+and\s+({clock})|({clock})\s*[-–—]\s*({clock}))\b",
+                      question, re.I)
+    if not match:
+        return None
+    start, end = (clock_microseconds(value) for value in match.groups() if value is not None)
+    if end <= start:
+        raise ValueError("A time range needs an ending timestamp after its starting timestamp.")
+    return start, end
 
 
 def requested_clock(question):

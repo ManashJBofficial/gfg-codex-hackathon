@@ -7,7 +7,7 @@ from .clip_duration import ClipDuration, parse_clip_duration
 OPERATORS = frozenset(("temporal", "search", "speech", "overview", "progression", "relationships",
                       "discovery", "stories", "reactions", "visual_comparison", "cross_comparison",
                       "clarify", "acoustic_event", "events", "episode_plan", "sequence", "occurrences"))
-PERIODS = frozenset(("none", "beginning", "middle", "ending", "before", "after", "clock"))
+PERIODS = frozenset(("none", "beginning", "middle", "ending", "before", "after", "clock", "range"))
 PRIMARY = {
     "speech": ("transcript_fts", "transcript_dense"),
     "visual_comparison": ("ocr", "visual", "observations", "events"),
@@ -47,7 +47,7 @@ class Operation:
             not isinstance(t, str) or not t.strip() for t in targets
         ):
             return None
-        if tool == "temporal" and part == "none":
+        if tool == "temporal" and (part == "none" or part == "range" and not values[1]):
             return None
         if tool != "temporal" and part != "none":
             return None

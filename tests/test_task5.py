@@ -224,7 +224,7 @@ class Task5Tests(unittest.TestCase):
             self.assertNotIn(text, visuals["answer"])
 
     def test_detailed_overview_samples_indexes_only_with_verified_frame_consent(self):
-        from backend.conversational import converse, format_claims, local_plan
+        from backend.conversational import converse, format_claims, local_plan, supports_recording_boundary
 
         question = "Analyze this recording in detail, including what people discuss and the main activities."
         self.assertEqual(local_plan(question)[0]["tool"], "overview")
@@ -234,33 +234,100 @@ class Task5Tests(unittest.TestCase):
              {"type": "fact", "text": "In test.mp4, a red field fills the frame.", "refs": ["E1"]}],
             {"E1": {"start": US}, "E2": {"start": 3*US}}, timeline=True, source_name="test.mp4")
         self.assertEqual(formatted, "- **0:01** A red field fills the frame. [1]\n- **0:03** The lamp dims. [2]")
+        closing = {"text": "The recording ends with the lamp dimming.", "refs": ["E1"]}
+        self.assertFalse(supports_recording_boundary(closing,
+            {"E1": {"video_id": "test", "start": 450*US, "end": 460*US}}, {"test": {"duration": 4200*US}}))
         settings = replace(self.settings("analysis-visual"), decode_backend="cpu", query_seconds=12)
         with self.dashboard(settings) as (engine, client):
             project, _, first, _, _, _ = self.populate(engine, client)
             with engine.store.connect() as db:
                 db.execute("DELETE FROM observation WHERE source=?", (first,))
+                db.executemany("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)", [
+                    ("transition", first, 1, 2*US, 3*US, "We move the monitor next to the panel to check the signal.", "{}"),
+                    ("short-fragment", first, 1, 3*US, 4*US, "Okay, there we go.", "{}"),
+                ])
             sample_calls = []
+            packet_rows = []
 
             def provider(source, prompt, schema, images=(), *, kind, **kwargs):
                 if kind == "overview_frame_review":
                     images = list(images)
                     self.assertEqual(source["id"], first)
                     self.assertFalse(kwargs.get("transcript"))
-                    sample_calls.append([frame.id for _, frame in images])
+                    sample_calls.append([frame.at for _, frame in images])
                     return {alias: "The frame shows a red field." for alias, _ in images}
                 return {"claims": [], "uncertainty": "", "more": []}
 
             engine.reasoner.infer.side_effect = provider
             engine.store.set_workspace_cloud_consent(engine.settings, {"context", "frames", "transcripts"})
+            duration = engine.store.source(first)["duration"]
+            question = ("Analyze this recording from beginning to end. Identify five distinct activities, explain how "
+                        "they progressed, and provide supporting timestamps using both visual and speech evidence where available.")
+            prior = {"video_id": first, "start": 0, "end": US, "text": "Prior excerpt"}
             with patch("backend.setup_profile.verified", return_value=True):
-                answer = converse(engine, project, [first], question, True, True, Event(), persist=False)
-                self.assertEqual(answer["tools"], ["overview"])
+                answer = converse(engine, project, [first], question, True, True, Event(), focus=prior, persist=False,
+                                  observe_retrieval=lambda stage, rows: packet_rows.extend(rows) if stage == "packet" else None)
+                self.assertEqual(answer["tools"], ["progression"])
+                self.assertEqual(answer["ranges"], [dict(video_id=first, start=0, end=duration)])
                 self.assertIn("indexed_frames", answer["evidence_plan"]["channels"])
+                self.assertEqual(answer["outcome"], "partial")
+                self.assertIn("5 distinct activities", answer["answer"])
+                self.assertEqual(answer["evidence_plan"]["scope_coverage"]["requested_activity_count"], 5)
+                self.assertEqual(answer["evidence_plan"]["scope_coverage"]["sources"][first]["retrieved_phases"],
+                                 ["Beginning", "Middle", "Ending"])
                 self.assertEqual(len(sample_calls), 1)
-                self.assertEqual(len(sample_calls[0]), 3)
+                self.assertEqual({at * 3 // duration for at in sample_calls[0]}, {0, 1, 2})
+                for kind in ("transcript", "frame"):
+                    phases = {row["phase"] for row in packet_rows if any(ref["kind"] == kind for ref in row["evidence"])}
+                    self.assertEqual(phases, {"Beginning", "Middle", "Ending"})
+                self.assertFalse(any(row["answer"] == "Okay, there we go." for row in packet_rows))
                 engine.store.set_workspace_cloud_consent(engine.settings, {"context", "transcripts"})
                 converse(engine, project, [first], question, True, True, Event(), persist=False)
             self.assertEqual(len(sample_calls), 1)
+
+    def test_conversation_time_scope_keeps_explicit_ranges_and_real_followups(self):
+        from backend.conversational import converse
+
+        settings = replace(self.settings("conversation-time-scope"), cloud_enabled=False, api_key="", decode_backend="cpu")
+        with self.dashboard(settings) as (engine, client):
+            project, _, first, _, _, _ = self.populate(engine, client)
+            duration = engine.store.source(first)["duration"]
+            with engine.store.connect() as db:
+                db.executemany("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)", [
+                    ("within-range", first, 1, 2*US, 3*US, "The crew sets the controls before restarting the pump.", "{}"),
+                    ("range-overlap", first, 1, 3*US, 5*US, "The crew records readings during the pump trial.", "{}"),
+                    ("ending-line", first, 1, 5*US, 6*US, "We will log the final result and close the valve.", "{}"),
+                ])
+            root = f"/api/projects/{project}/conversations"
+            session = client.post(root, json={"name": "Timeline", "scope": "video", "video_ids": [first]}).json()["id"]
+            url = f"{root}/{session}/messages"
+            begun = client.post(url, json={"text": "Analyze only the beginning of this recording.", "cloud": False})
+            self.assertEqual(begun.status_code, 201, begun.text)
+            first_turn = begun.json()
+            self.assertEqual(first_turn["assistant"]["ranges"], [dict(video_id=first, start=0, end=duration//5)])
+            self.assertTrue(first_turn["assistant"]["citations"])
+            anchor = {"turn": first_turn["turn"], "index": 0}
+            whole = client.post(url, json={"text": "Analyze the video from the start to the finish and explain how they progressed.",
+                                          "anchor": anchor, "cloud": False})
+            self.assertEqual(whole.status_code, 201, whole.text)
+            assistant = whole.json()["assistant"]
+            self.assertEqual(assistant["ranges"], [dict(video_id=first, start=0, end=duration)])
+            self.assertEqual({((row["start"] + row["end"]) * 3 // 2) // duration for row in assistant["citations"]},
+                             {0, 1, 2})
+            for question, start, end in [
+                    ("Analyze only the ending of this recording.", duration-duration//5, duration),
+                    ("Summarize what happened between 0:02 and 0:04.", 2*US, 4*US)]:
+                answer = converse(engine, project, [first], question, True, False, Event(), persist=False)
+                self.assertEqual(answer["ranges"], [dict(video_id=first, start=start, end=end)])
+                self.assertTrue(answer["findings"])
+                self.assertTrue(all(start <= row["start"] < row["end"] <= end for row in answer["findings"]))
+            next_line = client.post(url, json={"text": "What did they say after that?", "anchor": anchor, "cloud": False})
+            self.assertEqual(next_line.status_code, 201, next_line.text)
+            followup = next_line.json()["assistant"]
+            self.assertEqual(followup["mode"], "indexed_followup")
+            self.assertTrue(followup["citations"])
+            self.assertTrue(all(row["start"] >= first_turn["assistant"]["citations"][0]["end"]
+                                for row in followup["citations"]))
 
     def test_speech_packet_keeps_repeat_and_track_evidence(self):
         from backend.conversation_context import original_dialogue

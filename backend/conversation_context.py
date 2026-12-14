@@ -21,6 +21,15 @@ PROGRESSION = re.compile(
     r"how (?:did|do|does) .{0,80}(?:evolve|change|progress) .{0,30}(?:over|across|throughout)|"
     r"(?:compare|contrast|difference) .{0,70}(?:beginning|opening|opens?|early|starts?)"
     r".{0,70}(?:ending|ends?|conclusion|concludes?|late|finish(?:es)?))\b", re.I)
+BOUNDARY_PAIR = re.compile(
+    r"\b(?:from\s+)?(?:the\s+)?(?:beginning|start|opening)"
+    r"(?:\s+of\s+(?:the|this)\s+(?:recording|video|footage|session))?"
+    r"[\s-]+(?:(?:all the way|up)\s+)?(?:to|through|until)[\s-]+"
+    r"(?:the\s+)?(?:end|ending|finish|close)\b", re.I)
+RECORDING_NOUN = re.compile(r"\b(?:recordings?|videos?|footage|sessions?)\b", re.I)
+WHOLE_RECORDING = re.compile(r"\b(?:entire|whole|full)\s+(?:recording|video|footage|session)\b", re.I)
+EDIT_SELECTION = re.compile(r"\b(?:suggest|recommend|choose|pick|edit|create)\b.{0,50}"
+                            r"\b(?:clips?|cuts?|shorts?|montage|highlights?)\b", re.I)
 BROAD = re.compile(
     r"\b(?:entire|whole|full)\s+(?:video|recording|session|footage|project)|"
     r"\b(?:give me an overview|what happened throughout|across (?:both|all)|"
@@ -49,6 +58,13 @@ DECISION = re.compile(
 
 def recording_analysis(query):
     return bool(ANALYSIS.search(query) and not SPEECH_ONLY_ANALYSIS.search(query))
+
+
+def whole_recording_request(query):
+    """An explicit recording boundary resets conversational time anchors."""
+    return not EDIT_SELECTION.search(query) and bool(
+        (RECORDING_NOUN.search(query) and BOUNDARY_PAIR.search(query))
+        or (WHOLE_RECORDING.search(query) and recording_analysis(query)))
 
 
 def overview_frames(store, sources, available, rows, capacity=6):
@@ -105,10 +121,11 @@ def phase_at(at, duration):
     return PHASES[min(2, at * 3 // max(1, duration))]
 
 
-def indexed_overview_rows(store, source, missing, speech):
+def indexed_overview_rows(store, source, missing, speech, *, speech_gaps=None, substantive=False):
     """Use representative passages or a timestamped frame for uncovered regions."""
     sid, duration = source["id"], source["duration"]
-    groups = {phase: [] for phase in missing}
+    speech_gaps = missing if speech_gaps is None else speech_gaps
+    groups = {phase: [] for phase in speech_gaps}
     previous_terms = set()
     with store.connect() as db:
         if speech:
@@ -118,16 +135,17 @@ def indexed_overview_rows(store, source, missing, speech):
                 if phase in groups:
                     groups[phase].append(row)
         for index, phase in enumerate(PHASES):
-            if phase not in groups:
+            if phase not in missing and phase not in groups:
                 continue
             start, end = [(duration * boundary + 2) // 3 for boundary in (index, index + 1)]
-            passages = groups[phase]
-            if speech and not passages:
+            passages = groups.get(phase, [])
+            if speech and phase in groups and not passages:
                 for ref in db.execute("""SELECT id,start,end,track,text FROM transcript WHERE source=?
                                          AND start>=? AND end<=? AND end>start AND length(trim(text))>0
                                          ORDER BY length(text) DESC,start,id LIMIT 8""", (sid, start, end)):
-                    passages.append(dict(ref) | {"kind": "transcript", "answer": ref["text"],
-                                                 "evidence": [dict(ref) | {"kind": "transcript"}]})
+                    if not substantive or informative_passage(ref["text"]):
+                        passages.append(dict(ref) | {"kind": "transcript", "answer": ref["text"],
+                                                     "evidence": [dict(ref) | {"kind": "transcript"}]})
             if passages:
                 terms = [salient_words(row["answer"]) for row in passages]
                 time_buckets = {}
@@ -146,6 +164,8 @@ def indexed_overview_rows(store, source, missing, speech):
                     yield row | {"video_id": sid, "phase": phase, "overview_rank": rank,
                                  "overview_basis": "transcript"}
                 continue
+            if phase not in missing:
+                continue
             progress("visual")
             target = (start + end) // 2
             frame = db.execute("""SELECT id,time FROM frame WHERE source=? AND time>=? AND time<? AND flags&?<>0
@@ -154,6 +174,11 @@ def indexed_overview_rows(store, source, missing, speech):
                 yield dict(id=frame["id"], video_id=sid, start=frame["time"], end=min(end, frame["time"] + 2*US),
                            phase=phase, kind="indexed_frame", answer="Indexed frame preview",
                            overview_basis="frame", evidence=[{"id": frame["id"], "kind": "frame"}])
+
+
+def informative_passage(text):
+    """Avoid promoting short fragments to standalone whole-recording findings."""
+    return len(text.split()) >= 6 and len(salient_words(text)) >= 3
 
 
 def overview_time(at):
@@ -200,11 +225,12 @@ def coverage_rows(rows, sources):
     return selected, supplements
 
 
-def coverage_reply(store, sources, rows, speech, progression):
+def coverage_reply(store, sources, rows, speech, progression, *, keep_passages=False):
     if not sources:
         return "There are no recordings in the requested scope.", []
     primary, extra = coverage_rows(rows, sources)
-    primary = [overview_excerpt(row) | {"label": str(index)} if row.get("overview_basis") else row
+    primary = [(row if keep_passages else overview_excerpt(row)) | {"label": str(index)}
+               if row.get("overview_basis") else row
                for index, row in enumerate(primary, 1)]
     paragraphs = []
     for sid, source in sources.items():

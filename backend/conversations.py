@@ -565,6 +565,8 @@ class Conversations:
 
     def _send(self, project, conversation, text, anchor, cancelled, cloud, require_ready, request_key, streaming, strict_cloud):
         from .conversational import FOLLOWUP, UNRESOLVED_SUBJECT, converse
+        from .conversation_context import whole_recording_request
+        from .intent import requested_interval
         from .production_planning import global_event_request
 
         with self.store.connect() as db:
@@ -595,7 +597,11 @@ class Conversations:
             focused = bool(point or FOCUSED.search(text))
             implicit_direction = not anchor and ordinal is None and bool(IMPLICIT_DIRECTION.search(text))
             pronoun = UNRESOLVED_SUBJECT.search(text)
-            if SUBJECT_REFERENCE.search(text) and not anchor:
+            reset_scope = whole_recording_request(text) or bool(requested_interval(text))
+            if reset_scope:
+                focus = None
+                focused = implicit_direction = False
+            elif SUBJECT_REFERENCE.search(text) and not anchor:
                 focus = subject_focus(db, conversation, snapshot, text)
             else:
                 focus = (focus_anchor(db, conversation, snapshot, anchor, ordinal,
@@ -616,7 +622,7 @@ class Conversations:
         checks = []
         evaluation_trace = None
         reviewed_moments = []
-        if (focused or implicit_direction or (focus and DIRECTION.search(text))
+        if not reset_scope and (focused or implicit_direction or (focus and DIRECTION.search(text))
                 or not cloud and FOLLOW_UP.search(text)):
             from .answer_snapshot import original_stats, scope_snapshot, validator
 

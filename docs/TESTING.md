@@ -251,6 +251,18 @@ and completion. A 1.4-second wait applies only to the synthetic browser turn.
 The check fails if the first answer arrives less than 600 ms after retrieval.
 Production answer chunks still contain only verified, saved text.
 
+For whole-recording scope, run the focused tests below. They check actual
+retrieval bounds and synthesis packet evidence across the beginning, middle
+and ending. They also exercise a stale citation anchor, a true follow-up,
+beginning and ending requests, explicit timestamps, missing activity
+findings, and indexed-frame review with and without sharing permission.
+Only temporary catalogs and mocked providers are used.
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path .\tests).Path
+.\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_detailed_overview_samples_indexes_only_with_verified_frame_consent test_task5.Task5Tests.test_conversation_time_scope_keeps_explicit_ranges_and_real_followups test_task5.Task5Tests.test_local_overview_cites_native_speech_and_respects_speech_exclusion -v
+```
+
 ```powershell
 npm --prefix .\frontend run build
 $env:PYTHONPATH = (Resolve-Path .\tests).Path
