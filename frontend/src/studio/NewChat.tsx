@@ -39,7 +39,7 @@ export function NewChat({ active, addFootage, created, onChange, initialText = '
   const readyIds = new Set(readyVideos.map(source => source.id))
   const attached = whole ? readyVideos : videos.filter(source => ids.includes(source.id))
   const selected = attached.filter(source => readyIds.has(source.id)).map(source => source.id)
-  const reasoningBlocker = cloudBlocker(cloudAccess, attached.filter(source => readyIds.has(source.id)))
+  const reasoningBlocker = cloudBlocker(cloudAccess)
   const excluded = whole ? videos.length - readyVideos.length : attached.length - selected.length
   const selectionTooLarge = selected.length > 500
   useChatRequests()

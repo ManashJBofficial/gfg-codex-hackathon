@@ -592,7 +592,7 @@ class Conversations:
         from .conversational import FOLLOWUP, UNRESOLVED_SUBJECT, converse
         from .conversation_context import whole_recording_request
         from .intent import requested_clock, requested_interval, visual_only
-        from .production_planning import global_event_request
+        from .production_planning import global_event_request, standalone_visual_sighting
 
         with self.store.connect() as db:
             db.execute("BEGIN")
@@ -623,7 +623,8 @@ class Conversations:
             implicit_direction = not anchor and ordinal is None and bool(IMPLICIT_DIRECTION.search(text))
             pronoun = UNRESOLVED_SUBJECT.search(text)
             reset_scope = (whole_recording_request(text) or requested_clock(text) is not None
-                           or requested_interval(text) is not None or visual_only(text))
+                           or requested_interval(text) is not None or visual_only(text)
+                           or standalone_visual_sighting(text))
             if reset_scope:
                 focus = None
                 focused = implicit_direction = False

@@ -1,16 +1,12 @@
 import { useLayoutEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { Icon, Select, Tooltip } from './ui'
-import type { Recording } from './data'
 
 export type CloudAccess = { context: boolean; transcripts: boolean; defaultCloud?: boolean; needsConnection?: boolean; unavailable: string }
 
-export function cloudBlocker(access: CloudAccess | undefined, sources: Recording[], includeSpeech = true) {
+export function cloudBlocker(access: CloudAccess | undefined) {
   if (!access?.context) return access?.unavailable || 'Cloud reasoning is unavailable.'
-  if (includeSpeech && !access.transcripts && sources.some(source =>
-    (source.readiness?.speech_search ?? source.audio_status === 'complete') || source.readiness?.multimodal)) {
-    return 'Allow transcript sharing in Settings to use cloud reasoning for recordings with indexed speech.'
-  }
+  // The backend checks evidence-specific permissions once it knows the question's modality.
   return ''
 }
 

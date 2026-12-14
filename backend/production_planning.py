@@ -47,6 +47,12 @@ def visual_sighting_request(query):
                 and (visual_only(query) or VISUAL.search(query) and not SPEECH_REQUEST.search(query)))
 
 
+def standalone_visual_sighting(query):
+    return visual_sighting_request(query) and not re.search(
+        r"\b(?:before|after|following)\s+(?:that|this|it)\b|"
+        r"\b(?:that|this|the same|the previous|the cited)\s+(?:scene|moment|place|object|event|shot)\b", query, re.I)
+
+
 def visual_occurrence_count(query):
     if match := COUNTED_MOMENTS.search(query):
         count = number(match[1].lower())

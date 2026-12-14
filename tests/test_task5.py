@@ -505,10 +505,12 @@ class Task5Tests(unittest.TestCase):
     def test_visual_sighting_stream_persists_no_match_and_keeps_provider_failures(self):
         from backend.reaction_verification import VISUAL_REQUIREMENTS
         from backend.reasoner import InvalidModelOutput
+        from backend.reasoner_errors import QueryStopped
 
         settings = replace(self.settings("visual-no-match"), decode_backend="cpu", query_seconds=12)
         calls = []
         broken = Event()
+        time_limited = Event()
 
         def provider(source, prompt, schema, images=(), *, kind, **kwargs):
             calls.append(kind)
@@ -519,14 +521,16 @@ class Task5Tests(unittest.TestCase):
             self.assertTrue(list(images))
             if broken.is_set():
                 raise InvalidModelOutput("Model output failed the structured evidence contract at response.checks.")
+            if time_limited.is_set() and calls[-2] == "visual_occurrence_verification":
+                raise QueryStopped("Synthetic deadline after one completed check.")
             return {"checks": {name: dict(state="unresolved", observation="", refs=[]) for name in VISUAL_REQUIREMENTS}}
 
         with self.dashboard(settings) as (engine, client), patch("backend.setup_profile.verified", return_value=True):
-            project, _, first, _, _, _ = self.populate(engine, client)
+            project, _, first, second, _, _ = self.populate(engine, client)
             engine.store.set_workspace_cloud_consent(settings, {"context", "frames"})
             engine.reasoner.infer.side_effect = provider
             root = f"/api/projects/{project}/conversations"
-            created = client.post(root, json={"name": "Visual search", "scope": "video", "video_ids": [first]})
+            created = client.post(root, json={"name": "Visual search", "scope": "selected", "video_ids": [first, second]})
             self.assertEqual(created.status_code, 201, created.text)
             route = f"{root}/{created.json()['id']}"
             body = {"text": "Find moments where a blue circle is visible. Do not use audio transcripts.", "cloud": True}
@@ -549,7 +553,94 @@ class Task5Tests(unittest.TestCase):
             diagnostic = history["pending_request"]["failure_diagnostics"]
             self.assertIn({"phase": "visual_occurrence_verification", "reason": "malformed_output", "validation": "schema"},
                           diagnostic["failures"])
-            self.assertEqual(calls, ["predicate_requirements", "visual_occurrence_verification"] * 2)
+            broken.clear()
+            time_limited.set()
+            stream = client.post(route + "/messages/stream", json=body | {"request_id": "bounded-negative"})
+            self.assertEqual(stream.status_code, 200, stream.text)
+            self.assertIn("event: complete", stream.text)
+            self.assertNotIn("event: error", stream.text)
+            history = client.get(route).json()
+            self.assertEqual(len(history["turns"]), 2)
+            result = history["turns"][-1]
+            self.assertEqual(result["contract"]["outcome"], "insufficient_evidence")
+            self.assertIn("time limit prevented checking", result["assistant"]["notice"])
+            self.assertIsNone(history["pending_request"])
+            self.assertEqual(calls, ["predicate_requirements"] + ["visual_occurrence_verification"] * 2
+                             + ["predicate_requirements"] + ["visual_occurrence_verification"] * 2
+                             + ["predicate_requirements"] + ["visual_occurrence_verification"] * 2)
+
+    def test_persistent_conversation_switches_speech_sightings_and_exact_views(self):
+        from backend.reaction_verification import VISUAL_REQUIREMENTS
+
+        settings = replace(self.settings("mixed-chat"), decode_backend="cpu", query_seconds=12)
+        call_kinds = []
+        visual_lookups = 0
+
+        def provider(source, prompt, schema, images=(), *, kind, transcript=False, **kwargs):
+            nonlocal visual_lookups
+            images = dict(images)
+            call_kinds.append((kind, [frame.at for frame in images.values()]))
+            self.assertFalse(transcript)
+            self.assertNotIn("We plan to install beacon", prompt)
+            if kind == "predicate_requirements":
+                return {"required": ["presence"]}
+            if kind == "visual_occurrence_verification":
+                visual_lookups += 1
+                self.assertTrue(images)
+                return {"checks": {name: dict(state="unresolved", observation="", refs=[])
+                                   for name in VISUAL_REQUIREMENTS}}
+            if kind == "source_clock_frame":
+                return {"description": "The original frame shows a red field."}
+            self.assertEqual(kind, "source_clock_comparison")
+            return {"views": dict.fromkeys(images, "The frame shows a red field."),
+                    "comparison": "Both frames show the same red background."}
+
+        with self.dashboard(settings) as (engine, client), patch("backend.setup_profile.verified", return_value=True), patch(
+                "backend.setup_profile.default_cloud", return_value=True):
+            project, _, first, _, _, _ = self.populate(engine, client)
+            engine.reasoner.infer.side_effect = provider
+            engine.store.set_workspace_cloud_consent(settings, {"context", "frames"})
+            root = f"/api/projects/{project}/conversations"
+            created = client.post(root, json={"name": "Mixed evidence", "scope": "video", "video_ids": [first]})
+            self.assertEqual(created.status_code, 201, created.text)
+            route = f"{root}/{created.json()['id']}"
+
+            def turn(text, **options):
+                response = client.post(route + "/messages", json={"text": text} | options)
+                self.assertEqual(response.status_code, 201, response.text)
+                return response.json()
+
+            speech = turn("What did they say about the beacon?", cloud=False)
+            self.assertTrue(speech["assistant"]["citations"])
+            self.assertEqual({ref["kind"] for row in speech["assistant"]["citations"]
+                              for ref in row["evidence"]}, {"transcript"})
+            speech_anchor = {"turn": speech["turn"], "index": 0}
+            no_match = turn("Find moments where a blue circle is visible before the screen changes.", anchor=speech_anchor)
+            self.assertEqual(no_match["contract"]["outcome"], "insufficient_evidence")
+            self.assertEqual(no_match["assistant"]["mode"], "deepseek")
+            self.assertEqual(no_match["assistant"]["evidence_plan"]["modalities"], ["visual"])
+            self.assertEqual(visual_lookups, 1)
+            exact = turn("What is visible at exactly 0:03?", anchor=speech_anchor)
+            compare = turn("Compare the visible settings at 0:01 and 0:04 using actual frames.",
+                           anchor={"turn": exact["turn"], "index": 0})
+            for result, times in ((exact, [3*US]), (compare, [US, 4*US])):
+                self.assertEqual(result["assistant"]["mode"], "deepseek")
+                self.assertEqual([row["start"] for row in result["assistant"]["citations"]], times)
+                self.assertEqual({ref["kind"] for row in result["assistant"]["citations"]
+                                  for ref in row["evidence"]}, {"frame"})
+            refused = client.post(route + "/messages", json={"text": "What did they say about the beacon?", "cloud": True})
+            self.assertEqual(refused.status_code, 503, refused.text)
+            self.assertIn("Sharing permissions", refused.json()["detail"])
+            later = turn("What did they say about repairing the panel?", cloud=False)
+            self.assertTrue(any(
+                ref["kind"] == "transcript" and "panel" in ref["text"]
+                for row in later["assistant"]["citations"] for ref in row["evidence"]))
+            self.assertEqual([kind for kind, _ in call_kinds], ["predicate_requirements", "visual_occurrence_verification",
+                                                                 "source_clock_frame", "source_clock_comparison"])
+            self.assertEqual(dict(call_kinds)["source_clock_comparison"], [US, 4*US])
+            saved = client.get(route).json()
+            self.assertEqual([item["turn"] for item in saved["turns"]], [1, 2, 3, 4, 5])
+            self.assertIsNone(saved["pending_request"])
 
     def test_speech_packet_keeps_repeat_and_track_evidence(self):
         from backend.conversation_context import original_dialogue
@@ -916,6 +1007,7 @@ class Task5Tests(unittest.TestCase):
                 self.assertIn("heartbeat", early)
                 self.assertNotIn("answer_delta", early)
             self.assertEqual(client.get(path).json()["pending_request"]["state"], "running")
+            self.assertEqual(client.delete(post + "/" + question["request_id"]).status_code, 409)
             release.set()
             streamed = list(events(client.post(post, json=question)))
             self.assertEqual(streamed[-1][0], "complete")

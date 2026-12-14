@@ -190,7 +190,7 @@ export function ChatWorkspace({ project, id, title, onChange, cloudAccess, chatW
   const [earlier, setEarlier] = useState<Session>()
   const [error, setError] = useState('')
   const [paging, setPaging] = useState(false)
-  const [switchingMode, setSwitchingMode] = useState(false)
+  const [resolvingPending, setResolvingPending] = useState(false)
   const scrolling = useRef<HTMLDivElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
   const followLatest = useRef(true)
@@ -201,7 +201,7 @@ export function ChatWorkspace({ project, id, title, onChange, cloudAccess, chatW
   const session = history.data
   const sources = project.videos.filter(item => session?.scope === 'project' || session?.video_ids.includes(item.id))
   const names = new Map(sources.map(source => [source.id, recordingName(source)]))
-  const reasoningBlocker = cloudBlocker(cloudAccess, sources, session?.include_speech)
+  const reasoningBlocker = cloudBlocker(cloudAccess)
   const { jobs } = useProcessing()
   const readySources = sources.filter(item => chatReadiness(item, jobs[item.id])?.ready)
   const blocker = sources.find(item => !chatReadiness(item, jobs[item.id])?.ready)
@@ -271,11 +271,15 @@ export function ChatWorkspace({ project, id, title, onChange, cloudAccess, chatW
     }
   }, [pending, running, session, id])
 
-  function send(query: string) {
+  async function send(query: string) {
     const question = query.trim()
-    if (!question || !ready || running || pending) return
+    if (!question || !ready || running || resolvingPending) return
     setError('')
     try {
+      if (pending) {
+        setResolvingPending(true)
+        await dismissChatRequest(project.id, id)
+      }
       queueQuestion(project.id, id, question, !reasoningBlocker && cloud, anchor)
       followLatest.current = true
       setText('')
@@ -283,7 +287,8 @@ export function ChatWorkspace({ project, id, title, onChange, cloudAccess, chatW
       void runChatRequest(project.id, id)
     } catch (error) {
       setError(errorMessage(error))
-    }
+      if (pending) history.refresh()
+    } finally { setResolvingPending(false) }
   }
 
   function retry() {
@@ -293,25 +298,27 @@ export function ChatWorkspace({ project, id, title, onChange, cloudAccess, chatW
   }
 
   async function dismiss() {
+    if (resolvingPending) return
+    setResolvingPending(true)
     try {
       await dismissChatRequest(project.id, id)
       history.refresh()
-    } catch (error) { setError(errorMessage(error)) }
+    } catch (error) { setError(errorMessage(error)); history.refresh() }
+    finally { setResolvingPending(false) }
   }
 
   async function retryLocally() {
-    if (!pending || running || switchingMode || !ready) return
-    setSwitchingMode(true)
+    if (!pending || running || resolvingPending || !ready) return
+    setResolvingPending(true)
     setError('')
     try {
       await dismissChatRequest(project.id, id)
-      rememberReasoning(project.id, id, false)
-      setCloud(false)
       queueQuestion(project.id, id, pending.question.text, false, pending.question.anchor)
       void runChatRequest(project.id, id)
     } catch (error) {
       setError(errorMessage(error))
-    } finally { setSwitchingMode(false) }
+      history.refresh()
+    } finally { setResolvingPending(false) }
   }
 
   async function stop() {
@@ -396,10 +403,10 @@ export function ChatWorkspace({ project, id, title, onChange, cloudAccess, chatW
             : <div className="chat-readiness"><Problem message={pending.error || 'The response was interrupted.'} />
                 <div className="row wrap">
                   {pending.retryable !== false && <button className="studio-button" type="button"
-                    disabled={switchingMode || (!pending.creation && !session)} onClick={retry}>Retry message</button>}
+                    disabled={resolvingPending || (!pending.creation && !session)} onClick={retry}>Retry message</button>}
                   {pending.question.cloud && !pending.creation && <button className="studio-button" type="button"
-                    disabled={!ready || switchingMode} onClick={() => void retryLocally()}>Use Local search</button>}
-                  <button className="studio-button" type="button" disabled={switchingMode}
+                    disabled={!ready || resolvingPending} onClick={() => void retryLocally()}>Retry with Local search</button>}
+                  <button className="studio-button" type="button" disabled={resolvingPending}
                     onClick={() => void dismiss()}>Dismiss pending message</button>
                 </div>
               </div>} />}
@@ -426,7 +433,7 @@ export function ChatWorkspace({ project, id, title, onChange, cloudAccess, chatW
             <button type="button" className="studio-button" onClick={() => setText('What happened next?')}>What happened next?</button>
             <button type="button" className="icon-button" aria-label="Clear follow-up reference" onClick={() => setAnchor(undefined)}>
               <Icon name="close" size={15} /></button></div>}
-          <Composer text={text} setText={setText} submit={() => send(text)} disabled={!ready || Boolean(pending)} busy={running}
+          <Composer text={text} setText={setText} submit={() => void send(text)} disabled={!ready || resolvingPending} busy={running}
             cancel={stopping ? undefined : () => void stop()} placeholder="Ask a follow-up about this footage…"
             mode={<ReasoningMode blocked={reasoningBlocker} cloud={cloud} disabled={running} onChange={value => {
               rememberReasoning(project.id, id, value)

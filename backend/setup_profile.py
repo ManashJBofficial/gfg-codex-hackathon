@@ -182,7 +182,7 @@ def default_cloud(engine):
                 and "context" in (engine.reasoner.workspace_modalities() or ()))
 
 
-def default_for_scope(engine, project, ids=None, include_speech=True, *, conversation=None, request_id=None):
+def default_for_scope(engine, project, ids=None, include_speech=True, *, conversation=None, request_id=None, query=None):
     if conversation:
         from .conversations import conversation_row
 
@@ -201,6 +201,10 @@ def default_for_scope(engine, project, ids=None, include_speech=True, *, convers
             include_speech = session["include_speech"]
     if not default_cloud(engine):
         return False
+    if query is not None:
+        from .conversational import apply_visual_only
+
+        include_speech = apply_visual_only(query, include_speech)
     members = engine.projects.members(project, ids)
     try:
         for member in members:

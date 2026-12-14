@@ -63,7 +63,7 @@ def recording_analysis(query):
 def whole_recording_request(query):
     """An explicit recording boundary resets conversational time anchors."""
     return not EDIT_SELECTION.search(query) and bool(
-        (RECORDING_NOUN.search(query) and BOUNDARY_PAIR.search(query))
+        (BOUNDARY_PAIR.search(query) and (RECORDING_NOUN.search(query) or PROGRESSION.search(query)))
         or (WHOLE_RECORDING.search(query) and recording_analysis(query)))
 
 

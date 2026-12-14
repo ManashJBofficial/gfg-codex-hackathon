@@ -480,7 +480,7 @@ The tests also verified playable frame citations, frame-sharing and model
 capability checks, and the reported shortfall when only one distinct
 occurrence could be verified. No live or paid provider requests were made.
 
-### Open whole-scope regression
+### Whole-scope regression reproduced on the baseline
 
 `test_conversational.ConversationalTests.test_whole_scope_and_conversation_intents_use_the_right_evidence`
 failed at `tests/test_conversational.py:565`. The same assertion failed when
@@ -493,10 +493,11 @@ end?” The baseline whole-recording predicate recognizes the boundary phrase
 but requires an explicit recording noun for that route. The question omits
 one. The comparison parser recognizes “beginning” but omits the bare word
 “end” from its period alternatives, so it cannot form a pair. Planning
-falls through to a beginning-only temporal interval. The test remains
-enabled and the whole-scope routing issue remains open.
+falls through to a beginning-only temporal interval. The fix recognizes the
+explicit progression across both boundaries before selecting a temporal
+interval. The original test passes with its assertions intact.
 
-Run the failing test independently from the repository root with the
+Run the regression independently from the repository root with the
 offline settings used during validation.
 
 ```powershell
@@ -505,6 +506,37 @@ $env:VIDEO_CLOUD_ENABLED = '0'
 $env:HF_HUB_OFFLINE = '1'
 .\.venv\Scripts\python.exe -B -m unittest test_conversational.ConversationalTests.test_whole_scope_and_conversation_intents_use_the_right_evidence
 ```
+
+### Mixed questions in one persistent conversation
+
+Saved request diagnostics showed that the older conversation's negative visual
+search reached the 15-second deadline with hybrid reasoning enabled and no
+citation anchor. Original-frame decoding accounted for 9.75 s. The fresh
+conversation completed both candidate checks in 13.91 s, so the observed
+difference was the completed verification work within the deadline. The
+recorded requests do not identify what caused decoding to take longer.
+
+A bounded visual search now saves an insufficient-evidence answer if it
+completed a frame review before reaching its deadline and found no matches.
+It discloses incomplete coverage. Provider failures and timeouts before any
+completed review still surface separately. Standalone visual sightings use
+their own scope even when a previous speech citation is selected. The backend
+checks sharing for the requested modality. In chat, a local retry applies to
+that request, and submitting a new question can replace a failed pending turn.
+
+The broader offline suite passed **52/52 in 76.474 s**, including speech,
+visual localization, exact-time analysis, comparison, and later speech in
+the same persistent chat. It also covered provider authorization, deadline
+diagnostics, and both whole-recording and anchored temporal behavior.
+The frontend TypeScript and Vite build passed.
+
+The real Edge browser through the local Vite proxy received retrieval
+progress at **97 ms**, a heartbeat at **159 ms**, the first verified answer
+chunk at **1,615 ms**, and completion at **1,616 ms**. The fixture holds the synthetic answer
+while the test measures arrival. The same browser test submitted a new
+question after a failed turn, stayed on the original conversation URL, and
+confirmed the new answer and cleared pending state after reload. The test
+passed in **17.832 s** with no live provider requests.
 
 ## Interpreting acceptance results
 

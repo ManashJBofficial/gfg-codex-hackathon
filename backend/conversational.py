@@ -30,7 +30,7 @@ from .project_facts import words
 from .project_search import search_project
 from .production_planning import (Execution, episode_selection, global_event_request, individual_window,
                                   local_execution, normalize_plan_scope, project_execution, request_plan,
-                                  visual_sighting_request)
+                                  standalone_visual_sighting, visual_sighting_request)
 from .reasoner import BudgetExhausted, InvalidModelOutput, ModelError, ProviderAccountUnavailable, RateLimited, array_of, choice, conforms, object_schema, short_text
 from .reasoner_errors import QueryStopped
 from .telemetry import Profile, answer_execution, progress, stage
@@ -1841,7 +1841,8 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
     parsed_clip = parse_clip_duration(query)
     clip_spec = None
     whole_requested = whole_recording_request(query)
-    if whole_requested or requested_clock(query) is not None or requested_interval(query) or visual_only(query):
+    if (whole_requested or requested_clock(query) is not None or requested_interval(query)
+            or visual_only(query) or standalone_visual_sighting(query)):
         focus = None
     speech_requested = apply_visual_only(query, speech)
     progress("planning")
@@ -2401,7 +2402,9 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             else:
                 answer = ("No matching speech excerpt was found." if spoken else
                           "No matching visual occurrence was confirmed in the bounded candidate search.")
-                if occurrence_inspection["reviewed"] and not failures:
+                if occurrence_inspection["reviewed"] and all(
+                        failure["reason"] == "deadline" and failure["phase"] == "visual_occurrence_verification"
+                        for failure in failures):
                     mode = provider_mode
                 elif occurrence_inspection["shortlisted"] and not failures:
                     failures.append(dict(phase="visual_occurrence_verification", reason="visual_frames_unavailable"))
@@ -2423,6 +2426,8 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 notice = (f"Original-frame verification completed for {occurrence_inspection['reviewed']} intervals. "
                           "Other intervals may contain additional occurrences."
                           if available else "Original-frame verification is unavailable in the selected scope.")
+                if any(failure["reason"] == "deadline" for failure in failures):
+                    notice += " The time limit prevented checking the rest of the shortlist."
             if execution.count and occurrences_found < execution.count:
                 answer = f"Verified {occurrences_found} of {execution.count} requested distinct moments.\n\n" + answer
             rows = []

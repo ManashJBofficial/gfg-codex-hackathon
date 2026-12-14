@@ -894,7 +894,8 @@ def create_app(settings=None):
         anchor = body.anchor.model_dump() if body.anchor else None
         local = engine(request)
         sessions = Conversations(local)
-        cloud = (setup_profile.default_for_scope(local, project_id, conversation=conversation_id, request_id=body.request_id)
+        cloud = (setup_profile.default_for_scope(local, project_id, conversation=conversation_id,
+                                                 request_id=body.request_id, query=text)
                  if body.cloud is None else body.cloud)
         work = asyncio.create_task(asyncio.to_thread(local.providers.job(sessions.send, project_id, conversation_id, text,
              anchor, cancelled, cloud=cloud, require_ready=True, request_key=body.request_id, strict_cloud=True)))
@@ -915,7 +916,8 @@ def create_app(settings=None):
         if not text:
             raise ValueError("Enter a message.")
         streams = request.app.state.chat_streams
-        cloud = (setup_profile.default_for_scope(engine(request), project_id, conversation=conversation_id, request_id=body.request_id)
+        cloud = (setup_profile.default_for_scope(engine(request), project_id, conversation=conversation_id,
+                                                 request_id=body.request_id, query=text)
                  if body.cloud is None else body.cloud)
         question = dict(text=text, anchor=body.anchor.model_dump() if body.anchor else None,
                         cloud=cloud, request_id=body.request_id)

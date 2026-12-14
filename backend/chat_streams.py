@@ -218,7 +218,12 @@ class ChatStreams:
 
     def dismiss(self, project, conversation, request_id):
         with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             conversation_row(db, project, conversation)
+            if db.execute("""SELECT 1 FROM conversation_stream_request
+                             WHERE conversation=? AND request_key=? AND state='running'""",
+                          (conversation, request_id)).fetchone():
+                raise TurnChanged("This question is still running. Stop it before starting another question.")
             db.execute("""UPDATE conversation_stream_request SET state='dismissed',updated=CURRENT_TIMESTAMP
                           WHERE conversation=? AND request_key=? AND state IN ('failed','cancelled','interrupted')""",
                        (conversation, request_id))
