@@ -2,8 +2,6 @@
 .page-heading { padding-bottom: 13px; border-bottom: 1px solid var(--line); }
 .page-heading p { margin-top: 6px; color: var(--muted); font-size: 14px; }
 .page-heading h1 { font-size: clamp(26px, 3.5vw, 35px); overflow-wrap: anywhere; }
-.library-filters { align-items: stretch; }
-.library-filters .search-field { max-width: 530px; min-width: 128px; }
 .segmented { display: inline-flex; flex-wrap: wrap; padding: 2px; gap: 2px; border: 1px solid var(--line);
   border-radius: var(--radius-control); width: fit-content; background: var(--surface); }
 .segmented button { border: 1px solid transparent; border-radius: 4px; padding: 5px 8px;
@@ -12,7 +10,6 @@
 .segmented button[aria-pressed="true"] {
   background: var(--accent-surface); color: var(--accent); border-color: var(--accent-line);
 }
-.library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 13px; }
 .back-link { font-size: 13px; width: fit-content; color: var(--muted); }
 .back-link:hover { color: var(--text); }
 .studio-section { display: grid; gap: 12px; padding: 15px 0 4px; border-top: 1px solid var(--line); font-size: 14px; }
@@ -129,6 +126,5 @@
 .workspace-loading, .explorer-loading { display: grid; gap: 18px; }
 @media (max-width: 600px) {
   .studio-page { padding: 18px 10px; gap: 11px; }
-  .library-grid { grid-template-columns: repeat(auto-fill, minmax(115px, 1fr)); gap: 7px; }
   .discovery-grid { grid-template-columns: minmax(0, 1fr); }
 }

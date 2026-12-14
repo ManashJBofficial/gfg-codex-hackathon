@@ -9,6 +9,7 @@ export type Recording = Pick<Source, 'id' | 'filename' | 'duration' | 'status' |
   display_name?: string | null
   original_available?: boolean
   reused_registration?: boolean
+  project_ids?: string[]
 }
 export type Conversation = { id: string; name: string; scope: Scope; created: string; updated?: string; turns?: number }
 export type Citation = { id: string; video_id: string; filename: string; start: number; end: number;

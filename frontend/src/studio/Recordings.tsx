@@ -3,7 +3,7 @@ import { api, ApiError, errorMessage } from '../api'
 import { clock, mediaPath, projectPath, recordingName } from './data'
 import type { Recording } from './data'
 import { Checkbox, Dialog, Icon, Problem, Skeleton } from './ui'
-import { chatReadiness, processingCaption, useProcessing } from './processingState'
+import { chatReadiness, processingCaption, recordingPhase, useProcessing } from './processingState'
 import { page } from './route'
 import { MediaFrame } from './MediaFrame'
 
@@ -40,14 +40,16 @@ export function Thumbnail({ recording }: { recording: Recording }) {
 export function RecordingStatus({ recording }: { recording: Recording }) {
   const { jobs, activeIds, errors } = useProcessing()
   const job = jobs[recording.id]
-  const ready = chatReadiness(recording, job)
+  const error = errors[recording.id]
+  const readiness = chatReadiness(recording, job)
   const unavailable = job?.capabilities?.playback === false || (!job && recording.original_available === false)
-  const status = unavailable ? 'Original unavailable' : processingCaption(recording, job, errors[recording.id])
+  const status = unavailable ? 'Original unavailable' : processingCaption(recording, job, error)
+  const phase = recordingPhase(recording, job, error)
   const working = activeIds.has(recording.id)
-  return <span className={'recording-status' + (working ? ' inline-activity' : ready?.ready ? ' ready' : '')}
-    title={errors[recording.id] ?? ready?.blockers[0]?.reason}>
-    <Icon name={working ? 'activity' : unavailable || job?.state === 'failed' ? 'alert'
-      : ready?.ready ? 'check' : 'clock'} size={13} />
+  const tone = working ? ' inline-activity' : phase === 'ready' ? ' ready'
+    : phase === 'attention' ? ' attention' : phase === 'paused' ? ' paused' : ''
+  return <span className={'recording-status' + tone} title={error ?? readiness?.blockers[0]?.reason}>
+    <Icon name={working ? 'activity' : phase === 'attention' ? 'alert' : phase === 'ready' ? 'check' : 'clock'} size={13} />
     <span className="truncate">{status}</span></span>
 }
 

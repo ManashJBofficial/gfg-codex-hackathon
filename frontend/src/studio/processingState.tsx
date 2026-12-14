@@ -187,6 +187,22 @@ export function chatReadiness(recording: Recording, job?: ProcessingSnapshot) {
   return job?.readiness ?? recording.readiness?.conversation
 }
 
+export type RecordingPhase = 'ready' | 'indexing' | 'paused' | 'attention'
+
+export function recordingPhase(recording: Recording, job?: ProcessingSnapshot, error?: string): RecordingPhase {
+  const ready = chatReadiness(recording, job)
+  const unavailable = job?.capabilities?.playback === false || (!job && recording.original_available === false)
+  if (unavailable) return 'attention'
+  if (error && !job) return ready?.ready ? 'ready' : 'attention'
+  if (job?.state === 'paused') return 'paused'
+  if (job?.state === 'failed' || job?.state === 'canceled') return 'attention'
+  if (job?.state === 'blocked') return ready?.blockers[0]?.stage === 'knowledge' ? 'indexing' : 'attention'
+  if (job && ['processing', 'queued', 'retry_scheduled', 'pausing', 'canceling'].includes(job.state)) return 'indexing'
+  if (ready?.ready) return 'ready'
+  if (ready?.blockers[0]?.stage === 'knowledge') return 'indexing'
+  return job ? 'attention' : 'indexing'
+}
+
 export function processingCaption(recording: Recording, job?: ProcessingSnapshot, error?: string) {
   const ready = chatReadiness(recording, job)
   if (error && !job) return ready?.ready ? 'Ready to chat' : 'Status unavailable'

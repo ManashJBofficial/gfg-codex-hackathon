@@ -662,8 +662,17 @@ def create_app(settings=None):
             rows = db.execute("""SELECT id,path,display_name,duration,status,audio_status,context_status
                 FROM source WHERE instr(lower(COALESCE(display_name,path)),lower(?))>0 OR ?=''
                 ORDER BY created DESC,id LIMIT ? OFFSET ?""", (q, q, limit+1, offset)).fetchall()
-        items = [{k: row[k] for k in row.keys() if k != "path"} | {"filename": Path(row["path"]).name}
-                 for row in rows[:limit]]
+            ids = [row["id"] for row in rows[:limit]]
+            memberships = {}
+            if ids:
+                marks = ",".join("?" for _ in ids)
+                for source_id, project_id in db.execute(
+                        f"""SELECT m.source,m.project FROM project_video m JOIN project p ON p.id=m.project
+                            WHERE m.source IN ({marks}) ORDER BY p.created,p.id""", ids):
+                    memberships.setdefault(source_id, []).append(project_id)
+        items = [{k: row[k] for k in row.keys() if k != "path"} | {
+            "filename": Path(row["path"]).name, "project_ids": memberships.get(row["id"], []),
+        } for row in rows[:limit]]
         return {"items": items, "next_offset": offset+limit if len(rows)>limit else None, "timestamp_unit": "us"}
 
     @app.get("/api/projects")

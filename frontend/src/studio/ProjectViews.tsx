@@ -4,7 +4,7 @@ import { api, errorMessage } from '../api'
 import type { Project, ProjectDetails } from '../api'
 import { projectPath, recordingName } from './data'
 import type { Conversation, Recording } from './data'
-import { RecordingStatus, Thumbnail } from './Recordings'
+import { MediaCard } from './MediaCard'
 import { page } from './route'
 import { Confirm, Empty, Icon, Problem, SearchField, Skeleton, SkeletonRows } from './ui'
 import { useFeedback } from './feedback'
@@ -86,7 +86,7 @@ function Actions({ label, items }: { label: string; items: { label: string; run:
 
 export function ProjectWorkspace({ project, chats, chatsLoading, chatsError, reloadChats, refresh, deleted, add, startChat }: {
   project: ProjectDetails; chats: Conversation[]; chatsLoading: boolean; chatsError?: string; reloadChats: () => void;
-  refresh: () => void; deleted: (id: string) => void; add: () => void; startChat: () => void
+  refresh: () => void; deleted: (id: string) => void; add: () => void; startChat: (sources?: string[]) => void
 }) {
   const [tab, setTab] = useState('overview')
   const [editing, setEditing] = useState(false)
@@ -122,16 +122,12 @@ export function ProjectWorkspace({ project, chats, chatsLoading, chatsError, rel
     finally { setBusy(false) }
   }
   const recordings = (items: Recording[]) => items.length ? <div className="project-recording-grid">{items.map(recording =>
-    <article className="project-recording-card" key={recording.id}>
-      <a className="project-recording-link" href={page('recording', project.id, recording.id)}>
-        <Thumbnail recording={recording} />
-        <div><strong className="truncate" title={recordingName(recording)}>{recordingName(recording)}</strong>
-          <RecordingStatus recording={recording} /></div>
-      </a>
-      <Actions label={'Actions for ' + recordingName(recording)} items={[
+    <MediaCard key={recording.id} recording={recording} project={project.id} memberships={[projectLabel(project)]}
+      onChat={() => startChat([recording.id])}
+      menu={[
+        { label: 'View recording status', href: page('processing', project.id, recording.id) },
         { label: 'Remove from project', run: () => setRemoving(recording), danger: true },
       ]} />
-    </article>
   )}</div> : <Empty icon="film" title="No recordings in this workspace">
     <button type="button" className="studio-button" onClick={builtIn ? add : () => setAdding(true)}>
       <Icon name={builtIn ? 'upload' : 'plus'} size={16} />{builtIn ? 'Import footage' : 'Add from Library'}
@@ -145,7 +141,7 @@ export function ProjectWorkspace({ project, chats, chatsLoading, chatsError, rel
       {chat.turns !== undefined && <small>{chat.turns} {chat.turns === 1 ? 'turn' : 'turns'}</small>}<Icon name="arrow" size={15} />
     </a>)}</div> : <Empty icon="chat" title="No conversations yet">
       <p>{ready ? 'Start a chat with the recordings in this workspace.' : 'Add ready footage to start a conversation.'}</p>
-      {includeAction && ready > 0 && <button type="button" className="studio-button" onClick={startChat}>Start a conversation</button>}
+      {includeAction && ready > 0 && <button type="button" className="studio-button" onClick={() => startChat()}>Start a conversation</button>}
     </Empty>
   return <div className="studio-page management-page project-workspace">
     <a href={page('projects')} className="back-link project-back"><Icon name="back" size={15} />All projects</a>
@@ -159,7 +155,7 @@ export function ProjectWorkspace({ project, chats, chatsLoading, chatsError, rel
       <div className="row wrap project-workspace-actions">
         <button type="button" className="studio-button" onClick={() => setAdding(true)}><Icon name="plus" size={16} />Add from Library</button>
         <button type="button" className="studio-button" onClick={add}><Icon name="upload" size={16} />Import footage</button>
-        {ready > 0 ? <button type="button" className="studio-button primary" onClick={startChat}><Icon name="chat" size={16} />
+        {ready > 0 ? <button type="button" className="studio-button primary" onClick={() => startChat()}><Icon name="chat" size={16} />
           {ready < project.videos.length ? 'Chat with ready recordings' : 'Start a conversation'}</button>
           : project.videos.length > 0 && <a className="studio-button" href={page('processing', project.id)}>View recording status</a>}
         {!builtIn && <Actions label="Project actions" items={[

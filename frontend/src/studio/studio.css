@@ -194,6 +194,8 @@ textarea::placeholder, input::placeholder { color: var(--quiet); }
 .recording-status { color: var(--quiet); display: inline-flex; align-items: center; gap: 4px; font-size: 11px; min-width: 0; }
 .recording-status.ready { color: var(--ready); }
 .recording-status.inline-activity { color: var(--accent); }
+.recording-status.attention { color: var(--warn); }
+.recording-status.paused { color: var(--muted); }
 .unavailable-tile .recording-thumb { opacity: .64; }
 .tile-blocker { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
   margin: 0 10px 6px; color: var(--quiet); font-size: 11px; }

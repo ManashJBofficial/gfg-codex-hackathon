@@ -6,7 +6,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import * as SelectPrimitive from '@radix-ui/react-select'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import {
-  ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronUp, CircleAlert, Clock, Copy, Ellipsis, Film, Folder, Layers, ListTodo,
+  ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, Check, ChevronDown, ChevronUp, CircleAlert, Clock, Copy, Ellipsis, Film, Folder, Layers, LayoutGrid, List, ListTodo,
   Link, LoaderCircle, MessageSquare, PanelLeft, PanelRight, Pause, Play, Plus, RotateCcw, Scissors, Search, Send, Settings,
   ShieldCheck, Sparkles, Square, Upload, X, SlidersHorizontal, Cpu, Plug, ChartNoAxesColumnIncreasing, CircleHelp, ArrowLeft, WandSparkles,
 } from 'lucide-react'
@@ -16,7 +16,7 @@ const icons = {
   chat: MessageSquare, clock: Clock, activity: LoaderCircle, settings: Settings, panel: PanelLeft,
   chevron: ChevronDown, arrow: ArrowRight, send: Send, close: X, upload: Upload, check: Check,
   link: Link, scissors: Scissors, shield: ShieldCheck, alert: CircleAlert, stop: Square, pause: Pause, retry: RotateCcw, queue: ListTodo,
-  up: ArrowUp, down: ArrowDown, explorer: PanelRight, copy: Copy, more: Ellipsis,
+  up: ArrowUp, down: ArrowDown, explorer: PanelRight, copy: Copy, more: Ellipsis, grid: LayoutGrid, list: List, sort: ArrowUpDown,
   sliders: SlidersHorizontal, cpu: Cpu, plug: Plug, usage: ChartNoAxesColumnIncreasing, info: CircleHelp, back: ArrowLeft, setup: WandSparkles,
 }
 export type IconName = keyof typeof icons
@@ -145,8 +145,8 @@ export function Confirm({ title, message, action, destructive, onClose, onAccept
   </AlertPrimitive.Root>
 }
 
-export function Empty({ icon = 'film', title, children }: { icon?: IconName; title: string; children?: ReactNode }) {
-  return <div className="studio-empty"><Icon name={icon} size={21} />
+export function Empty({ icon = 'film', title, children, className }: { icon?: IconName; title: string; children?: ReactNode; className?: string }) {
+  return <div className={'studio-empty ' + (className ?? '')}><Icon name={icon} size={21} />
     <h3>{title}</h3>{children}</div>
 }
 

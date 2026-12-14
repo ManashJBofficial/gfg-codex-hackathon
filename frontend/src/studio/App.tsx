@@ -157,13 +157,13 @@ export function App() {
     onChange={refreshChats} cloudAccess={cloudAccess}
     chatWithReady={sources => startDraft('', sources)} />
   else if (route.screen === 'library') view = <Library key={projectId} project={active} projects={all} add={importFootage}
-    create={() => setCreatingProject(true)} refresh={refresh} />
+    create={() => setCreatingProject(true)} chat={sources => startDraft('', sources)} refresh={refresh} />
   else if (route.screen === 'recording' && route.item) view = <Explorer key={projectId + '/' + route.item}
     project={active} id={route.item} refresh={refresh} chat={sources => startDraft('', sources)}
     request={explore?.projectId === projectId && explore.target.sourceId === route.item ? explore.target : undefined} />
   else if (route.screen === 'project') view = <ProjectWorkspace key={projectId} project={active}
     chats={chats.data ?? []} chatsLoading={chats.loading} chatsError={chats.error} reloadChats={chats.refresh}
-    refresh={refresh} deleted={projectDeleted} add={importFootage} startChat={() => startDraft()} />
+    refresh={refresh} deleted={projectDeleted} add={importFootage} startChat={(sources = []) => startDraft('', sources)} />
   else if (route.screen === 'discover') view = <Discover key={projectId} project={active} open={openExplorer}
     draft={startDraft} allowCloud={allowCloudContext} allowSpeech={allowCloud} onSaved={chats.refresh} />
   else if (route.screen === 'processing') view = <Processing key={projectId} project={active}
