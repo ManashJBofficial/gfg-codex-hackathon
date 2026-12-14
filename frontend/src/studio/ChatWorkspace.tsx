@@ -14,6 +14,7 @@ import { page } from './route'
 import { MediaFrame } from './MediaFrame'
 import { ExplorerSplit } from './ExplorerSplit'
 import { ConversationActions } from './ConversationActions'
+import { groupEvidenceMoments } from './evidenceMoments'
 
 import { chatRequest, discardChatRequest, dismissChatRequest, queueQuestion, reasoningPreference, rememberReasoning, restoreChatRequest, runChatRequest,
   stopChatRequest, useChatRequests } from './chatRequests'
@@ -62,6 +63,7 @@ function ChatTurn({ turn, anchor, seek, focus, activity, reveal, names }: {
   }, [expanded, reveal])
   const { assistant, contract } = turn
   const citations = assistant.stale ? [] : assistant.citations ?? []
+  const moments = groupEvidenceMoments(citations)
   const limits = [...new Set([...(contract?.limitations ?? []), assistant.notice, assistant.uncertainty].filter(Boolean))]
   const status = contract?.outcome === 'partial' ? 'Partial evidence'
     : contract?.outcome === 'insufficient_evidence' ? 'Insufficient evidence' : ''
@@ -101,14 +103,48 @@ function ChatTurn({ turn, anchor, seek, focus, activity, reveal, names }: {
       })}</div>}
       {citations.length > 0 && <section className="answer-evidence" aria-label="Answer evidence">
         <div className="row spread"><h3>Evidence</h3>
-          {citations.length > 4 && <button type="button" className="evidence-toggle" aria-expanded={expanded} aria-controls={evidenceId}
+          {moments.length > 4 && <button type="button" className="evidence-toggle" aria-expanded={expanded} aria-controls={evidenceId}
             onClick={() => { reveal(null); setExpanded(!expanded) }}>
-            {expanded ? 'Show fewer' : 'Show all ' + citations.length}<Icon name="chevron" size={14} /></button>}</div>
-        <div className="evidence-list" id={evidenceId}>{(expanded ? citations : citations.slice(0, 4)).map((cite, index) =>
-          <CiteTile key={cite.id + ':' + index} cite={cite} seek={seek}
-            tileRef={index === 4 ? node => { added.current = node } : undefined}
-            follow={!activity && index < 8 ? () => focus({ turn: turn.turn, index }) : undefined}
-            focused={anchor?.turn === turn.turn && anchor.index === index} />)}</div>
+            {expanded ? 'Show fewer' : 'Show all ' + moments.length}<Icon name="chevron" size={14} /></button>}</div>
+        <div className="evidence-list" id={evidenceId}>{(expanded ? moments : moments.slice(0, 4)).map((moment, position) => {
+          const lead = moment.find(item => item.citation.playback_available) ?? moment[0]
+          return <div className="evidence-moment" key={moment[0].index}
+            ref={position === 4 ? node => { added.current = node } : undefined}>
+            <CiteTile cite={lead.citation} seek={seek}
+              follow={!activity && lead.index < 8 ? () => focus({ turn: turn.turn, index: lead.index }) : undefined}
+              focused={anchor?.turn === turn.turn && anchor.index === lead.index} />
+            {(moment.length > 1 || lead.citation.evidence.length > 1) && <details className="evidence-support">
+              <summary>{moment.length > 1 ? moment.length + ' supporting references' : 'Supporting evidence'}</summary>
+              <ul>{moment.map(({ citation, index }) => {
+                const tracks = [...new Set(citation.evidence.flatMap(ref => ref.track === undefined ? [] : [ref.track]))]
+                return <li key={index}>
+                  <button type="button" className="evidence-toggle" disabled={!citation.playback_available}
+                    onClick={() => seek({ sourceId: citation.video_id, start: citation.start })}>
+                    {citation.label ? '[' + citation.label + '] ' : ''}{clockPrecise(citation.start)}–{clockPrecise(citation.end)}
+                  </button>
+                  <span>{citation.text}</span>
+                  {tracks.length > 0 && <small>{tracks.length === 1 ? 'Audio track ' : 'Audio tracks '}{tracks.join(', ')}</small>}
+                  {!activity && index < 8 && index !== lead.index && <Tooltip label="Use evidence for follow-up">
+                    <button type="button" className="icon-button" aria-label="Use evidence for follow-up"
+                      aria-pressed={anchor?.turn === turn.turn && anchor.index === index}
+                      onClick={() => focus({ turn: turn.turn, index })}><Icon name="link" size={15} /></button>
+                  </Tooltip>}
+                  {citation.evidence.length > 1 && <ul className="evidence-source-refs">
+                    {citation.evidence.map(ref => {
+                      const at = ref.start ?? ref.time
+                      return <li key={ref.id} data-evidence-id={ref.id}>
+                        {at !== undefined && <button type="button" className="evidence-toggle" disabled={!citation.playback_available}
+                          onClick={() => seek({ sourceId: citation.video_id, start: at })}>{clockPrecise(at)}</button>}
+                        <span>{ref.kind === 'frame' ? 'Indexed frame' : ref.text || 'Transcript excerpt'}</span>
+                        {ref.track !== undefined && <small>Audio track {ref.track}</small>}
+                      </li>
+                    })}
+                  </ul>}
+                </li>
+              })}</ul>
+            </details>}
+          </div>
+        })}</div>
       </section>}
       {!activity && <div className="answer-tools row wrap">
         {assistant.answer && <Tooltip label="Copy answer"><button className="icon-button copy-answer" type="button" aria-label="Copy answer"

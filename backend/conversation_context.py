@@ -30,9 +30,52 @@ BROAD = re.compile(
     r"(?: in (?:this|the) (?:video|recording|clip))?)\b", re.I)
 SPEECH = re.compile(
     r"\b(?:conversation\w*|discuss\w*|said|say|talk(?:ed|ing)?|spoken|warn\w*|motivat\w*|why)\b", re.I)
+ANALYSIS = re.compile(
+    r"\b(?:analy[sz]e|break down|give (?:me )?a detailed (?:analysis|breakdown|overview) of)\b"
+    r".{0,48}\b(?:video|recording|footage|session)\b|"
+    r"\b(?:detailed|chronological|timestamped) (?:recording|video|footage) (?:analysis|breakdown)\b|"
+    r"\b(?:detailed|chronological|timestamped) (?:analysis|breakdown) (?:of|for)"
+    r".{0,38}\b(?:recording|video|footage|session)\b|"
+    r"\b(?:what (?:is|was) happening|(?:main|key|major|different|multiple) activities)\b"
+    r".{0,52}\b(?:recording|video|footage|session|throughout)\b", re.I)
+SPEECH_ONLY_ANALYSIS = re.compile(
+    r"\b(?:(?:only|solely) (?:the )?(?:speech|transcript|dialogue)|transcript.only|"
+    r"what (?:did|do|does) .{0,60}\b(?:say|said|discuss|mention|talk about)|"
+    r"analy[sz]e (?:the |this )?(?:transcript|speech|dialogue))\b", re.I)
 SIGNIFICANT = re.compile(r"\b(?:most important|mattered most|key|main|significant|biggest|pivotal)\b", re.I)
 DECISION = re.compile(
     r"\b(?:decid\w*|agreed|plan\w*|we (?:will|can|should)|because|so that|in order to|need to)\b", re.I)
+
+
+def recording_analysis(query):
+    return bool(ANALYSIS.search(query) and not SPEECH_ONLY_ANALYSIS.search(query))
+
+
+def overview_frames(store, sources, available, rows, capacity=6):
+    """Fill gaps in descriptive visual context with indexed anchors, across phases."""
+    from .media import Frame
+
+    existing = {(row["video_id"], row.get("phase")) for row in rows if row.get("overview_basis") != "frame"
+                and any(ref["kind"] == "frame" for ref in row["evidence"])
+                and row["kind"] in {"ai_observation", "episode_activity", "episode_events", "reviewed_event_context"}}
+    selected = []
+    with store.connect() as db:
+        for index, phase in enumerate(PHASES):
+            for sid in available:
+                if (sid, phase) in existing:
+                    continue
+                duration = sources[sid]["duration"]
+                start, end = [(duration * boundary + 2) // 3 for boundary in (index, index + 1)]
+                row = db.execute("""SELECT frame.*,image.jpeg FROM frame JOIN image ON image.hash=frame.image
+                                    WHERE source=? AND time>=? AND time<? AND flags&?<>0
+                                    ORDER BY abs(time-?),time,frame.id LIMIT 1""",
+                                 (sid, start, end, ANCHOR, (start + end) // 2)).fetchone()
+                if row:
+                    selected.append((sid, phase, Frame(row["id"], row["time"], row["pts"], row["time_base"],
+                                                       row["image"], row["jpeg"], row["flags"])))
+                if len(selected) >= capacity:
+                    return selected
+    return selected
 
 
 def saved_context(store, source, speech):
@@ -259,7 +302,8 @@ def original_dialogue(store, sources, rows, query, *, per_passage=None):
 
     terms = topics(query)
     picked = {}
-    seen = set()
+    seen_ids = set()
+    by_text = {}
     with store.connect() as db:
         for row in rows[:4]:
             sid = row["video_id"]
@@ -279,13 +323,27 @@ def original_dialogue(store, sources, rows, query, *, per_passage=None):
                     (item["start"]+item["end"])//2-center))[:per_passage], key=lambda item: item["start"])
             selected = []
             for item in nearby:
-                norm=" ".join(item["text"].lower().split())
-                if len(norm)<14 or (sid,norm) in seen:
+                norm = " ".join(re.findall(r"\w+", item["text"].casefold()))
+                if len(norm) < 14 or (sid, item["id"]) in seen_ids:
                     continue
-                seen.add((sid,norm))
-                selected.append(dict(item) | dict(video_id=sid,kind="transcript",answer=item["text"],
-                    evidence=[dict(item) | {"kind":"transcript"}],
+                seen_ids.add((sid, item["id"]))
+                ref = dict(item) | {"kind": "transcript"}
+                readings = by_text.setdefault((sid, norm), [])
+                duplicate = next((prior for prior in readings if same_utterance(prior["evidence"][0], ref)), None)
+                if duplicate is not None:
+                    duplicate["evidence"].append(ref)
+                    duplicate["start"] = min(duplicate["start"], ref["start"])
+                    duplicate["end"] = max(duplicate["end"], ref["end"])
+                    continue
+                reading = dict(item) | dict(video_id=sid, kind="transcript", answer=item["text"], evidence=[ref],
                     speech_score=len(terms & topics(item["text"])),
-                    semantic_speech_candidate=row.get("match") == "related"))
+                    semantic_speech_candidate=row.get("match") == "related")
+                readings.append(reading)
+                selected.append(reading)
             picked[sid,center] = selected
     return [row for selected in picked.values() for row in selected][:24]
+
+
+def same_utterance(first, second):
+    overlap = min(first["end"], second["end"]) - max(first["start"], second["start"])
+    return overlap * 10 >= 8 * max(first["end"] - first["start"], second["end"] - second["start"])

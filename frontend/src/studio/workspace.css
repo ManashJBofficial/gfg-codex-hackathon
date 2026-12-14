@@ -192,6 +192,15 @@
 .evidence-card { display: flex; align-items: center; min-width: 0; padding: 5px; border-radius: 7px;
   border: 1px solid transparent; background: var(--surface); }
 .evidence-card:hover, .evidence-card:focus-within { border-color: var(--line); background: var(--raised); }
+.evidence-moment { min-width: 0; }
+.evidence-support { padding: 4px 9px 3px; color: var(--quiet); font-size: 12px; }
+.evidence-support summary { cursor: pointer; width: fit-content; }
+.evidence-support ul { list-style: none; margin: 4px 0 0; padding: 0 0 0 8px; border-left: 1px solid var(--line); }
+.evidence-support li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; padding-block: 4px; }
+.evidence-support li > span { flex: 1 1 160px; overflow-wrap: anywhere; }
+.evidence-support li > small { font-size: 11px; }
+.evidence-support .evidence-toggle { color: var(--accent); }
+.evidence-support .evidence-source-refs { flex: 1 0 100%; }
 .evidence-jump { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0;
   padding: 0; border: 0; color: var(--text); background: transparent; text-align: left; }
 .evidence-image { position: relative; display: grid; place-items: center; width: clamp(76px, 27%, 132px); aspect-ratio: 16/9;

@@ -245,6 +245,23 @@ provider request.
 The streaming check uses real loopback HTTP through the Vite proxy. It
 requires progress and a heartbeat before releasing the fixture answer, then
 checks reconnect, stop, error, evidence and Shorts parity, and restart recovery.
+With `ASKYOURFOOTAGE_STREAM_PROXY=1`, it also opens a browser and prints arrival
+times in milliseconds for retrieval progress, heartbeat, first answer content,
+and completion. A 1.4-second wait applies only to the synthetic browser turn.
+The check fails if the first answer arrives less than 600 ms after retrieval.
+Production answer chunks still contain only verified, saved text.
+
+```powershell
+npm --prefix .\frontend run build
+$env:PYTHONPATH = (Resolve-Path .\tests).Path
+$env:VIDEO_CLOUD_ENABLED = '0'
+$env:ASKYOURFOOTAGE_STREAM_PROXY = '1'
+try {
+    .\.venv\Scripts\python.exe -B -m unittest test_task5.Task5Tests.test_chat_stream_progress_reconnect_stop_and_restart test_task5.Task5Tests.test_detailed_overview_samples_indexes_only_with_verified_frame_consent test_task5.Task5Tests.test_speech_packet_keeps_repeat_and_track_evidence -v
+} finally {
+    Remove-Item Env:ASKYOURFOOTAGE_STREAM_PROXY
+}
+```
 
 The project browser check also verifies that a fresh workspace opens setup,
 keeps the current step across reload, and enters local mode when setup is

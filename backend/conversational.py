@@ -12,7 +12,8 @@ import numpy as np
 from .config import ConfigurationError, US, encode, key
 from .conversation_context import (BROAD, PHASES, PROGRESSION, SIGNIFICANT, SPEECH, conversation_records,
                                    conversation_reply, coverage_reply, coverage_rows, indexed_overview_rows, original_dialogue,
-                                   saved_context, whole_records)
+                                   overview_frames, overview_time, recording_analysis, saved_context, SPEECH_ONLY_ANALYSIS,
+                                   whole_records)
 from .conversation_relevance import (AUDIO_ONLY, REACTIONS, global_stories, reaction_records, relevant,
                                      question_topics, requested_count, select_stories, story_records, visual_reaction_query)
 from .conversation_knowledge import KNOWLEDGE_VERSION, editorial_selection, knowledge_context, playback_segments, row_identity, with_phase
@@ -149,14 +150,16 @@ def local_plan(query, focus=None):
             re.search(r"\b(?:combined|total|overall)\b.{0,24}\b(?:duration|runtime|length|minutes?)\b", text)
             or re.search(r"\b\d+\s*(?:-|to)?\s*(?:minute|min)s?\b.{0,36}\bepisode\b", text)):
         return [dict(tool="episode_plan", part="none", seconds=0, span_seconds=0, video=video, query=query)]
-    overview = BROAD.search(text) or re.search(
+    analysis = recording_analysis(text)
+    overview = analysis or BROAD.search(text) or re.search(
         r"\b(?:guide to (?:the )?(?:range|topics)|what kind of (?:session|recording|video)|"
         r"broad stages of (?:this|the)|introduce (?:this|the) .{0,45}collection|how (?:is|was) it presented)\b",text)
     topic = re.search(r"\b(?:about|regarding|concerning)\s+(.+)", text)
     speech_topic = bool(SPEECH.search(text) and topic
                         and not re.search(r"\b(?:entire|whole|overall|throughout|across all)\b", text))
     broad = ("progression" if PROGRESSION.search(text) else
-             "speech" if speech_topic else
+             "speech" if SPEECH_ONLY_ANALYSIS.search(text) else
+             "speech" if speech_topic and not analysis else
              "overview" if overview else
              "speech" if SPEECH.search(text) and (SIGNIFICANT.search(text) or not OBJECTIVE_QUESTION.search(text))
              else "overview" if BROAD.search(text)
@@ -209,7 +212,7 @@ def local_plan(query, focus=None):
         return [dict(tool=tool, part="none", seconds=0, span_seconds=0, video=video, query=query)]
     late = bool(re.search(r"\b(?:at|near|towards?) the end\b|\blate in\b", text))
     if (broad and not focus and requested_clock(query) is None and (overview or not CREATOR.search(text))
-            and not late):
+            and not late and not (analysis and any(match["count"] for match in PERIOD.finditer(query)))):
         return [dict(tool=broad, part="none", seconds=0, span_seconds=0, video=video, query=query)]
     duration = re.search(r"\b(?:last|final|first|initial)\s+"
                          r"(?:(a|an|one|few|couple|\d+(?:\.\d+)?)\s+)?(seconds?|minutes?|hours?|secs?|mins?)\b",
@@ -1165,9 +1168,11 @@ def progression_reply(sources, primary):
 
 
 def format_claims(claims, aliases, *, story=False, objectives=False, group_by_source=None,
-                  progression_sections=False):
+                  progression_sections=False, timeline=False, source_name=None):
     sections = {}
-    for claim in claims:
+    ordered_claims = (sorted(claims, key=lambda claim: min(aliases[ref]["start"] for ref in claim["refs"]))
+                      if timeline else claims)
+    for claim in ordered_claims:
         kind = claim["type"]
         citations = "[" + ", ".join(ref[1:] for ref in claim["refs"]) + "]"
         if kind == "editorial":
@@ -1195,7 +1200,14 @@ def format_claims(claims, aliases, *, story=False, objectives=False, group_by_so
             else:
                 heading = "Progress"
         prefix = "Inference — " if kind == "inference" else ""
-        sections.setdefault(heading, []).append(prefix + claim["text"] + " " + citations)
+        stamp = f"**{overview_time(min(row['start'] for row in refs))}** " if timeline else ""
+        text = claim["text"]
+        if source_name:
+            opening = "In " + source_name + ", "
+            if text.casefold().startswith(opening.casefold()) and len(text) > len(opening):
+                text = text[len(opening):]
+                text = text[:1].upper() + text[1:]
+        sections.setdefault(heading, []).append(stamp + prefix + text + " " + citations)
 
     if progression_sections and group_by_source:
         headings = tuple(Path(source["path"]).name for source in group_by_source.values()) + (
@@ -1215,7 +1227,9 @@ def format_claims(claims, aliases, *, story=False, objectives=False, group_by_so
             continue
         if heading:
             blocks.append("## " + heading)
-        if claims[0]["type"] == "editorial":
+        if timeline and claims[0]["type"] != "editorial":
+            blocks.append("\n".join("- " + sentence for sentence in sentences))
+        elif claims[0]["type"] == "editorial":
             blocks.extend(sentences)
         else:
             blocks.extend(" ".join(sentences[i:i+3]) for i in range(0, len(sentences), 3))
@@ -1408,7 +1422,9 @@ def answer_prompt(query, packet, navigation, ranking, correction="", *, broad=Fa
         "and treat navigation summaries as uncitable context. Use transcript references for what was said. "
         "For a focused question omit facts that do not answer it, even when those facts are true. "
         "Use more only if the packet cannot answer the question. Do not print timestamps in claim text. "
-        "Refer to recordings by the supplied source filename, not as Video 1 or Video 2. "
+        "When source identity matters, use its supplied filename once or when switching recordings. "
+        "For a single recording start with the substantive point. Avoid repeated filename introductions "
+        "and repeated generic speaker openings. Refer to actual topics, visible details or supported actions. "
         "Times in the packet are seconds; never print microsecond integers. "
         + ("Explain meaningful narrative phases and relationships. For objectives distinguish spoken plans, "
            "requirements, observed progress, supported outcomes and unresolved goals. "
@@ -1775,10 +1791,23 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
         if blocker:
             notice = "Cloud reasoning is unavailable for this scope. The answer uses the local index."
             failures.append(dict(phase="preflight", reason=blocker, detail="Provider request was skipped before transmission."))
+        analysis = not focus and tool in {"overview", "progression"} and recording_analysis(query)
+        frame_sources = []
+        if analysis and available:
+            from .setup_profile import read, verified
+
+            if verified(read(engine.store), engine.settings):
+                for sid, source in sources.items():
+                    try:
+                        engine.reasoner.authorize(source, {"context", "frames"})
+                    except ConfigurationError:
+                        continue
+                    frame_sources.append(sid)
         cache_key = key(KNOWLEDGE_VERSION, "workspace-answers-structured-recovery-v5", query, focus, speech_requested, speech, ids, version,
                         engine.settings.conversation_context_bytes,
                         [(sid, s["fingerprint"], s["context_version"]) for sid, s in sources.items()],
-                        engine.settings.model_scope if available else "local", engine.settings.query_thinking)
+                        engine.settings.model_scope if available else "local", engine.settings.query_thinking,
+                        *(("recording-analysis-v1", frame_sources) if analysis else ()))
         if persist:
             with engine.store.connect() as db:
                 cached = db.execute("SELECT body FROM conversational_cache WHERE project=? AND key=?",
@@ -1977,7 +2006,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 failures.append(provider_failure(error, cancelled, "thematic_expansion"))
         rows = playable_rows(engine.store, list({(row["video_id"], row["id"], row["kind"], row.get("answer")): row
                                                 for row in raw}.values()), sources, speech)
-        if tool == "overview" and not scope_limited:
+        if tool in {"overview", "progression"} and not scope_limited:
             ordinal = plan[0]["video"]
             overview_scope = list(sources.values())[ordinal-1:ordinal] if ordinal else sources.values()
             for source in overview_scope:
@@ -1993,12 +2022,49 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 if missing:
                     rows.extend(playable_rows(engine.store, indexed_overview_rows(engine.store, source, missing, speech),
                                               sources, speech))
+        sampled_overview = []
+        if (available and frame_sources and tool in {"overview", "progression"} and not scope_limited
+                and budget.remaining() > 4 and not cancelled.is_set()):
+            ordinal = plan[0]["video"]
+            selected_ids = list(sources)[ordinal - 1:ordinal] if ordinal else list(sources)
+            progress("visual")
+            try:
+                budget.check()
+                sampled = overview_frames(engine.store, sources, [sid for sid in selected_ids if sid in frame_sources], rows)
+                images = {f"F{i}": (sid, phase, frame) for i, (sid, phase, frame) in enumerate(sampled, 1)}
+                if images:
+                    recipients = list(dict.fromkeys(sid for sid, _, _ in images.values()))
+                    progress("review")
+                    attempts += 1
+                    visual_budget = Budget(perf_counter() + min(4, budget.remaining() / 2), cancelled)
+                    with visual_budget.use():
+                        observations = engine.reasoner.infer(
+                            sources[recipients[0]],
+                            "Describe each sampled still independently for a recording overview. "
+                            "Use a brief concrete phrase for directly visible objects, settings or states. "
+                            "Return an empty string if unclear or irrelevant. Do not infer actions between stills, "
+                            "identify speakers, or describe speech. Question: " + encode(query),
+                            object_schema({alias: short_text(150) for alias in images}),
+                            ((alias, frame) for alias, (_, _, frame) in images.items()),
+                            limit=450, pixels=320, kind="overview_frame_review",
+                            additional_sources=[sources[sid] for sid in recipients[1:]],
+                        )
+                    for alias, (sid, phase, frame) in images.items():
+                        if description := observations[alias].strip():
+                            sampled_overview.append(dict(id=frame.id, video_id=sid, start=frame.at,
+                                end=min(sources[sid]["duration"], frame.at + US), kind="sampled_frame_observation",
+                                answer=description, evidence=[frame.reference() | {"kind": "frame"}], phase=phase))
+                rows.extend(playable_rows(engine.store, sampled_overview, sources, speech))
+            except (ModelError, ConfigurationError, QueryStopped) as error:
+                failures.append(provider_failure(error, cancelled, "overview_frame_review"))
         typed_plan = make_plan(plan)
         overview_channels = {"transcript": "transcript_passages", "frame": "indexed_frames"}
         fallbacks = tuple(dict.fromkeys(overview_channels[row["overview_basis"]]
                                        for row in rows if row.get("overview_basis")))
         if fallbacks:
             typed_plan = replace(typed_plan, channels=typed_plan.channels + fallbacks)
+        if sampled_overview:
+            typed_plan = replace(typed_plan, channels=tuple(dict.fromkeys(typed_plan.channels + ("indexed_frames",))))
         if execution:
             typed_plan = replace(typed_plan, count=execution.count or typed_plan.count,
                                  verification=execution.verification or typed_plan.verification,
@@ -2099,6 +2165,10 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 native_keys = {row_identity(row) for row in native}
                 rows = native + [row for row in rows if row_identity(row) not in native_keys]
         full_rows = rows
+        if analysis and speech and not any(
+                row.get("overview_basis") != "frame" and any(ref["kind"] == "frame" for ref in row["evidence"])
+                for row in rows):
+            notice = " ".join(filter(None, (notice, "No descriptive visual evidence was available for this analysis.")))
         required_coverage = set()
         visual_investigation = visual_location or (tool == "reactions" and not AUDIO_ONLY.search(query)
                                                    and len(overview_sources) == 1)
@@ -2733,6 +2803,11 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     if brief_guide:
                         instruction += (" Give a concise guide of at most 100 words. Cover the major topic range "
                                         "without listing incidental details. Prefer topic groups and short claims.")
+                    if analysis:
+                        instruction += (" Give distinct findings in chronological order. Use separate claims for "
+                                        "separate activities. Use visual descriptions when relevant, distinguish "
+                                        "what can be seen from what was said, and explain gaps in visual coverage. "
+                                        "Sampled stills alone cannot establish activity between frames.")
                     if tool in {"speech", "search", "causal"} and re.match(r"\s*why\b",query,re.I):
                         instruction += (" Give the direct stated reason, using the original source wording where useful. "
                                         "Exclude downstream steps, logistics, and other motivations outside the question.")
@@ -2882,13 +2957,16 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                         indexed_stories = [row for row in selected_stories if row_identity(row) not in story_claims]
                     if claims:
                         labels = list(dict.fromkeys(ref for claim in claims for ref in claim["refs"]))
-                        grouped = (sources if full_scope and len(sources) > 1 and re.search(
-                            r"\b(?:separately|each recording|per recording)\b", query, re.I) else None)
+                        grouped = (sources if full_scope and len(sources) > 1 and (analysis or re.search(
+                            r"\b(?:separately|each recording|per recording)\b", query, re.I)) else None)
                         if compare_progression:
                             grouped = overview_sources
                         shown = format_claims(claims, aliases, story=full_scope and not brief_guide,
                                               objectives=tool == "relationships",
-                                              group_by_source=grouped, progression_sections=compare_progression)
+                                              group_by_source=grouped, progression_sections=compare_progression,
+                                              timeline=analysis and not compare_progression,
+                                              source_name=Path(next(iter(sources.values()))["path"]).name
+                                              if len(sources) == 1 else None)
                         refs = [aliases[ref] | {"label": ref[1:]} for ref in labels]
                         covered = {(row["video_id"], row.get("phase")) for row in refs}
                         if compare_progression:

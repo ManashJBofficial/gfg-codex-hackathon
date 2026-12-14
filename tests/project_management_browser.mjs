@@ -116,6 +116,9 @@ try {
     text: 'Existing recording preview', playback_available: true,
     evidence: [{ id: 'fixture-transcript', kind: 'transcript' }],
   }))
+  for (const [index, cite] of answer.citations.entries()) cite.text = 'Excerpt ' + String(index + 100)
+  answer.citations.push({ ...answer.citations[0], label: '9', id: 'duplicate-track',
+    evidence: [{ id: 'fixture-transcript-2', kind: 'transcript', track: 2 }] })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.route(new URL(sessionPath, origin).href, route => route.fulfill({ json: session }), { times: 1 })
@@ -135,6 +138,8 @@ try {
   }, first)
   await main.getByRole('button', { name: 'Show fewer' }).click()
   assert.equal(await main.locator('.evidence-card').count(), 4)
+  await main.getByText('2 supporting references', { exact: true }).click()
+  await main.getByText('Audio track 2', { exact: true }).waitFor()
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.reload()
   await main.locator('.answer-block').first().waitFor()

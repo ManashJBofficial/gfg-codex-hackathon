@@ -223,6 +223,67 @@ class Task5Tests(unittest.TestCase):
             self.assertTrue(all(ref["kind"] == "frame" for row in visuals["findings"] for ref in row["evidence"]))
             self.assertNotIn(text, visuals["answer"])
 
+    def test_detailed_overview_samples_indexes_only_with_verified_frame_consent(self):
+        from backend.conversational import converse, format_claims, local_plan
+
+        question = "Analyze this recording in detail, including what people discuss and the main activities."
+        self.assertEqual(local_plan(question)[0]["tool"], "overview")
+        self.assertEqual(local_plan("What did people say about the beacon in this recording?")[0]["tool"], "speech")
+        formatted = format_claims(
+            [{"type": "fact", "text": "In test.mp4, the lamp dims.", "refs": ["E2"]},
+             {"type": "fact", "text": "In test.mp4, a red field fills the frame.", "refs": ["E1"]}],
+            {"E1": {"start": US}, "E2": {"start": 3*US}}, timeline=True, source_name="test.mp4")
+        self.assertEqual(formatted, "- **0:01** A red field fills the frame. [1]\n- **0:03** The lamp dims. [2]")
+        settings = replace(self.settings("analysis-visual"), decode_backend="cpu", query_seconds=12)
+        with self.dashboard(settings) as (engine, client):
+            project, _, first, _, _, _ = self.populate(engine, client)
+            with engine.store.connect() as db:
+                db.execute("DELETE FROM observation WHERE source=?", (first,))
+            sample_calls = []
+
+            def provider(source, prompt, schema, images=(), *, kind, **kwargs):
+                if kind == "overview_frame_review":
+                    images = list(images)
+                    self.assertEqual(source["id"], first)
+                    self.assertFalse(kwargs.get("transcript"))
+                    sample_calls.append([frame.id for _, frame in images])
+                    return {alias: "The frame shows a red field." for alias, _ in images}
+                return {"claims": [], "uncertainty": "", "more": []}
+
+            engine.reasoner.infer.side_effect = provider
+            engine.store.set_workspace_cloud_consent(engine.settings, {"context", "frames", "transcripts"})
+            with patch("backend.setup_profile.verified", return_value=True):
+                answer = converse(engine, project, [first], question, True, True, Event(), persist=False)
+                self.assertEqual(answer["tools"], ["overview"])
+                self.assertIn("indexed_frames", answer["evidence_plan"]["channels"])
+                self.assertEqual(len(sample_calls), 1)
+                self.assertEqual(len(sample_calls[0]), 3)
+                engine.store.set_workspace_cloud_consent(engine.settings, {"context", "transcripts"})
+                converse(engine, project, [first], question, True, True, Event(), persist=False)
+            self.assertEqual(len(sample_calls), 1)
+
+    def test_speech_packet_keeps_repeat_and_track_evidence(self):
+        from backend.conversation_context import original_dialogue
+
+        settings = replace(self.settings("speech-duplicate-tracks"), decode_backend="cpu")
+        with self.dashboard(settings) as (engine, client):
+            _, _, source, _, _, _ = self.populate(engine, client)
+            phrase = "We plan to install beacon BX-17."
+            with engine.store.connect() as db:
+                db.execute("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)",
+                           ("mixed-track-copy", source, 2, 0, US, phrase, "{}"))
+                db.execute("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)",
+                           ("later-repetition", source, 2, 2*US, 3*US, phrase, "{}"))
+                db.execute("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)",
+                           ("distinct-overlap", source, 3, 0, US, "Checking the calibration this morning.", "{}"))
+            anchor = dict(video_id=source, evidence=[dict(kind="transcript", start=0, end=US, text=phrase, track=1)])
+            passages = original_dialogue(engine.store, {source: engine.store.source(source)}, [anchor], "beacon")
+            matches = [passage for passage in passages if passage["answer"] == phrase]
+            self.assertEqual(len(matches), 2)
+            self.assertEqual({ref["track"] for ref in matches[0]["evidence"]}, {1, 2})
+            self.assertEqual(matches[1]["evidence"][0]["id"], "later-repetition")
+            self.assertTrue(any(row["id"] == "distinct-overlap" for row in passages))
+
     @unittest.skipUnless(os.name == "nt", "Windows DPAPI setup acceptance")
     def test_setup_provider_consent_restart_and_chat_attribution(self):
         from backend import credential_vault, setup_mcp
@@ -452,14 +513,16 @@ class Task5Tests(unittest.TestCase):
                 if not cancelled.wait(5):
                     raise AssertionError("The explicit stop did not reach the running request.")
             elif text == "Fail the stream":
-                from backend.config import ConfigurationError
-                raise ConfigurationError("Mock provider was unavailable.")
+                from backend.reasoner import ModelError
+                raise ModelError("Mock provider was unavailable.")
             elif text == "Suggest Shorts":
                 cut = dict(video_id=first, start=speech["start"], end=speech["end"], evidence=[speech])
                 item = cut | dict(id=speech["id"], kind="transcript", answer=speech["text"],
                                   title="Planning a beacon", recommended_clip=cut,
                                   editorial_status="in_cut_semantically_reviewed")
                 return dict(answer=speech["text"], findings=[item], mode="local")
+            elif text == "Measure gated stream":
+                cancelled.wait(1.4)  # Synthetic timing gate. The production stream has no delay.
             elif text == "Find the studio monitor.":
                 if not release.wait(5):
                     raise AssertionError("The client did not release the test response.")
@@ -530,6 +593,10 @@ class Task5Tests(unittest.TestCase):
             cuts = dict(events(client.post(post, json=dict(text="Suggest Shorts", request_id="stream-shorts", cloud=False))))
             self.assertEqual(cuts["recommendations"]["items"][0]["title"], "Planning a beacon")
             self.assertEqual(cuts["recommendations"]["items"], cuts["complete"]["turn"]["assistant"]["recommendations"])
+            if os.getenv("ASKYOURFOOTAGE_STREAM_PROXY") == "1":
+                subprocess.run(["node", str(ROOT / "tests/stream_timing_browser.mjs"),
+                                target.removesuffix("/api"), "/api" + post],
+                               cwd=ROOT, check=True, timeout=28)
         interrupted = dict(text="Resume this question", anchor=None, cloud=False, request_id="stream-crashed")
         with Store(settings.database).connect() as db:
             db.execute("""INSERT INTO conversation_stream_request(conversation,request_key,digest,payload,state)

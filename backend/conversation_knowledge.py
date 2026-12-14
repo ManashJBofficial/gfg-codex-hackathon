@@ -11,7 +11,7 @@ from .project_facts import REQUIREMENT
 
 KNOWLEDGE_VERSION = "episode-evidence-v1"
 IMPORTANT = {"episode_activity": 4, "episode_discussion": 3, "episode_objectives": 4,
-             "episode_outcomes": 4, "episode_events": 2, "verified_event": 3}
+             "episode_outcomes": 4, "episode_events": 2, "verified_event": 3, "sampled_frame_observation": 3}
 
 
 def with_phase(row, source):
