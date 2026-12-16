@@ -65,8 +65,8 @@ def knowledge_context(store, sources, rows, speech, query, max_bytes, *, editori
                         supports[name] = [numbers[sid], unit["start"], unit["end"], unit["kind"], unit["text"]]
                     unit_ids.append(name)
                 entry["support"] = list(dict.fromkeys(unit_ids))
-            elif row.get("support_text") and not overview_digest:
-                entry["excerpt"] = row["support_text"]
+            elif (row.get("support_text") or row.get("context_text")) and not overview_digest:
+                entry["excerpt"] = row.get("support_text") or row["context_text"]
             if row["kind"] == "episode_objectives" and REQUIREMENT.search(
                 row["answer"] + " " + row.get("support_text", "")
             ):
@@ -106,7 +106,7 @@ def knowledge_context(store, sources, rows, speech, query, max_bytes, *, editori
         terms = salient_words(query)
         lanes = defaultdict(list)
         for row in rows:
-            lanes[row["video_id"], row.get("phase")].append(row)
+            lanes[row["video_id"], row.get("phase"), row.get("mixed_role")].append(row)
         queues = deque(deque(sorted(lane, key=lambda row: (
             -(len(terms & salient_words(row["answer"])) + IMPORTANT.get(row["kind"], 0)),
             row["start"], row["end"]))) for lane in lanes.values())

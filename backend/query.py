@@ -430,7 +430,7 @@ def run_investigation(store, encoder, reasoner, settings, source_id, query, cont
     }))
     if control is None and not investigate_visual:
         knowledge = knowledge_answer(store, reasoner, source, query, allow_provider=reason_over_text) if transcripts else None
-        if knowledge:
+        if knowledge and knowledge["mode"] != "context_limit":
             findings = knowledge.get("findings", [])
             citations = knowledge.get("citations", [])
             return dict(query=query, source=source_id, filename=Path(source["path"]).name,

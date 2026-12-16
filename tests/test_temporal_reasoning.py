@@ -21,6 +21,8 @@ from backend.engine import Engine
 from backend.store import add_text
 from test_ingestion import Encoder
 
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 class TemporalReasoningTests(unittest.TestCase):
     def setUp(self):

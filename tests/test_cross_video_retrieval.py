@@ -26,6 +26,8 @@ from backend.reasoner_errors import QueryStopped
 from backend.store import add_text
 from test_ingestion import Encoder
 
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 class CrossVideoRetrievalTests(unittest.TestCase):
     def setUp(self):
@@ -33,7 +35,7 @@ class CrossVideoRetrievalTests(unittest.TestCase):
         self.addCleanup(sandbox.cleanup)
         self.root = Path(sandbox.name)
         self.settings = Settings(database=self.root / "fixture.sqlite3", auto_index=False,
-                                 ingest_reasoning=False, cloud_enabled=False, api_key="")
+                                 ingest_reasoning=False, cloud_enabled=False, api_key="", query_seconds=60)
         self.engine = Engine(self.settings, encoder=Encoder())
         self.addCleanup(self.engine.close)
         self.store = self.engine.store
@@ -295,8 +297,8 @@ class CrossVideoRetrievalTests(unittest.TestCase):
                            "Where do the stage lights turn blue in the second recording?",
                            True, False, Event(), persist=False)
         self.assertEqual(outside["findings"], [])
-        self.assertEqual(outside["outcome"], "partial")
-        self.assertIn("outside the selected scope", outside["notice"].casefold())
+        self.assertEqual(outside["outcome"], "clarification_required")
+        self.assertIn("outside this conversation's selected recordings", outside["answer"])
 
     def test_incomplete_coverage_does_not_resolve_unique_anchor_or_claim_absence(self):
         self.source("fast")

@@ -24,6 +24,8 @@ from backend.multimodal import EpisodeContractError, build_multimodal, enrich_ep
 from backend.reasoner import InvalidModelOutput, ModelError, RateLimited, Reasoner
 from backend.store import Store, invalidate_speech_context
 
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 class Encoder:
     identity = "synthetic-clip"

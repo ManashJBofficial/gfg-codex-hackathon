@@ -16,6 +16,8 @@ from backend.store import Store
 from src.media import Asset
 from src.store import record
 
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 def spans(signal, mask):
     samples = np.flatnonzero((signal != 0) & mask)

@@ -23,6 +23,8 @@ from backend.runtime import workspace_owner
 from backend.store import Store
 from test_ingestion import Encoder, OfflineReasoner
 
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 class BackendReleaseTests(unittest.TestCase):
     def setUp(self):

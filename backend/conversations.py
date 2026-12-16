@@ -55,6 +55,8 @@ class HybridUnavailable(RuntimeError):
             "model_calls": calls,
         }
         reasons = execution.get("fallback") or []
+        self.cause = hybrid_cause(reasons)
+        self.retryable = self.cause != "settings"
         explanations = {
             "http_401": "The provider rejected the API key.",
             "http_403": "The provider denied access to this model.",
@@ -80,6 +82,23 @@ class HybridUnavailable(RuntimeError):
             reason = ("The provider is unavailable." if any(code.startswith("http_5") for code in reasons)
                       else "Hybrid reasoning could not produce a supported answer.")
         super().__init__(reason + " Retry hybrid reasoning or choose Local search.")
+
+
+SETTINGS_FAILURES = {"http_401", "http_402", "http_403", "http_404", "authorization", "frame_authorization",
+                     "vision_unverified", "local_mode", "provider_configuration", "budget_exhausted"}
+TRANSIENT_FAILURES = {"provider_timeout", "deadline", "rate_limit", "provider_transport", "http_408"}
+OUTPUT_FAILURES = {"citation_validation", "malformed_output", "output_limit", "non_answer", "invalid_repaired_refs"}
+
+
+def hybrid_cause(reasons):
+    reasons = set(reasons)
+    if reasons & SETTINGS_FAILURES:
+        return "settings"
+    if reasons & TRANSIENT_FAILURES or any(code.startswith("http_5") for code in reasons):
+        return "unavailable"
+    if reasons & OUTPUT_FAILURES:
+        return "unverified_output"
+    return "unavailable"
 
 
 def scope_ids(scope, ids):

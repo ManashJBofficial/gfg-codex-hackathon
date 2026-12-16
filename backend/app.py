@@ -335,7 +335,7 @@ def create_app(settings=None):
                 engine.close()
 
     app = FastAPI(title="Local Video Index", version="1.0.0", lifespan=lifespan,
-                  responses={status: {"model": ErrorEnvelope} for status in (403, 404, 409, 422, 429, 503)})
+                  responses={status: {"model": ErrorEnvelope} for status in (403, 404, 409, 422, 429, 502, 503)})
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     picker = Lock()
     setup_lock = Lock()
@@ -410,7 +410,9 @@ def create_app(settings=None):
 
     @app.exception_handler(HybridUnavailable)
     async def hybrid_unavailable(request, error):
-        return failure(request, 503, "hybrid_unavailable", str(error), details=error.execution, retryable=True)
+        unverified = error.cause == "unverified_output"
+        return failure(request, 502 if unverified else 503, "hybrid_unverified" if unverified else "hybrid_unavailable",
+                       str(error), details=error.execution | {"cause": error.cause}, retryable=error.retryable)
 
     @app.exception_handler(ConfigurationError)
     @app.exception_handler(ModelError)

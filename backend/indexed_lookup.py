@@ -7,7 +7,7 @@ from math import log
 import numpy as np
 
 from .audio_index import word_variants
-from .retrieval import ACTION_WORDS, STOP_WORDS, reformulate, tokens
+from .retrieval import ACTION_WORDS, STOP_WORDS, reformulate, token_variants, tokens
 from .semantic import encoder as semantic_encoder
 from .telemetry import stage
 
@@ -35,9 +35,10 @@ def indexed_findings(db, source, query, transcripts, limit=4):
 
     families = {base(word) for word in subjects}
     expanded = sorted(families - set(words))[:12]
+    query_variants = sorted(token_variants(words) - set(words))
     source_id = source["id"]
     with stage("indexed_keyword_search"):
-        expression = " OR ".join(f'"{word}"' for word in words + expanded)
+        expression = " OR ".join(f'"{word}"' for word in words + expanded + query_variants)
         lexical = db.execute("""SELECT ref FROM search WHERE search MATCH ? AND source=?
             AND (kind='event' OR (kind='observation' AND ref IN
               (SELECT id FROM observation WHERE source=? AND context_key=?)))
@@ -89,7 +90,7 @@ def indexed_findings(db, source, query, transcripts, limit=4):
     frequency = Counter()
     for row, _, kind, value in documents:
         ref = row["id"]
-        lexical_terms[ref] = set(tokens(value))
+        lexical_terms[ref] = token_variants(tokens(value))
         if kind == "ai_observation" and families:
             hits = {base(word) for word in lexical_terms[ref]} & families
             lexical_hits[ref] = hits

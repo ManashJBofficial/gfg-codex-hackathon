@@ -32,6 +32,24 @@ def tokens(phrase):
     return re.findall(r"[^\W_]+", phrase.casefold(), re.UNICODE)
 
 
+def token_variants(words):
+    """Equivalent joined/split forms for numeric and alphabetic expressions.
+
+    Search indexes retain raw tokens such as ``7xp`` while a query may write
+    ``7 xp`` (or vice versa). Add both forms without rewriting stored evidence.
+    """
+    words = list(words)
+    variants = set(words)
+    for left, right in zip(words, words[1:]):
+        if (left.isdigit() and right.isalpha()) or (left.isalpha() and right.isdigit()):
+            variants.add(left + right)
+    for word in words:
+        match = re.fullmatch(r"(\d+)([a-z]+)|([a-z]+)(\d+)", word)
+        if match:
+            variants.update(part for part in match.groups() if part)
+    return variants
+
+
 def reformulate(query):
     words = [word for word in tokens(query) if word not in STOP_WORDS]
     corrected = []
@@ -100,7 +118,9 @@ def visual_ranks(rows, encoder, phrases, timeline, peaks=None):
 def lexical_ranks(db, source, phrases, timeline, channel, transcripts=True):
     best = {}
     for phrase in phrases:
-        words = list(dict.fromkeys(word for word in tokens(phrase) if word not in STOP_WORDS))[:24]
+        raw = list(dict.fromkeys(word for word in tokens(phrase) if word not in STOP_WORDS))
+        words = list(dict.fromkeys(raw + [word for word in sorted(token_variants(raw))
+                                          if word not in STOP_WORDS]))[:24]
         if not words:
             continue
         terms = " AND " if channel == "keyword" else " OR "

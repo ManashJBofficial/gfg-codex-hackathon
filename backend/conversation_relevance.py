@@ -53,6 +53,14 @@ def global_stories(query):
                 and not re.search(r"\b(?:before|after)\s+\S", query, re.I))
 
 
+COUNT_SCOPE = salient_words("one two three four five six seven eight nine ten eleven twelve fifteen twenty "
+                            "thirty forty fifty sixty few couple several half minute minutes second seconds "
+                            "hour hours")
+REQUEST_VERBS = salient_words("explain explains explained explaining describe describes described describing "
+                              "tell tells told telling try tries tried trying attempt attempts attempted attempting")
+MODALITY_SCAFFOLD = salient_words("be been being seen see visible shown place setting surroundings screen happening")
+
+
 def topics(query):
     # An explicit subject takes precedence over who was speaking or what tool was requested.
     subject = re.search(r"\b(?:about|regarding|concerning)\s+(.+)", query, re.I)
@@ -60,14 +68,24 @@ def topics(query):
 
 
 def question_topics(query, *, prefer_subjects=False):
-    terms = {word for word in topics(query) - TIME_SCOPE if not word.isdecimal()}
+    terms = {word for word in topics(query) - TIME_SCOPE - COUNT_SCOPE - REQUEST_VERBS - MODALITY_SCAFFOLD if not word.isdecimal()}
     return (terms - QUERY_ACTIONS or terms) if prefer_subjects else terms
+
+
+TEMPORAL_META = salient_words("compare contrast both day days recording recordings video videos session sessions "
+                              "begin begins")
 
 
 def temporal_topics(query, *, explicit_range=False):
     """Separate a request to summarize an interval from the subjects named inside it."""
+    if TEMPORAL_SUMMARY_COMMAND.match(query):
+        explicit_subject = bool(re.search(r"\b(?:about|regarding|concerning)\s+", query, re.I))
+        if not explicit_subject and re.search(r"\bwith\b", query, re.I):
+            explicit_subject = not bool(re.search(r"\b(?:session|recordings?|videos?)\s+with\b", query, re.I))
+        if not explicit_subject:
+            return set()
     subject = TEMPORAL_SUMMARY_COMMAND.sub("", query)
-    terms = question_topics(subject, prefer_subjects=True)
+    terms = question_topics(subject, prefer_subjects=True) - TEMPORAL_META
     return terms - {"between"} if explicit_range else terms
 
 
@@ -77,7 +95,7 @@ def relevant(row, terms, *, spoken=False):
         return False
     if not terms:
         return True
-    text = row["answer"] + " " + row.get("support_text", "")
+    text = " ".join((row["answer"], row.get("support_text", ""), row.get("context_text", "")))
     words = salient_words(text) - FILLER
     shared = words & terms
     if not spoken:

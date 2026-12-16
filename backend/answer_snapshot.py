@@ -6,6 +6,17 @@ from .conversations import TurnChanged, coverage_snapshot
 from .evidence import evidence_record
 
 
+class EvidenceContractError(RuntimeError):
+    pass
+
+
+def source_identity(row):
+    sid = row.get("video_id") if isinstance(row, dict) else None
+    if not sid or not row.get("id"):
+        raise EvidenceContractError("Selected evidence is missing its recording or evidence identity.")
+    return sid
+
+
 def scope_snapshot(db, project, ids):
     return coverage_snapshot(db, dict(project=project, scope="project" if ids is None else "selected",
                                       video_ids=ids or []))["material"]
@@ -27,7 +38,7 @@ def original_stats(db, ids):
 def evidence_signature(db, rows):
     refs, records, episode_spans = set(), set(), set()
     for row in rows:
-        sid = row["video_id"]
+        sid = source_identity(row)
         records.add((sid, row["id"]))
         refs.update((sid, ref["kind"], ref["id"]) for ref in row.get("evidence", []))
         records.update((sid, unit["id"]) for unit in row.get("support_units", []))
@@ -68,7 +79,7 @@ def validator(before, project, ids, rows, whole_ids, speech, authorized, assets)
     evidence = evidence_signature(before, rows)
     projected = {}
     for row in rows:
-        sid, item = row["video_id"], row["id"]
+        sid, item = source_identity(row), row["id"]
         record = before.execute("SELECT * FROM knowledge_item WHERE source=? AND id=?", (sid, item)).fetchone()
         if record:
             projected[sid, item] = dict(record)

@@ -43,6 +43,9 @@ class Packet:
         return evidence
 
 
+SPEECH_DISABLED = "Speech was not indexed because no local speech model is configured; answers use visual evidence only."
+
+
 def audio_pass(store, source, settings, stopped, *, progress=None):
     if source["audio_status"] in {"complete", "silent"}:
         return
@@ -50,10 +53,11 @@ def audio_pass(store, source, settings, stopped, *, progress=None):
 
     try:
         transcribe(store, source, settings, stopped, progress=progress)
-    except ValueError:
+    except ValueError as error:
         if settings.whisper is not None:
             raise
-        store.update(source["id"], audio_status="disabled", audio_error=None)
+        store.update(source["id"], audio_status="disabled",
+                     audio_error=SPEECH_DISABLED + " " + str(error))
 
 
 def make_observation(reasoner, source, packet, start, end, *, retry=True):

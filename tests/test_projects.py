@@ -15,6 +15,8 @@ from backend.projects import Projects
 from backend.store import Store, add_text
 from test_ingestion import Encoder
 
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 class ProjectTests(unittest.TestCase):
     @classmethod

@@ -7,7 +7,7 @@ from .structured_plan import INSTRUCTIONS, normalize_response, plan_fields, sche
 from .reasoner import object_schema
 from .config import encode
 from .intent import visual_only
-from .temporal_reasoning import requested_modality
+from .temporal_reasoning import explicit_mixed, requested_modality
 
 
 SEQUENCE = re.compile(r"\bbefore\b.{0,60}\bduring\b.{0,60}\bafter\b", re.I)
@@ -99,6 +99,11 @@ def local_execution(query, tool, sources, focus=None):
     """Protect explicit compound requests before legacy keyword routes run."""
     ids = tuple(sources)
     text = query.casefold()
+    if tool in {"search", "speech"} and explicit_mixed(query):
+        # A coordinated spoken+visible request must keep both lanes through planning,
+        # retrieval and answer verification instead of collapsing into one modality.
+        return Execution("search", "search", ids, required=("speech", "visual"),
+                         excluded=("audio",), verification="cited_claim")
     if SEQUENCE.search(query):
         # A sequence needs one anchor. Requests for several events with before/during/after
         # context are occurrence discovery, not a single anchored timeline.
@@ -288,6 +293,13 @@ def project_execution(plan, fallback, sources, focus, scope_limit=0, query="", s
         if fallback.temporal_context:
             tool = "events"
             verification = "events"
+    fallback_mixed = bool(fallback and fallback.tool == "search"
+                          and {"speech", "visual"} <= set(fallback.required))
+    if fallback_mixed and query and explicit_mixed(query) and tool != "acoustic_event":
+        if tool != "search" or intent != "search":
+            tool, intent, verification = "search", "search", "cited_claim"
+        required = tuple(dict.fromkeys(required + ("speech", "visual")))
+        excluded = tuple(item for item in excluded if item not in {"speech", "visual"})
     # Do not let a provider plan silently narrow a mixed/general question to
     # visual-only retrieval when the user did not request visual evidence only.
     if speech_allowed and query and not visual_only(query) and requested_modality(query) != "visual":

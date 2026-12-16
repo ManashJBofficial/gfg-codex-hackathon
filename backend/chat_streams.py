@@ -160,7 +160,9 @@ class ChatStreams:
         if isinstance(error, ScopeNotReady):
             return error_body("scope_not_ready", str(error), retryable=error.retryable)
         if isinstance(error, HybridUnavailable):
-            return error_body("hybrid_unavailable", str(error)) | {"diagnostics": error.diagnostics}
+            code = "hybrid_unverified" if error.cause == "unverified_output" else "hybrid_unavailable"
+            return error_body(code, str(error), retryable=error.retryable) | {"diagnostics": error.diagnostics,
+                                                                              "cause": error.cause}
         if isinstance(error, TurnChanged):
             return error_body("conflict", str(error))
         if isinstance(error, KeyError):

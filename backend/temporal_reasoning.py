@@ -7,6 +7,7 @@ event timestamp and it never treats a spoken mention as proof of a visible
 event.
 """
 from dataclasses import dataclass
+import json
 from math import ceil
 from pathlib import Path
 import re
@@ -79,7 +80,10 @@ SPEECH_ANCHOR = re.compile(
     r"call|calls|called|calling|shout|shouts|shouted|shouting|"
     r"state|states|stated|stating|claim|claims|claimed|claiming|"
     r"reply|replied|replies|replying|answer|answers|answered|answering|"
-    r"question|statement|phrase|quote|words?|conversation|discussion|exchange)\b",
+    r"question|statement|phrase|quote|words?|conversation|discussion|exchange|"
+    r"comments?|commented|commenting|remarks?|remarked|jokes?|joked|joking|naming|named|"
+    r"stor(?:y|ies)|advice|complain\w*|admit\w*|admission|argu\w*|"
+    r"(?:came|comes|come|coming)\s+up|(?:brought|brings?|bringing)\s+up)\b",
     re.I,
 )
 SPEECH_REQUEST = re.compile(
@@ -91,7 +95,9 @@ SPEECH_REQUEST = re.compile(
 )
 VISUAL_REQUEST = re.compile(
     r"\b(?:visible|visibly|on.screen|see|saw|seen|appearance|looks?\s+like|"
-    r"looked\s+like|shown|appears?|appeared|frames?|scenes?|visual(?:ly)?)\b",
+    r"looked\s+like|shown|appears?|appeared|frames?|scenes?|visual(?:ly)?|setting|surroundings|"
+    r"what\s+place|where\s+(?:are|were|is|was)\s+(?:they|we|he|she|it|the\s+\w+)|"
+    r"what\s+(?:is|was)\s+(?:happening\s+)?on.screen)\b",
     re.I,
 )
 INSTRUCTION_CUE = re.compile(
@@ -124,7 +130,8 @@ SPEECH_ACT_TERMS = set(
     "describe describes described describing call calls called calling shout shouts shouted shouting "
     "state states stated stating claim claims claimed claiming reply replied replies replying answer answers answered "
     "answering question questions statement statements phrase phrases quote quotes word words conversation "
-    "conversations discussion discussions exchange exchanges".split()
+    "conversations discussion discussions exchange exchanges comment comments commented commenting remark "
+    "remarks remarked joke jokes joked joking naming named topic story stories advice".split()
 )
 ACTOR_TERMS = {"someone", "somebody", "anyone", "anybody", "everyone", "player", "players", "speaker",
                "speakers", "person", "people", "actor", "actors", "participant", "participants"}
@@ -157,20 +164,32 @@ def explicit_window(query):
     return duration if duration > 0 else None
 
 
+IRREGULAR = {"came": "come", "got": "get", "went": "go", "saw": "see", "seen": "see", "found": "find",
+             "made": "make", "took": "take", "taken": "take", "said": "say", "gave": "give", "given": "give",
+             "ran": "run", "built": "build", "bought": "buy", "brought": "bring", "caught": "catch", "fell": "fall",
+             "left": "leave", "lost": "lose", "won": "win", "began": "begin", "begun": "begin", "broke": "break",
+             "ate": "eat", "drove": "drive", "flew": "fly", "threw": "throw", "wore": "wear", "worn": "wear"}
+TOPIC_RAISED = re.compile(r"\b(?:came|comes|come|coming|brought|brings?|bringing)\s+up\b", re.I)
+NEGATION = re.compile(r"\b(?:not|never|no|nothing|nobody|none|cannot|\w+n't|without)\b", re.I)
+
+
 def stem_token(word):
     """Small conservative stemmer for matching anchor descriptions."""
-    word = word.casefold()
+    word = IRREGULAR.get(word.casefold(), word.casefold())
+    suffix = ""
     if len(word) > 4 and word.endswith("ies"):
         word = word[:-3] + "y"
     elif len(word) > 4 and word.endswith("ied"):
         word = word[:-3] + "y"
     elif len(word) > 4 and word.endswith("ing"):
-        word = word[:-3]
+        word, suffix = word[:-3], "ing"
     elif len(word) > 4 and word.endswith("ed"):
-        word = word[:-2]
+        word, suffix = word[:-2], "ed"
     elif len(word) > 4 and word.endswith("es"):
         word = word[:-2]
     elif len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        word = word[:-1]
+    if suffix and len(word) > 3 and word[-1] == word[-2] and word[-1] not in "aeiouls":
         word = word[:-1]
     if len(word) > 3 and word.endswith("e"):
         word = word[:-1]
@@ -180,7 +199,8 @@ def stem_token(word):
 def content_terms(text):
     """Return normalized content stems without question and relation filler."""
     terms = set()
-    for token in tokens(text):
+    text = TOPIC_RAISED.sub(" ", text or "")
+    for token in [part for raw in tokens(text) for part in re.findall(r"[a-z]+|\d+", raw)]:
         if token.isdigit() or token in STOP_TERMS:
             continue
         stemmed = stem_token(token)
@@ -188,6 +208,23 @@ def content_terms(text):
             continue
         terms.add(stemmed)
     return terms
+
+
+def observation_fields(db, sid, row_id):
+    if not row_id:
+        return ""
+    found = db.execute("SELECT body FROM observation WHERE source=? AND id=?", (sid, row_id)).fetchone()
+    if found is None:
+        return ""
+    try:
+        body = json.loads(found[0])
+    except (TypeError, ValueError):
+        return ""
+    parts = []
+    for field in ("environment", "progression", "activities", "events", "state_changes", "visible_entities"):
+        value = body.get(field)
+        parts.extend(value if isinstance(value, list) else [value] if isinstance(value, str) else [])
+    return " ".join(str(part) for part in parts)
 
 
 def anchor_is_speech(text):
@@ -201,9 +238,43 @@ def _coordinated_modality_request(query):
         for right in visual:
             first, second = sorted((left, right), key=lambda match: match.start())
             between = query[first.end():second.start()]
-            if re.search(r"\b(?:and|or|both|plus|also)\b|\bas well as\b", between, re.I):
+            if re.search(r"\b(?:and|or|both|plus|also)\b|\bas well as\b|,\s*(?:what|where|which|who|how)\b",
+                         between, re.I):
                 return True
     return False
+
+
+_COMPONENT_SPEECH_CUE = re.compile(
+    r"\b(?:say|says|said|saying|tell|tells|told|telling|speak|speaks|spoke|spoken|speaking|"
+    r"mention|mentions|mentioned|mentioning|discuss|discusses|discussed|discussing|"
+    r"talk|talks|talked|talking|warn|warns|warned|ask|asks|asked|"
+    r"reply|replied|answer|answered|quote|utterance|statement|list|lists|listed|"
+    r"recount|recounts|recalled|recall|shout|shouts|shouted|call|calls|called)\b"
+    r"|\bwhat\s+(?:are|were)\s+(?:they|we)\s+(?:looking|searching)\s+for\b",
+    re.I,
+)
+_COMPONENT_VISUAL_CUE = re.compile(r"""\b(?:
+    visible|visibly|visually|visual|
+    shown|
+    see|sees|saw|seen|seeing|appearance|surroundings|
+    appears?|appeared|appearing|
+    on[\s-]?screen|
+    looks?\s+like|looked\s+like|
+    what(?:'s|\s+is|\s+are|\s+was|\s+were)\s+(?:on|in)\s+(?:the\s+)?(?:screen|table|inventory|crafting\s+screen|frame|shot|scene|room|background|area)\b|
+    what(?:\s+does|\s+do|\s+did|'s)\s+(?:the\s+|this\s+|that\s+|it\s+|everything\s+)?(?:screen|shot|scene|clip|view|place|room|area|setting|environment|inventory|crafting\s+screen|video|it|everything)?\s*(?:show|shows|display|displays|contain|contains|look\s+like|looks\s+like)\b|
+    what(?:\s+is|\s+was|'s)\s+(?:visible|shown|displayed|happening|going\s+on|appearing)\b|
+    what\s+(?:is|was|are|were)\s+(?:happening\s+)?(?:on\s+screen|visible|shown)\b|
+    what\s+(?:kind|type)\s+of\s+(?:place|room|setting|environment|location|scene|area)\b|
+    what\s+place\b|
+    where\s+(?:are|were|is|was)\s+(?:they|we|he|she|i)\b|
+    what\s+(?:are|were)\s+(?:they|we|he|she)\s+doing\b|
+    who\s+(?:is|was|are|were)\s+(?:on\s+screen|visible|shown|in\s+the\s+(?:shot|scene|frame|clip))\b|
+    (?:shot|scene|screen|frame|clip|visuals?|footage)\s+(?:look|looks|show|shows|display|displays)\b|
+    in\s+the\s+(?:inventory|crafting\s+screen|frame|shot|scene)\b|
+    what\s+can\s+be\s+seen\b|
+    what\b[^?]{0,60}\bcan\s+(?:you|we)\s+(?:actually\s+)?(?:see|notice|spot)\b|
+    what\b[^?]{0,60}\b(?:are|is)\s+(?:visible|shown)\b
+)\b""", re.I | re.X)
 
 
 def _explicit_speech_only(query):
@@ -215,17 +286,90 @@ def _explicit_speech_only(query):
     ))
 
 
+def _component_clauses(query):
+    parts = re.split(
+        r"(?:(?<=[,;])\s*(?:and\s+)?|\s+and\s+)(?=(?:what|where|which|who|whom|whose|how|when|why)\b)",
+        query, flags=re.I,
+    )
+    clauses = []
+    for part in parts:
+        part = part.strip(" ,;")
+        if not part:
+            continue
+        while_match = re.search(r"\bwhile\b", part, re.I)
+        if while_match and while_match.start() > 0:
+            left, right = part[:while_match.start()].strip(" ,;"), part[while_match.start():].strip(" ,;")
+            clauses.extend(item for item in (left, right) if item)
+        else:
+            clauses.append(part)
+    return clauses or [query.strip()]
+
+
+def _clause_component(clause):
+    speech = _COMPONENT_SPEECH_CUE.search(clause)
+    visual = _COMPONENT_VISUAL_CUE.search(clause)
+    if speech and visual:
+        if _coordinated_modality_request(clause):
+            return "both"
+        # Reported speech such as "saying they know what it looks like" is one speech request.
+        return "speech" if speech.start() < visual.start() else "visual"
+    if speech:
+        return "speech"
+    if visual:
+        return "visual"
+    return "context"
+
+
+def requested_components(query):
+    """Separate independently requested spoken and visible answer components."""
+    empty = dict(speech=False, visual=False, mixed=False, speech_query="", visual_query="",
+                 speech_clause="", visual_clause="", context_clause="", clauses=[], roles=[])
+    if not isinstance(query, str) or not query.strip():
+        return empty
+    clauses = _component_clauses(query)
+    roles = [_clause_component(clause) for clause in clauses]
+    speech = any(role in {"speech", "both"} for role in roles)
+    visual = any(role in {"visual", "both"} for role in roles)
+    if visual_only(query):
+        speech, visual = False, True
+    if _explicit_speech_only(query):
+        visual, speech = False, True
+    speech_parts = [clause for clause, role in zip(clauses, roles) if role in {"speech", "both"}]
+    visual_parts = [clause for clause, role in zip(clauses, roles) if role in {"visual", "both"}]
+    context_parts = [clause for clause, role in zip(clauses, roles) if role == "context"]
+    if speech and not speech_parts:
+        speech_parts = [query]
+    if visual and not visual_parts:
+        visual_parts = [query]
+    return dict(
+        speech=speech, visual=visual,
+        mixed=speech and visual and not visual_only(query) and not _explicit_speech_only(query),
+        speech_query=" ".join(speech_parts + context_parts).strip() or query,
+        visual_query=" ".join(visual_parts + context_parts).strip() or query,
+        speech_clause=" ".join(speech_parts).strip(), visual_clause=" ".join(visual_parts).strip(),
+        context_clause=" ".join(context_parts).strip(), clauses=clauses, roles=roles,
+    )
+
+
+def asks_both(query):
+    components = requested_components(query)
+    return components["speech"] and components["visual"]
+
+
+def explicit_mixed(query):
+    return bool(requested_components(query)["mixed"])
+
+
 def requested_modality(query):
     """Infer whether the question asks for speech, visual evidence, or both."""
     if visual_only(query):
         return "visual"
-    speech = bool(SPEECH_REQUEST.search(query))
-    visual = bool(VISUAL_REQUEST.search(query))
-    if speech and visual and _coordinated_modality_request(query) and not _explicit_speech_only(query):
+    components = requested_components(query)
+    if components["mixed"]:
         return "mixed"
-    if SPEECH_ONLY_ANALYSIS.search(query) or speech or _explicit_speech_only(query):
+    if components["speech"]:
         return "speech"
-    if visual:
+    if components["visual"]:
         return "visual"
     return "mixed"
 
@@ -377,63 +521,90 @@ def _resolve_single(engine, project, sources, description, *, speech_allowed, re
         return dict(status="speech_excluded", description=description,
                     message="Speech evidence is excluded from this request, so the spoken anchor "
                             "cannot be established.")
-    result = retrieve(description, speech_allowed, list(sources))
-    findings = result.get("findings", result) if isinstance(result, dict) else list(result or [])
-    coverage = result.get("coverage", []) if isinstance(result, dict) else []
-    incomplete = any(isinstance(row, dict) and row.get("state") != "searched" for row in coverage)
     anchor_terms = content_terms(description)
     if not anchor_terms:
-        return dict(status="missing", description=description, coverage=coverage,
+        return dict(status="missing", description=description, coverage=[],
                     message="The requested anchor does not contain a descriptive event to locate.")
-    required = len(anchor_terms) if len(anchor_terms) <= 2 else max(2, ceil(.66 * len(anchor_terms)))
+    negated = bool(NEGATION.search(description))
+    if negated and not anchor_speech:
+        return dict(status="missing", description=description, coverage=[],
+                    message=f"The anchor \"{description}\" describes something that did not happen, which "
+                            "cannot be located as a visible event, so no surrounding evidence was retrieved.")
+    words = [word for word in re.findall(r"[a-z]+|\d+", description.casefold())
+             if word not in STOP_TERMS and (stem_token(word) in anchor_terms or word.isdigit())]
+    search_text = " ".join(dict.fromkeys(words)) or description
+    findings, coverage = [], []
+    for include_speech in ([True] if anchor_speech else [False, True] if speech_allowed else [False]):
+        result = retrieve(search_text, include_speech, list(sources))
+        findings.extend(result.get("findings", result) if isinstance(result, dict) else list(result or []))
+        coverage.extend(result.get("coverage", []) if isinstance(result, dict) else [])
+    incomplete = any(isinstance(row, dict) and row.get("state") != "searched" for row in coverage)
+    required = (len(anchor_terms) if len(anchor_terms) <= 2 else max(2, ceil(.66 * len(anchor_terms)))
+                if len(anchor_terms) < 4 else ceil(.5 * len(anchor_terms)))
     order = {sid: index for index, sid in enumerate(sources)}
     visual_candidates, speech_candidates, speech_mentions = [], [], []
     seen = set()
-    with engine.store.connect() as db:
-        for row in findings:
-            sid = row.get("video_id")
-            if sid not in sources:
-                continue
-            source = sources[sid]
-            start, end = row.get("start"), row.get("end")
-            if type(start) is not int or type(end) is not int or not 0 <= start < end <= source["duration"]:
-                continue
-            refs = []
-            for locator in row.get("evidence", []):
-                if not isinstance(locator, dict) or not locator.get("id"):
+
+    def collect(rows_found):
+        with engine.store.connect() as db:
+            for row in rows_found:
+                sid = row.get("video_id")
+                if sid not in sources:
                     continue
-                ref = evidence_record(db, sid, locator["id"], kind=locator.get("kind"))
-                if not ref:
+                source = sources[sid]
+                start, end = row.get("start"), row.get("end")
+                if type(start) is not int or type(end) is not int or not 0 <= start < end <= source["duration"]:
                     continue
-                in_span = (start <= ref["time"] < end) if ref["kind"] == "frame" else (
-                    start <= ref["start"] < ref["end"] <= end)
-                if in_span:
-                    refs.append(ref)
-            if not refs:
-                continue
-            text = " ".join([row.get("answer", ""), row.get("support_text", ""),
-                             *[str(unit.get("text", "")) for unit in row.get("support_units", [])
-                               if isinstance(unit, dict)]])
-            overlap = anchor_terms & content_terms(text)
-            if len(overlap) < required:
-                continue
-            identity = (sid, start, end, row.get("answer"),
-                        tuple(sorted(ref["id"] for ref in refs)))
-            if identity in seen:
-                continue
-            seen.add(identity)
-            candidate = row | {
-                "video_id": sid, "start": start, "end": end, "evidence": refs,
-                "_match": round(len(overlap) / len(anchor_terms), 3),
-            }
-            kinds = {ref["kind"] for ref in refs}
-            if anchor_speech:
-                if "transcript" in kinds:
-                    speech_candidates.append(candidate)
-            elif "frame" in kinds:
-                visual_candidates.append(candidate)
-            elif "transcript" in kinds:
-                speech_mentions.append(candidate)
+                refs = []
+                for locator in row.get("evidence", []):
+                    if not isinstance(locator, dict) or not locator.get("id"):
+                        continue
+                    ref = evidence_record(db, sid, locator["id"], kind=locator.get("kind"))
+                    if not ref:
+                        continue
+                    in_span = (start <= ref["time"] < end) if ref["kind"] == "frame" else (
+                        start <= ref["start"] < ref["end"] <= end)
+                    if in_span:
+                        refs.append(ref)
+                if not refs:
+                    continue
+                text = " ".join([row.get("answer", ""), row.get("support_text", ""),
+                                 *[str(unit.get("text", "")) for unit in row.get("support_units", [])
+                                   if isinstance(unit, dict)],
+                                 observation_fields(db, sid, row.get("id"))])
+                found_terms = content_terms(text)
+                overlap = {term for term in anchor_terms if term in found_terms or len(term) >= 4 and any(
+                    other.startswith(term) for other in found_terms)}
+                if len(overlap) < required:
+                    continue
+                if negated and not NEGATION.search(row.get("answer", "")):
+                    continue
+                identity = (sid, start, end, row.get("answer"),
+                            tuple(sorted(ref["id"] for ref in refs)))
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                candidate = row | {
+                    "video_id": sid, "start": start, "end": end, "evidence": refs,
+                    "_match": round(len(overlap) / len(anchor_terms), 3),
+                }
+                kinds = {ref["kind"] for ref in refs}
+                if anchor_speech:
+                    if "transcript" in kinds:
+                        speech_candidates.append(candidate)
+                elif "frame" in kinds:
+                    visual_candidates.append(candidate)
+                elif "transcript" in kinds:
+                    speech_mentions.append(candidate)
+
+    collect(findings)
+    if not anchor_speech and not visual_candidates and len(words) >= 3:
+        for index in range(min(len(words), 4)):
+            partial = " ".join(words[:index] + words[index + 1:])
+            result = retrieve(partial, False, list(sources))
+            collect(result.get("findings", result) if isinstance(result, dict) else list(result or []))
+            if visual_candidates:
+                break
     candidates = speech_candidates if anchor_speech else visual_candidates
     if not candidates:
         if not anchor_speech and speech_allowed and speech_mentions:

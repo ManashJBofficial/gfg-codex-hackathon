@@ -52,13 +52,14 @@ def citation_rows(db, source, citations, include_speech):
                 continue
             evidence = [row for row in body.get("evidence", []) if include_speech or row.get("kind") != "transcript"]
             if evidence and (text := observation_answer(body)):
-                rows.append(dict(id=ref, start=observation["start"], end=observation["end"], evidence=evidence,
-                                 kind="ai_observation", answer=text, uncertainty=body.get("uncertainty", "")))
+                rows.append(dict(id=ref, video_id=source["id"], start=observation["start"], end=observation["end"],
+                                 evidence=evidence, kind="ai_observation", answer=text,
+                                 uncertainty=body.get("uncertainty", "")))
         elif include_speech:
             transcript = db.execute("SELECT id,start,end,track,text FROM transcript WHERE source=? AND id=?",
                                     (source["id"], ref)).fetchone()
             if transcript:
-                rows.append(dict(id=ref, start=transcript["start"], end=transcript["end"],
+                rows.append(dict(id=ref, video_id=source["id"], start=transcript["start"], end=transcript["end"],
                                  kind="transcript", answer=transcript["text"],
                                  evidence=[dict(transcript) | {"kind": "transcript"}]))
     return rows
@@ -81,7 +82,7 @@ def indexed_results(store, source, response, include_speech):
                             if row["start"] <= first["time"] < row["end"]), None)
         if observation is None:
             return []
-        resolved = [dict(id=observation["id"], start=observation["start"], end=observation["end"],
+        resolved = [dict(id=observation["id"], video_id=source["id"], start=observation["start"], end=observation["end"],
                          kind="ai_observation", answer=observation_answer(observation["body"]), evidence=evidence)]
     return [row | {"citations": [row]} for row in resolved]
 
@@ -126,7 +127,8 @@ def record_search_coverage(aggregate, result):
         if not isinstance(row, dict) or not row.get("video_id"):
             continue
         if row["video_id"] in positions:
-            rows[positions[row["video_id"]]] = row
+            if rows[positions[row["video_id"]]].get("state") == "searched":
+                rows[positions[row["video_id"]]] = row
         else:
             positions[row["video_id"]] = len(rows)
             rows.append(row)

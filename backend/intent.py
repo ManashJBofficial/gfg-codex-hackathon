@@ -79,7 +79,8 @@ def visual_clock_request(question):
     """A request to inspect what is on screen at a clock point."""
     visible = re.search(r"\b(?:visibl\w*|visually|see|on.screen|look(?:s|ed)? like|appear\w*|"
                         r"frames?|show|shown|describe|legible|labels?|tooltip|caption|inscription|"
-                        r"expressions?|colou?r|exactly\s+\d{1,3}:\d{2}|what .{1,35} fills)\b", question, re.I)
+                        r"expressions?|colou?r|exactly\s+\d{1,3}:\d{2}|what .{1,35} fills|"
+                        r"hold(?:s|ing)?|wear(?:s|ing)?|carr(?:y|ies|ying)|standing|sitting|seated)\b", question, re.I)
     spoken = re.search(r"\b(?:what (?:did|does) .{0,45}\b(?:say|said|discuss)|transcript|spoken)\b", question, re.I)
     if not (visual_only(question) or visible and not spoken):
         return False
@@ -90,7 +91,7 @@ def visual_clock_request(question):
 
 MIXED_CLOCK_VISUAL = re.compile(
     r"\b(?:visibl\w*|visually|on.screen|appear\w*|shown|see|saw|looks?\s+like|colou?rs?|"
-    r"fram(?:e|ing|ed)|setting|flowers?|objects?)\b", re.I,
+    r"fram(?:e|ing|ed)|setting|objects?)\b", re.I,
 )
 MIXED_CLOCK_SPEECH = re.compile(
     r"\b(?:say|says|said|saying|speaker|speakers|tell|tells|mention|explain|transcript|spoken)\b",

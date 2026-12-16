@@ -394,7 +394,7 @@ def attach_transcript_context(store, sources, rows, *, limit=20):
     result = list(rows)
     with store.connect() as db:
         for index, row in enumerate(result[:limit]):
-            if row.get("kind") != "transcript" or row.get("support_text"):
+            if row.get("kind") != "transcript" or row.get("support_text") or row.get("context_text"):
                 continue
             sid = row.get("video_id")
             refs = [ref for ref in row.get("evidence", []) if ref.get("kind") == "transcript"]
@@ -433,7 +433,7 @@ def attach_transcript_context(store, sources, rows, *, limit=20):
                               or (following["text"].strip()[:1].islower())):
                 parts.append(following["text"].strip())
             if len(parts) > 1:
-                result[index] = row | {"support_text": " ".join(part for part in parts if part)}
+                result[index] = row | {"context_text": " ".join(part for part in parts if part)}
     return result
 
 

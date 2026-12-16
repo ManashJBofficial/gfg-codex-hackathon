@@ -27,6 +27,8 @@ from backend.engine import Engine
 from backend.store import Store, add_text
 from test_ingestion import Encoder
 
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 class Task5Tests(unittest.TestCase):
     @classmethod

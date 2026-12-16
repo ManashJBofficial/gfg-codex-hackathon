@@ -8,6 +8,8 @@ from backend.conversations import coverage_snapshot
 from backend.store import Store, add_text
 from scripts.consolidate_catalogs import consolidate
 
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 class CatalogConsolidationTests(TestCase):
     def setUp(self):

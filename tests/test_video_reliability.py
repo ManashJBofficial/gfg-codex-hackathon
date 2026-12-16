@@ -10,6 +10,8 @@ from backend.provider_usage import ProviderBudgetExhausted
 from backend.store import Store
 from backend.screen_text import near_phrase
 
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 class VideoReliabilityTests(unittest.TestCase):
     def test_acceptance_refuses_when_shared_request_limit_is_reached(self):

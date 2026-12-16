@@ -11,7 +11,7 @@ import numpy as np
 from .audio_processing import RATE, SpeechProcessor, track_candidates, window_signals
 from .config import US, encode
 from .media import assert_original
-from .retrieval import STOP_WORDS, reformulate, tokens
+from .retrieval import STOP_WORDS, reformulate, token_variants, tokens
 from .semantic import encoder
 from .store import add_text, db_asset, invalidate_speech_context, revise
 from .telemetry import progress
@@ -278,9 +278,13 @@ def speech_findings(db, source, query, limit=6, *, bounds=None, observe_channels
         "", query, flags=re.I,
     )
     query = cleaned or query
-    originals = list(dict.fromkeys(word for word in tokens(query)
+    raw_tokens = tokens(query)
+    originals = list(dict.fromkeys(word for word in raw_tokens
                                   if word not in STOP_WORDS and word not in SPEECH_STOP_WORDS
                                   and word not in SPEECH_QUERY_META))
+    originals = list(dict.fromkeys(originals + [word for word in sorted(token_variants(raw_tokens))
+                                               if word not in STOP_WORDS and word not in SPEECH_STOP_WORDS
+                                               and word not in SPEECH_QUERY_META]))
     if not originals:
         return []
     progress("speech")
@@ -318,7 +322,7 @@ def speech_findings(db, source, query, limit=6, *, bounds=None, observe_channels
     matched = {}
     for row in rows:
         if row["id"] in lexical:
-            terms = set(tokens(row["text"]))
+            terms = token_variants(tokens(row["text"]))
             matched[row["id"]] = {base for base, variants in families.items() if variants & terms}
     frequency = Counter(base for hits in matched.values() for base in hits)
     weight = {base: 1 + log((len(matched) + 1) / (count + 1)) for base, count in frequency.items()}
@@ -333,7 +337,7 @@ def speech_findings(db, source, query, limit=6, *, bounds=None, observe_channels
         if not hits:
             if score < 0.49 or len(tokens(row["text"])) < 3:
                 continue
-            terms = set(tokens(row["text"]))
+            terms = token_variants(tokens(row["text"]))
             hits = {base for base, variants in families.items() if variants & terms}
         strength = sum(weight.get(base, 1) for base in sorted(hits))
         evidence = {name: row[name] for name in ("id", "track", "start", "end", "text")}

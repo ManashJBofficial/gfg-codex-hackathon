@@ -9,6 +9,8 @@ from backend.config import DATA_ROOT, DEEPSEEK_MODEL, DEEPSEEK_URL, ROOT, Settin
 from backend.reasoner import ProviderAccountUnavailable, Reasoner, TemporaryProviderError
 from backend.store import Store
 
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 class EvidenceProviderTests(TestCase):
     def test_busy_usage_ledger_fails_closed_before_transmission(self):

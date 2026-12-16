@@ -20,6 +20,8 @@ from backend.intent import mixed_clock_visual_request
 from backend.store import add_text, revise
 from test_ingestion import Encoder
 
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 class ConversationalTests(unittest.TestCase):
     def setUp(self):
@@ -159,8 +161,10 @@ class ConversationalTests(unittest.TestCase):
         else:
             text = ("A crocodile attacks the harbor." if getattr(self, "unrelated_claim", False)
                     else "The closing scene shows a repaired brass beacon BX-17.")
+            packet = json.loads(prompt.rsplit(" Evidence: ", 1)[1]) if " Evidence: " in prompt else {}
+            beacon = next((alias for alias, row in packet.items() if "brass beacon" in str(row.get("text", ""))), "E3")
             answer = dict(claims=[dict(text=text,
-                                       refs=["E99" if getattr(self, "bad_citation", False) else "E3"])],
+                                       refs=["E99" if getattr(self, "bad_citation", False) else beacon])],
                           uncertainty="", more=[])
         return httpx.Response(200, json=dict(model="deepseek-flash", usage=dict(prompt_tokens=120, completion_tokens=36),
                               choices=[dict(finish_reason="stop", message=dict(content=encode(answer)))]))
@@ -216,7 +220,7 @@ class ConversationalTests(unittest.TestCase):
         with patch.object(self.engine, "ask", side_effect=AssertionError("Temporal route reached keyword or CLIP search")):
             cases = [
                 ("tell me about the last part of the video what is it about", "brass beacon", 1440, 1800),
-                ("How does the recording start?", "harbor", 0, 360),
+                ("How does the recording start?", "harbor", 0, 300),
                 ("What happens in the middle?", "cedar footbridge", 720, 1080),
                 ("What was happening around 25 minutes?", "blue lantern", 1485, 1515),
                 ("Give me the final few minutes.", "brass beacon", 1620, 1800),
@@ -802,8 +806,9 @@ class ConversationalTests(unittest.TestCase):
         item = dict(id=row["id"], video_id="split", kind="transcript", start=row["start"], end=row["end"],
                     answer=row["text"], evidence=[dict(row) | {"kind": "transcript"}])
         result = attach_transcript_context(self.store, {"split": source}, [item])[0]
-        self.assertIn("The altar is in the old city.", result["support_text"])
-        self.assertIn("you survive the long fight.", result["support_text"])
+        self.assertIn("The altar is in the old city.", result["context_text"])
+        self.assertIn("you survive the long fight.", result["context_text"])
+        self.assertNotIn("support_text", result)
         self.assertEqual(result["evidence"][0]["id"], row["id"])
 
     def test_visual_search_prefers_relevant_indexed_evidence_over_frame_recovery(self):

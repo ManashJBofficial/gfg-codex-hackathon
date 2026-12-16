@@ -10,6 +10,8 @@ from backend.config import DATA_ROOT, DEEPSEEK_MODEL, DEEPSEEK_URL, ROOT
 from backend.provider_usage import ProviderBudgetExhausted
 from backend.reasoner import ProviderAccountUnavailable
 
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
 
 class AcceptanceAccountingTests(TestCase):
     def test_accounting_only_preserves_history_and_restrictions(self):
