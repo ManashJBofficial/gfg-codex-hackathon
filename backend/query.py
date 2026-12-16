@@ -14,7 +14,7 @@ from .indexed_lookup import allows_visual_suggestions, indexed_findings
 from .overview import contextual_answer
 from .knowledge_answer import answer as knowledge_answer, QUOTE
 from .media import assert_original, evidence_packet, marks
-from .intent import Intent, compact_playback, interpret, relative_turn, requested_clock, scene_confirmation, scene_turn, searched_scope
+from .intent import Intent, compact_playback, interpret, relative_turn, requested_clock, scene_confirmation, scene_turn, searched_scope, visual_only
 from .reasoner import InvalidModelOutput, ModelError, choice, object_schema, short_text
 from .retrieval import ACTION_WORDS, PRECISE_VISUAL_VERSION, precise_visual_candidates, progressive_visual_candidates, retrieve, tokens
 from .store import add_text, db_asset, revise, save_frames
@@ -424,6 +424,7 @@ def run_investigation(store, encoder, reasoner, settings, source_id, query, cont
         exhaustive = bool(words & {"all", "each", "every", "repeated"}) or (
             "how many" in claim_text(query) or requested_multiple(query)
         )
+    transcripts = transcripts and not visual_only(query)
     speech_query = bool(transcripts and (intent.kind == "speech" or words & {
         "speech", "conversation", "discuss", "discussed", "spoken", "talked", "transcript", "explained",
     }))
@@ -517,6 +518,12 @@ def run_investigation(store, encoder, reasoner, settings, source_id, query, cont
     if control is None:
         with store.connect() as db:
             findings = indexed_findings(db, source, query, transcripts)
+            if transcripts and not investigate_visual and anchor_time is None and intent.kind in {"scene", "action", "speech"}:
+                # Transcript text locates discussion independently of visual evidence.
+                spoken = speech_findings(db, source_id, query, limit=4, lexical_only=True)
+                direct = [row for row in findings if row.get("match") == "direct"]
+                related = [row for row in findings if row.get("match") != "direct"]
+                findings = [*direct, *spoken, *related]
             if anchor_time is not None:
                 findings = [finding for finding in findings if finding["start"] <= anchor_time < finding["end"]]
             if not investigate_visual:

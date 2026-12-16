@@ -177,9 +177,17 @@ def mark_verified(store, record, candidate):
 
 def default_cloud(engine):
     record = read(engine.store)
-    return bool(record["completed"] and record["default_mode"] == "auto"
-                and verified(record, engine.settings)
-                and "context" in (engine.reasoner.workspace_modalities() or ()))
+    profile = profile_metadata(record)
+    if profile:
+        # Managed and wizard-selected providers become the default only after
+        # setup is completed and the active provider identity is verified.
+        ready = bool(record["completed"] and record["default_mode"] == "auto"
+                     and verified(record, engine.settings))
+    else:
+        # Legacy environment configuration has no provider profile row. It still
+        # requires an explicit workspace grant (cloud_modalities) and cloud mode.
+        ready = record["default_mode"] == "auto"
+    return bool(ready and "context" in (engine.reasoner.workspace_modalities() or ()))
 
 
 def default_for_scope(engine, project, ids=None, include_speech=True, *, conversation=None, request_id=None, query=None):

@@ -16,6 +16,7 @@ from backend.conversation_relevance import requested_count
 from backend.conversational import (event_context_reply, format_claims, local_plan, location_qualifiers,
                                      occurrence_anchor_times, occurrence_predicate, overview_comparison_covered,
                                      progression_overview, visual_occurrence_rows)
+from backend.evidence_plan import project_comparison
 from backend.intent import scene_confirmation
 from backend.production_planning import (Execution, episode_selection, individual_window, local_execution, project_execution,
                                          request_plan)
@@ -161,6 +162,53 @@ class ProductionRecoveryTests(TestCase):
             request_plan("Find the relevant recording", sources, None,
                          lambda *_: payload | {"scope": "whole_scope"})
 
+    def test_provider_plan_preserves_speech_and_end_comparison_semantics(self):
+        sources = {"a": {}, "b": {}}
+        altar_query = ("Where in the series does a player use an amethyst altar, and what does it "
+                       "help them survive?")
+        plan = provider_plan(intent="search", scope="project", required_modalities=["visual"],
+                             optional_modalities=["speech"], source_ordinals=[], reach="whole_scope",
+                             count=0, distinct=False, chronological=False, non_overlap=False)
+        projected = project_execution(plan, None, sources, None, query=altar_query, speech_allowed=True)
+        self.assertEqual(projected.tool, "search")
+        self.assertIn("speech", projected.required)
+        visual_plan = provider_plan(intent="search", scope="project", required_modalities=["visual"],
+                                    optional_modalities=["speech"], source_ordinals=[], reach="whole_scope",
+                                    count=0, distinct=False, chronological=False, non_overlap=False)
+        visual_only = project_execution(
+            visual_plan, None, sources, None,
+            query="Which recording shows a creeper? Use visual evidence only.", speech_allowed=True)
+        self.assertEqual(visual_only.required, ("visual",))
+        silent = project_execution(plan, None, sources, None, query=altar_query, speech_allowed=False)
+        self.assertEqual(silent.required, ("visual",))
+        compare = provider_plan(intent="compare", scope="project",
+                                required_modalities=["visual", "speech"], optional_modalities=[],
+                                source_ordinals=[], reach="whole_scope", count=0,
+                                distinct=False, chronological=False, non_overlap=False)
+        projected = project_execution(
+            compare, None, sources, None,
+            query="Compare the final minutes of Day 7 and Day 8: how does each session end?")
+        self.assertEqual(projected.tool, "cross_comparison")
+        episode = provider_plan(intent="episode_plan", scope="project",
+                                required_modalities=["visual", "speech"], optional_modalities=[],
+                                source_ordinals=[], reach="whole_scope", count=0,
+                                distinct=False, chronological=False, non_overlap=False)
+        self.assertIsNone(project_execution(
+            episode, None, sources, None,
+            query="Walk me through how Day 8 develops from its opening crafting to its ending."))
+
+    def test_generic_summary_comparisons_are_not_forced_to_visual_lanes(self):
+        query = "Compare what happens across both recordings and explain how the two sessions differ."
+        self.assertIsNone(project_comparison(query))
+        self.assertEqual(local_plan(query)[0]["tool"], "overview")
+        self.assertIsNone(local_execution(query, "overview", {"a": {}, "b": {}}))
+        ending = local_plan("Compare the final minutes of Day 7 and Day 8: how does each session end?")[0]
+        self.assertEqual((ending["tool"], ending["part"], ending["span_seconds"]),
+                         ("temporal", "ending", 60))
+        self.assertEqual(local_plan(
+            "What appears on screen at the end of the program after the closing remarks? "
+            "Use visual evidence only.")[0]["part"], "ending")
+
     def test_optional_audio_channel_does_not_force_acoustic_tool(self):
         plan = provider_plan()
         execution = project_execution(plan, None, {"a": {}, "b": {}}, None)
@@ -182,6 +230,11 @@ class ProductionRecoveryTests(TestCase):
         execution = local_execution(query, "search", {"a": {}, "b": {}})
         self.assertEqual((execution.tool, execution.temporal_context, execution.verification),
                          ("events", True, "events"))
+
+    def test_visual_wording_does_not_override_an_explicit_speech_route(self):
+        query = "What did the speaker say about the visible damage? Use only the transcript."
+        self.assertEqual(local_plan(query)[0]["tool"], "speech")
+        self.assertIsNone(local_execution(query, "speech", {"a": {}}))
 
     def test_shared_visual_comparison_is_not_speech_only(self):
         query = ("Find locations or structures that appear in both recordings. Compare them "

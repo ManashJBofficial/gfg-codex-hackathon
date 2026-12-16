@@ -76,6 +76,14 @@ def normalized_claim(text):
     return " ".join(text.strip().rstrip(".!?").casefold().split())
 
 
+def quote_words(text):
+    """Normalize punctuation/typographic quotes while preserving word order."""
+    normalized = (text.replace("\u2019", "'").replace("\u2018", "'")
+                  .replace("\u201c", '"').replace("\u201d", '"'))
+    normalized = re.sub(r"[^\w\s']+", " ", normalized.casefold())
+    return " ".join(normalized.split())
+
+
 def inspect_claim(claim, aliases, *, editorial=False):
     """Return deterministic diagnostics and whether semantic review is still needed."""
     if not isinstance(claim, dict):
@@ -108,9 +116,11 @@ def inspect_claim(claim, aliases, *, editorial=False):
     if not refs:
         return None, "missing_evidence"
     text_scope = " ".join((aliases[ref]["answer"] + " " + aliases[ref].get("support_text", "")) for ref in refs)
-    if any(normalized_claim(quote) not in normalized_claim(text_scope)
-           for quote in re.findall(r'[“"]([^”"]+)[”"]', text)):
-        return None, "unverified_quote"
+    scope_words = quote_words(text_scope)
+    for quote in re.findall(r'[“"]([^”"]+)[”"]', text):
+        quote_text = quote_words(quote)
+        if not quote_text or f" {quote_text} " not in f" {scope_words} ":
+            return None, "unverified_quote"
     exact = claim_type == "fact" and len(refs) == 1 and refs[0] in matching
     return claim | {"type": claim_type, "refs": refs, "text": text.strip()}, (
         "supported_extract" if exact else "needs_review")

@@ -58,6 +58,7 @@ class Engine:
         self.audio_jobs = {}
         self.readers = Counter()
         self.query_locks = [RLock() for _ in range(16)]
+        self.conversation_locks = [RLock() for _ in range(16)]
 
     def start(self):
         self.ingestion.start(recover=self.settings.auto_index)

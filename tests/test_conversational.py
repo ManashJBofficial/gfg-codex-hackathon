@@ -12,9 +12,11 @@ import httpx
 
 from backend.app import create_app
 from backend.config import DATA_ROOT, ConfigurationError, DEEPSEEK_MODEL, DEEPSEEK_URL, DEEPSEEK_VERSION, ROOT, Settings, US, encode
-from backend.conversational import converse
-from backend.conversations import TurnChanged
+from backend.conversational import answer_prompt, converse, local_plan, temporal_records
+from backend.conversation_context import attach_transcript_context
+from backend.conversations import Conversations, TurnChanged
 from backend.engine import Engine
+from backend.intent import mixed_clock_visual_request
 from backend.store import add_text, revise
 from test_ingestion import Encoder
 
@@ -659,3 +661,206 @@ class ConversationalTests(unittest.TestCase):
         }, False)
         self.assertEqual({row["start"] for row in rows}, {0, 1750*US})
         self.assertTrue(all("Entire recording overview" not in row["answer"] for row in rows))
+
+    def test_explicit_editorial_discovery_route_survives_provider_planning(self):
+        self.engine.consent("first", ["frames", "context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        source = self.store.source("first")
+        with self.store.connect() as db:
+            db.execute("INSERT OR REPLACE INTO consent VALUES (?,?,?,?)",
+                       (source["id"], source["fingerprint"],
+                        self.settings.model_scope + "/speech", encode(["transcripts"])))
+        self.editorial_response = True
+        result = self.ask("Find three moments worth including in a gameplay recap.", cloud=True)
+        self.assertEqual(result["tools"], ["discovery"])
+        self.assertEqual(result["failures"], [])
+        prompts = [call["messages"][-1]["content"][0]["text"] for call in self.calls]
+        self.assertFalse(any("Return a JSON plan" in prompt for prompt in prompts))
+
+    def test_bounded_range_uses_full_observation_text_and_polar_evidence(self):
+        with self.store.connect() as db:
+            row = db.execute("SELECT body FROM observation WHERE id='first-1490'").fetchone()
+            body = json.loads(row[0])
+            body.update(progression="View shifts from distant islands to open ice.",
+                        environment="Frozen ocean with scattered floating islands under a bright sky.",
+                        activities=[], events=[], state_changes=["holds cyan pickaxe"],
+                        visible_entities=["floating islands", "cyan pickaxe"])
+            db.execute("UPDATE observation SET body=? WHERE id='first-1490'", (encode(body),))
+        result = self.ask(
+            "Around 24:50–25:20, what frozen landscape and floating features appear, and what tool is held? "
+            "Use visual evidence only.", speech=False)
+        self.assertIn("first-1490", {row["id"] for row in result["findings"]}, result["answer"])
+        polar = self.ask(
+            "Around 24:50–25:20, does the video cut to a live-action studio interview? Use visual evidence only.",
+            speech=False)
+        self.assertIn("first-1490", {row["id"] for row in polar["findings"]}, polar["answer"])
+        self.assertNotIn("live-action", polar["answer"].casefold())
+
+    def test_relation_wording_does_not_override_explicit_time_range(self):
+        result = self.ask(
+            "Describe what happens around 14:45–15:20 after the cedar footbridge. Use visual evidence only.",
+            speech=False)
+        refs = {row["id"] for row in result["findings"]}
+        self.assertIn("first-890", refs, result["answer"])
+        self.assertTrue(all(885*US <= row["start"] and row["end"] <= 920*US for row in result["findings"]))
+        self.assertFalse(any("trail shelter" in row["answer"] for row in result["findings"]))
+
+    def test_clock_detail_retrieval_clips_spanning_transcripts(self):
+        with self.store.connect() as db:
+            db.execute("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)",
+                       ("clock-cloud", "first", 1, 10*US, 40*US, "Earlier setup then clouds appear.",
+                        encode({"words": [{"text": "clouds", "start": 20*US, "end": 22*US},
+                                          {"text": "later", "start": 35*US, "end": 36*US}]})))
+            add_text(db, "transcript", "first", "clock-cloud", 10*US, 40*US, "Earlier setup then clouds appear.")
+        rows = temporal_records(self.store, self.store.source("first"), (20*US, 30*US), True,
+                                slice_words=True, detail_query="clouds")
+        clipped = [row for row in rows if row["id"] == "clock-cloud"]
+        self.assertEqual(len(clipped), 1)
+        self.assertEqual(clipped[0]["answer"], "clouds")
+        self.assertEqual((clipped[0]["start"], clipped[0]["end"]), (20*US, 22*US))
+
+    def test_mixed_bounded_range_includes_nearby_speech_and_visual_context(self):
+        self.source("range", self.project, [(600, "Close-up cuts to a pottery clip.")])
+        self.speech("range", 596, "The kiln scene was completely improvised.")
+        self.speech("range", 620, "Nobody expected the pottery scene to work.")
+        query = "Around 10:00–10:30, what does the speaker say, and what is shown?"
+        seen = {}
+        result = converse(
+            self.engine, self.project, ["range"], query, True, False, Event(),
+            observe_retrieval=lambda stage, rows: seen.setdefault(stage, []).extend(rows),
+        )
+        retrieved = seen.get("retrieved", [])
+        self.assertIn("range-speech-596", {row["id"] for row in retrieved})
+        self.assertIn("range-speech-620", {row["id"] for row in retrieved})
+        self.assertIn("range-600", {row["id"] for row in retrieved})
+        self.assertEqual(local_plan(query)[0]["tool"], "temporal")
+        self.assertNotEqual(result["outcome"], "insufficient_evidence")
+
+    def test_clock_speech_keeps_complete_overlapping_utterance(self):
+        with self.store.connect() as db:
+            db.execute("INSERT INTO transcript VALUES (?,?,?,?,?,?,?)",
+                       ("clock-full", "first", 1, 1490 * US, 1520 * US,
+                        "Everything looks gray because of mountain climbing as an analogy.",
+                        encode({"words": [{"text": "Everything", "start": 1490 * US, "end": 1491 * US},
+                                          {"text": "mountain climbing", "start": 1518 * US, "end": 1520 * US}]})))
+            add_text(db, "transcript", "first", "clock-full", 1490 * US, 1520 * US,
+                     "Everything looks gray because of mountain climbing as an analogy.")
+        result = self.ask("Why is everything gray around 24:50? Use only the transcript.")
+        self.assertTrue(any(row["id"] == "clock-full" and row["end"] == 1520 * US
+                            and "mountain climbing" in row["answer"] for row in result["findings"]),
+                        result["findings"])
+        self.assertTrue(local_plan("At about 24:50, what flowers are visible and what does the "
+                                   "speaker say?")[0]["tool"] == "temporal")
+        self.assertTrue(mixed_clock_visual_request(
+            "At about 24:50, what flowers are visible and what does the speaker say?"))
+        self.assertFalse(mixed_clock_visual_request(
+            "What did the speaker say around 24:50? Use only the transcript."))
+
+    def test_followup_anchor_adds_nearby_visual_evidence(self):
+        self.source("followup", self.project, [
+            (100, "Anchor view of a frozen ocean."),
+            (160, "Nearby underwater kelp and a beach."),
+        ])
+        query = "What else should I know about that view and the nearby underwater area?"
+        seen = {}
+        converse(
+            self.engine, self.project, ["followup"], query, True, False, Event(),
+            focus=dict(video_id="followup", start=100 * US, end=130 * US, evidence=[],
+                       text="Anchor view of a frozen ocean.", prior_query="anchor"),
+            observe_retrieval=lambda stage, rows: seen.setdefault(stage, []).extend(rows),
+        )
+        retrieved = seen.get("retrieved", [])
+        self.assertIn("followup-160", {row["id"] for row in retrieved})
+        self.assertIn("followup-160", {row["id"] for row in seen.get("shortlist", [])})
+
+    def test_planning_and_prompt_guards_cover_followup_and_mixed_modalities(self):
+        self.assertEqual(local_plan(
+            "Compare the final minutes of Day 7 and Day 8: how does each session end?")[0]["part"], "ending")
+        self.assertEqual(local_plan(
+            "Compare what happens across both recordings and explain how the two sessions differ."
+        )[0]["tool"], "overview")
+        self.assertEqual(local_plan(
+            "Create four short vertical-video concepts from the most lively exchanges; "
+            "include a title and hook for each.")[0]["tool"], "discovery")
+        self.assertEqual(local_plan(
+            "What visual insert appears around that same part of the conversation?")[0]["tool"], "search")
+        ending = local_plan("What does a player announce about ending the session near the very end? "
+                            "Use only the transcript.")[0]
+        self.assertEqual((ending["part"], ending["span_seconds"]), ("ending", 60))
+        prompt = answer_prompt("Question?", {}, [], None)
+        for phrase in ("source_context", "which recording", "all directly relevant surrounding details"):
+            self.assertIn(phrase, prompt)
+
+    def test_transcript_context_completes_split_fragment_and_antecedent(self):
+        self.source("split", self.project, [(0, "A harbor scene.")])
+        self.speech("split", 100, "The altar is in the old city.")
+        self.speech("split", 104, "It used to be a pool that helped")
+        self.speech("split", 108, "you survive the long fight.")
+        with self.store.connect() as db:
+            row = db.execute("""SELECT id,track,start,end,text FROM transcript
+                                WHERE source='split' AND start=108000000""").fetchone()
+        source = self.store.source("split")
+        item = dict(id=row["id"], video_id="split", kind="transcript", start=row["start"], end=row["end"],
+                    answer=row["text"], evidence=[dict(row) | {"kind": "transcript"}])
+        result = attach_transcript_context(self.store, {"split": source}, [item])[0]
+        self.assertIn("The altar is in the old city.", result["support_text"])
+        self.assertIn("you survive the long fight.", result["support_text"])
+        self.assertEqual(result["evidence"][0]["id"], row["id"])
+
+    def test_visual_search_prefers_relevant_indexed_evidence_over_frame_recovery(self):
+        self.engine.consent("first", ["frames", "context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        self.draft_claims = [dict(text="The crew crosses the cedar footbridge.", refs=["@cedar footbridge"])]
+        original_ask = self.engine.ask
+
+        def guarded_ask(*args, **kwargs):
+            if kwargs.get("investigate_visual"):
+                raise AssertionError("Indexed visual evidence should not trigger original-frame recovery.")
+            return original_ask(*args, **kwargs)
+
+        with patch.object(self.engine, "ask", side_effect=guarded_ask):
+            result = converse(
+                self.engine, self.project, ["first"],
+                "Where does the crew cross the cedar footbridge?", False, True, Event(),
+            )
+        self.assertEqual(result["mode"], "deepseek", result)
+        self.assertEqual(result["tools"], ["search"])
+        self.assertIn("first-890", {row["id"] for row in result["findings"]})
+        self.assertIn("cedar footbridge", result["answer"])
+
+    def test_unresolved_reference_clarifies_and_opening_to_ending_routes_progression(self):
+        for query in ("What happened to the thing they mentioned?", "What did they think of it?",
+                      "When did she say that?"):
+            with self.subTest(query=query):
+                self.assertEqual(local_plan(query)[0]["tool"], "clarify")
+        self.assertEqual(local_plan(
+            "Walk me through how Day 8 develops from its opening crafting to its ending.")[0]["tool"],
+            "progression")
+
+    def test_empty_provider_draft_and_grounded_abstention_respect_strict_cloud(self):
+        self.engine.consent("first", ["frames", "context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        kinds = []
+
+        def infer(source, prompt, schema, images=(), *, kind, **kwargs):
+            kinds.append(kind)
+            if kind == "conversation_answer":
+                return dict(claims=[], uncertainty="", more=[])
+            raise AssertionError(f"Unexpected provider call: {kind}")
+
+        sessions = Conversations(self.engine)
+        convo = sessions.create(self.project, "Abstain", "video", ["first"], False)
+        with patch.object(self.engine.reasoner, "infer", side_effect=infer):
+            turn = sessions.send(self.project, convo["id"], "Describe the ending.", None, Event(),
+                                 cloud=True, strict_cloud=True)
+        assistant = turn["assistant"]
+        self.assertEqual(kinds, ["conversation_answer", "conversation_answer"])
+        self.assertEqual(assistant["mode"], "deepseek")
+        self.assertEqual(assistant["outcome"], "insufficient_evidence")
+        self.assertEqual(assistant["citations"], [])
+        self.assertEqual(assistant["failures"], [])
+        self.assertIn("does not establish", assistant["answer"])
+        with patch.object(self.engine.reasoner, "infer",
+                          side_effect=AssertionError("Provider called for a grounded local abstention")):
+            other = sessions.create(self.project, "Local abstain", "video", ["first"], False)
+            grounded = sessions.send(self.project, other["id"], "What did they say about giraffes?",
+                                     None, Event(), cloud=True, strict_cloud=True)
+        self.assertEqual(grounded["assistant"]["execution"]["mode"], "local")
+        self.assertEqual(grounded["assistant"]["outcome"], "insufficient_evidence")

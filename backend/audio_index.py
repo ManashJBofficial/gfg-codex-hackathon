@@ -2,6 +2,8 @@
 from collections import Counter
 from difflib import SequenceMatcher
 import json
+from math import log
+import re
 from time import perf_counter
 
 import numpy as np
@@ -16,8 +18,12 @@ from .telemetry import progress
 
 WINDOW = 30 * US
 SPEECH_STOP_WORDS = set(
-    "said say spoken talked talk discuss discussed speaker speech conversation transcript "
-    "mentions mention about their they them she he his her its our we us you your".split())
+    "said say spoken talked talk discuss discussed speaker speech conversation transcript transcripts "
+    "mentions mention about their they them she he his her its our we us you your "
+    "either someone somebody anyone anybody everyone repeatedly moment moments "
+    "explain explains explained explaining after before during".split())
+SPEECH_QUERY_META = set(
+    "only solely use used using visual visually evidence frame frames video videos recording recordings".split())
 
 
 # Common English spelling changes without speculative silent-e variants.
@@ -35,9 +41,10 @@ UNINFLECTED_ENDINGS = frozenset(
 
 
 def word_variants(word):
-    """Keep the original term and add at most one conservative lookup form."""
+    """Keep the original term and add conservative inflection/plural lookup forms."""
     if len(word) < 4 or word in UNINFLECTED_ENDINGS or not word.isascii() or not word.isalpha():
         return {word}
+    variants = {word}
     if word in INFLECTION_BASE:
         base = INFLECTION_BASE[word]
     elif word.endswith(("ies", "ied")) and len(word) > 4:
@@ -52,8 +59,15 @@ def word_variants(word):
     elif word.endswith("ing"):
         base = word[:-3]
     else:
-        return {word}
-    return {word, base} if len(base) >= 3 and base not in STOP_WORDS | SPEECH_STOP_WORDS else {word}
+        variants.add(word + "s")
+        return variants
+    if len(base) >= 3 and base not in STOP_WORDS | SPEECH_STOP_WORDS:
+        variants.add(base)
+        if word not in INFLECTION_BASE and word.endswith(("ed", "ing")) and not base.endswith("e"):
+            restored = base + "e"
+            if restored not in STOP_WORDS | SPEECH_STOP_WORDS:
+                variants.add(restored)
+    return variants
 
 
 def tracks(source):
@@ -255,9 +269,18 @@ def audio_state(store, source):
                 checkpoints=checkpoints)
 
 
-def speech_findings(db, source, query, limit=6, *, bounds=None, observe_channels=None, semantic_quota=0):
+def speech_findings(db, source, query, limit=6, *, bounds=None, observe_channels=None, semantic_quota=0,
+                    lexical_only=False, overlap=False):
+    cleaned = re.sub(
+        r"^\s*(?:find|show(?: me)?|locate|list|give(?: me)?|identify|pick)\s+(?:the\s+)?"
+        r"(?:moment|moments|part|parts|place|places|passage|passages|excerpt|excerpts|clip|clips|"
+        r"scene|scenes|point|points|instance|instances)\s+(?:where|when|in which)\b\s*",
+        "", query, flags=re.I,
+    )
+    query = cleaned or query
     originals = list(dict.fromkeys(word for word in tokens(query)
-                                  if word not in STOP_WORDS and word not in SPEECH_STOP_WORDS))
+                                  if word not in STOP_WORDS and word not in SPEECH_STOP_WORDS
+                                  and word not in SPEECH_QUERY_META))
     if not originals:
         return []
     progress("speech")
@@ -266,39 +289,65 @@ def speech_findings(db, source, query, limit=6, *, bounds=None, observe_channels
         variants = word_variants(word)
         base = next(iter(variants - {word}), word)
         families.setdefault(base, set()).update(variants)
-    expansions = sorted(set(families) - set(originals))[:max(0, 24-len(originals))]
+    expansions = sorted({variant for variants in families.values() for variant in variants}
+                        - set(originals))[:max(0, 24-len(originals))]
     fts = " OR ".join(f'"{word}"' for word in originals + expansions)
     start,end = bounds or (0, 2**63-1)
+    region = "start < ? AND end > ?" if overlap else "start >= ? AND end <= ?"
+    bounds_order = (end, start) if overlap else (start, end)
     lexical = {row[0]: rank for rank, row in enumerate(db.execute(
-        """SELECT ref FROM search WHERE search MATCH ? AND source=? AND kind='transcript'
-        AND start>=? AND end<=? ORDER BY bm25(search),start,ref LIMIT 100""",
-        (fts, source, start, end)), 1)}
-    rows = db.execute("""SELECT t.id,t.track,t.start,t.end,t.text,b.model,b.vector FROM transcript t
-                         LEFT JOIN transcript_embedding b ON t.id=b.transcript WHERE t.source=?
-                         AND t.start>=? AND t.end<=? ORDER BY t.start,t.id""", (source,start,end)).fetchall()
-    model = encoder() if any(row["vector"] is not None for row in rows) else None
+        f"""SELECT ref FROM search WHERE search MATCH ? AND source=? AND kind='transcript'
+        AND {region} ORDER BY bm25(search),start,ref LIMIT 100""",
+        (fts, source, *bounds_order)), 1)}
+    if lexical_only:
+        if not lexical:
+            return []
+        placeholders = ",".join("?" for _ in lexical)
+        rows = db.execute(f"""SELECT id,track,start,end,text FROM transcript WHERE source=?
+                              AND id IN ({placeholders}) ORDER BY start,id""", (source, *lexical)).fetchall()
+        model = None
+    else:
+        span = "t.start < ? AND t.end > ?" if overlap else "t.start >= ? AND t.end <= ?"
+        rows = db.execute(f"""SELECT t.id,t.track,t.start,t.end,t.text,b.model,b.vector FROM transcript t
+                             LEFT JOIN transcript_embedding b ON t.id=b.transcript WHERE t.source=?
+                             AND {span} ORDER BY t.start,t.id""", (source, *bounds_order)).fetchall()
+        model = encoder() if any(row["vector"] is not None for row in rows) else None
     queries = model.encode(reformulate(query), query=True) if model else None
+    # Estimate rarity over the same bounded lexical pool for both search paths.
+    # Repeated tokens in one segment contribute only once to document frequency.
+    matched = {}
+    for row in rows:
+        if row["id"] in lexical:
+            terms = set(tokens(row["text"]))
+            matched[row["id"]] = {base for base, variants in families.items() if variants & terms}
+    frequency = Counter(base for hits in matched.values() for base in hits)
+    weight = {base: 1 + log((len(matched) + 1) / (count + 1)) for base, count in frequency.items()}
     results = []
     dense = []
     for row in rows:
-        native_terms = set(tokens(row["text"]))
-        overlap = sum(bool(variants & native_terms) for variants in families.values())
+        hits = matched.get(row["id"], set())
         score = (float((np.frombuffer(row["vector"], dtype="<f4") @ queries.T).max())
                  if model and row["model"] == model.id else 0)
         if score:
             dense.append((score,row["id"]))
-        if not (row["id"] in lexical and overlap) and score < 0.49:
-            continue
+        if not hits:
+            if score < 0.49 or len(tokens(row["text"])) < 3:
+                continue
+            terms = set(tokens(row["text"]))
+            hits = {base for base, variants in families.items() if variants & terms}
+        strength = sum(weight.get(base, 1) for base in sorted(hits))
         evidence = {name: row[name] for name in ("id", "track", "start", "end", "text")}
-        results.append(((not bool(overlap), -overlap, -score, lexical.get(row["id"], 101)),
-                        evidence | dict(kind="transcript", verdict="indexed", match="direct" if overlap else "related",
+        results.append(((-len(hits), -score, -strength, lexical.get(row["id"], 101)),
+                        evidence | dict(kind="transcript", verdict="indexed", match="direct" if hits else "related",
                                         model="Faster Whisper Small", answer=row["text"],
+                                        search_hits=len(hits), search_strength=round(strength, 4),
+                                        search_dense=round(score, 4),
                                         evidence=[evidence | {"kind": "transcript"}])))
     if observe_channels is not None:
         observe_channels(rows, lexical, {ref:rank for rank,(_,ref) in
                           enumerate(sorted(dense,key=lambda item:-item[0]),1)})
     ranked = sorted(results, key=lambda pair: pair[0])
-    semantic = [candidate for rank, candidate in ranked if rank[0]]
+    semantic = [candidate for rank, candidate in ranked if rank[0] == 0]
     selected = []
     quota = min(semantic_quota, max(0, limit - 1))
     for candidate in semantic:
@@ -312,8 +361,6 @@ def speech_findings(db, source, query, limit=6, *, bounds=None, observe_channels
         if candidate["id"] in reserved:
             continue
         normalized = " ".join(tokens(candidate["text"]))
-        if len(normalized.split()) < 3 and len(families) > 1:
-            continue
         duplicate = next((item for item in selected if item["track"] != candidate["track"]
                           and min(item["end"], candidate["end"]) > max(item["start"], candidate["start"])
                           and SequenceMatcher(None, " ".join(tokens(item["text"])), normalized).ratio() >= .86), None)

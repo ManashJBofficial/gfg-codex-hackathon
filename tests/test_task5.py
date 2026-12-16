@@ -73,6 +73,71 @@ class Task5Tests(unittest.TestCase):
             readiness = response.json()["readiness"]["conversation"]
             self.assertTrue(readiness["ready"], f"Fixture source {sid} is not ready: {readiness['blockers']}")
 
+    def test_retrieval_baseline_observes_the_local_conversation_path(self):
+        from scripts.retrieval_baseline import Case, run_case
+
+        settings = replace(self.settings("retrieval-baseline"), cloud_enabled=False, api_key="", decode_backend="cpu")
+        with self.dashboard(settings) as (engine, client):
+            project, _, source_id, _, _, _ = self.populate(engine, client)
+            source = engine.store.source(source_id)
+            case = Case("fixture", Path(source["path"]).name, "video", "Find the studio monitor.",
+                        "moment", "any", ((0, 2 * US),))
+            outcome = run_case(engine, project, case, source)
+            self.assertEqual(outcome["failures"], [], outcome)
+            self.assertTrue(outcome["retrieval_trace"])
+            self.assertTrue(outcome["ranked_candidates"])
+            self.assertTrue(outcome["selected_evidence"])
+            self.assertEqual(outcome["metrics"]["recall_at_5"], 1)
+            self.assertIsNone(outcome["metrics"]["answer_correct"])
+
+            route = f"/api/projects/{project}/conversations"
+            session = client.post(route, json={"name": "Retrieval parity", "scope": "video",
+                                               "video_ids": [source_id], "include_speech": True})
+            self.assertEqual(session.status_code, 201, session.text)
+            turn = client.post(f"{route}/{session.json()['id']}/messages", json={"text": case.question, "cloud": False})
+            self.assertEqual(turn.status_code, 201, turn.text)
+            assistant = turn.json()["assistant"]
+            self.assertEqual(assistant["answer"], outcome["answer"])
+            self.assertEqual(assistant["evidence_plan"], json.loads(json.dumps(outcome["evidence_plan"])))
+            self.assertEqual({(r["video_id"], r["start"], r["end"]) for r in assistant["citations"]},
+                             {(r["video_id"], r["start"], r["end"]) for r in outcome["selected_evidence"]})
+            engine.reasoner.infer.assert_not_called()
+
+    def test_unrestricted_search_uses_speech_without_claiming_visual_proof(self):
+        settings = replace(self.settings("general-speech-search"), cloud_enabled=False, api_key="")
+        with self.dashboard(settings) as (engine, client):
+            project, _, first, _, _, _ = self.populate(engine, client)
+            route = f"/api/projects/{project}"
+            question = "When did panel PX-22 need repair?"
+            visual_wording = "When did panel PX-22 look like it needed repair?"
+            transcript_only = visual_wording + "\nUse only the transcript."
+            scope = {"scope": "video", "video_ids": [first]}
+            source = engine.ask(first, question, persist=False, suggest_visual=False)
+            self.assertEqual([row["id"] for row in source["findings"]], [first + "-speech-4"], source)
+            for query, include, expected in (
+                (question, True, {first + "-speech-4"}),
+                (question, False, set()),
+                (question + " Use visual evidence only.", True, set()),
+                (visual_wording, True, {first + "-speech-4"}),
+                (visual_wording, False, set()),
+                (visual_wording + " Use visual evidence only.", True, set()),
+                (transcript_only, True, {first + "-speech-4"}),
+            ):
+                response = client.post(route + "/ask", json=scope | {
+                    "query": query, "include_transcripts": include, "cloud": False})
+                self.assertEqual(response.status_code, 200, response.text)
+                answer = response.json()
+                refs = {ref["id"] for row in answer["findings"] for ref in row["evidence"]
+                        if ref.get("kind") == "transcript"}
+                self.assertEqual(refs, expected, answer)
+                if query == transcript_only:
+                    self.assertEqual(answer["evidence_plan"]["tasks"], ["speech"])
+                if expected:
+                    self.assertIn("transcript_fts", answer["evidence_plan"]["channels"])
+                    if query != transcript_only:
+                        self.assertIn("The speech record says", answer["answer"], query)
+            engine.reasoner.infer.assert_not_called()
+
     def test_discovery_workspace_readiness_provenance_and_preview_ranges(self):
         from backend.conversations import conversation_row, coverage_snapshot, normalized_citation
         from backend.evidence import evidence_record

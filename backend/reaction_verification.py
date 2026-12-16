@@ -263,6 +263,10 @@ def inspect_clock_points(store, reasoner, source, points, query, budget, *, infe
                 response = reasoner.infer(
                     source, instruction +
                     "Do not infer movement, speech or events between stills. Use empty text if unclear. "
+                    "Use plain concrete nouns for visible objects. When the question asks about framing, setting, "
+                    "or a general scene, include the shot scale (wide/group/close-up), all visible tabletop or "
+                    "setting objects, and any visible studio or publication logo or title text as visible text "
+                    "without treating it as a person's identity. "
                     "Do not put image aliases in user-facing descriptions. Question: " + query,
                     object_schema(fields), images.items(), limit=650, pixels=768,
                     kind="source_clock_comparison" if len(rows) > 1 else "source_clock_frame")
@@ -316,10 +320,13 @@ def describe_clock_frame(store, reasoner, source, at, query, budget, *, single_s
                 if single_slot else "")
         result = reasoner.infer(source,
             "Answer directly in one or two short sentences. Include only the requested visible attributes. "
+            "Use plain concrete nouns for visible objects. When asked about framing, setting, or a general scene, "
+            "include the shot scale (wide/group/close-up), visible objects, and any visible studio or publication "
+            "logo or title text as visible text without treating it as a person's identity. "
             "For a general scene comparison, describe objects and surroundings without quoting interface text. "
             "If a question specifically asks for text or a name, transcribe only clear lettering. "
             "An interface label cannot identify a nearby person or object unless visibly attached to it. "
-            "Omit unrelated watermarks, overlays, clothing and gaze direction. "
+            "Omit watermarks, overlays, clothing and gaze direction only when unrelated to the requested scene. "
             "Do not infer movement, identity, or off-screen events. "
             "If visible text conflicts with a local OCR suggestion, state that it is uncertain. "
             + slot + " Local OCR suggestions: " + json.dumps(readings, ensure_ascii=False) + ". Question: " + query,

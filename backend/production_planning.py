@@ -7,11 +7,17 @@ from .structured_plan import INSTRUCTIONS, normalize_response, plan_fields, sche
 from .reasoner import object_schema
 from .config import encode
 from .intent import visual_only
+from .temporal_reasoning import requested_modality
 
 
 SEQUENCE = re.compile(r"\bbefore\b.{0,60}\bduring\b.{0,60}\bafter\b", re.I)
 OCCURRENCES = re.compile(r"\b(?:every|all)\s+(?:times?|instances?|occurrences?|appearances?|moments?|places?|clips?|scenes?)\b|\bwherever\b", re.I)
 VISUAL = re.compile(r"\b(?:visibl\w+|visually|on.screen|look(?:s|ed)?\s+like|appearance|in the frames)\b", re.I)
+VISUAL_COMPARE_CUE = re.compile(
+    r"\b(?:visibl\w*|visually|on.screen|shown|shows?|appear\w*|same|shared|locations?|places?|"
+    r"structures?|buildings?|landmarks?|environments?|settings?|scenes?|footage|clips?|views?|"
+    r"camera|framing|framed|perspective|looks?\s+like|contain\w*)\b", re.I,
+)
 PAYOFF = re.compile(r"\b(?:payoff|punch\s*line|punchline|resolution|reveal|self.contained ending)\b", re.I)
 PROGRESSION = re.compile(r"\b(?:progression|evolution|changed?|developed?|progressed?|built on)\b", re.I)
 AGGREGATE = re.compile(r"\b(?:combined|in total|altogether|total (?:runtime|duration|length)|overall runtime)\b", re.I)
@@ -148,10 +154,13 @@ def local_execution(query, tool, sources, focus=None):
     if len(ids) > 1 and PROGRESSION.search(query) and tool in {"overview", "progression", "cross_comparison"}:
         return Execution("overview", "progression", ids, "whole_scope", verification="progression")
     if (len(ids) > 1 and SHARED_SCOPE.search(query) and SHARED_SUBJECT.search(query)
-            and not (SPEECH_REQUEST.search(query) and not VISUAL.search(query))):
+            and VISUAL_COMPARE_CUE.search(query)
+            and not (SPEECH_REQUEST.search(query) and not VISUAL.search(query))
+            and not (tool == "cross_comparison" and not VISUAL.search(query) and not visual_only(query))):
         return Execution("compare", "visual_comparison", ids, "whole_scope", required=("visual",),
                          targets=(query,), verification="per_target")
-    if VISUAL.search(query) and tool in {"search", "cross_comparison", "visual_comparison", "speech"}:
+    if (VISUAL.search(query) and tool in {"search", "cross_comparison", "visual_comparison", "speech"}
+            and not (tool == "speech" and not visual_only(query))):
         compare = tool in {"cross_comparison", "visual_comparison"} or bool(
             re.search(r"\b(?:compare|same|similar|differences?)\b", query, re.I))
         required = ("visual", "speech") if SPEECH_REQUEST.search(query) else ("visual",)
@@ -201,7 +210,7 @@ def request_plan(query, sources, focus, invoke):
     return validate(normalized, len(sources), len(evidence))
 
 
-def project_execution(plan, fallback, sources, focus, scope_limit=0):
+def project_execution(plan, fallback, sources, focus, scope_limit=0, query="", speech_allowed=True):
     """Project ordinals only onto the existing project scope, never outside it."""
     ids = tuple(sources)
     chosen = tuple(ids[n-1] for n in plan["source_ordinals"] if n <= len(ids)) or ids
@@ -228,6 +237,14 @@ def project_execution(plan, fallback, sources, focus, scope_limit=0):
     excluded = tuple(plan["excluded_modalities"])
     timing = plan["timing"]
     intent = plan["intent"]
+    if intent == "episode_plan" and (
+            not any(plan[name] for name in ("count", "count_min", "count_max"))
+            or (query and not re.search(
+                r"\b(?:episodes?|chapters?|montage|shorts?|clips?|cuts?|segments?|excerpts?|reel|trailer)\b",
+                query, re.I))):
+        # Episode planning requires explicit count/runtime constraints. Do not
+        # let an underspecified provider route replace a validated local summary.
+        return None
     tools = {"overview": "overview", "compare": "cross_comparison", "discovery": "events",
              "search": "search", "editorial": "discovery", "episode_plan": "episode_plan",
              "clarify": "clarify", "follow_up": "search"}
@@ -236,7 +253,7 @@ def project_execution(plan, fallback, sources, focus, scope_limit=0):
         tool = "acoustic_event"
     elif intent == "search" and "speech" in required and "visual" not in required:
         tool = "speech"
-    elif intent == "compare" and "visual" in required:
+    elif intent == "compare" and "visual" in required and "speech" not in required:
         tool = "visual_comparison"
     if any(k.startswith("total_") for k in timing) and intent in {"editorial", "episode_plan"}:
         tool = "episode_plan"
@@ -271,6 +288,13 @@ def project_execution(plan, fallback, sources, focus, scope_limit=0):
         if fallback.temporal_context:
             tool = "events"
             verification = "events"
+    # Do not let a provider plan silently narrow a mixed/general question to
+    # visual-only retrieval when the user did not request visual evidence only.
+    if speech_allowed and query and not visual_only(query) and requested_modality(query) != "visual":
+        if "speech" in excluded:
+            excluded = tuple(item for item in excluded if item != "speech")
+        if "visual" in required and "speech" not in required:
+            required = tuple(dict.fromkeys(required + ("speech",)))
     if tool == "episode_plan" and count is None:
         count = minimum or maximum
     if tool in {"visual_comparison", "cross_comparison"} and not targets:

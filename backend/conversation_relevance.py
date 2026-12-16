@@ -16,6 +16,11 @@ REACTION_TERMS = LAUGHTER + r"|gasp\w*|applaud\w*|applaus\w*|cheer\w*|clapp\w*|s
 REACTIONS = re.compile(r"\b(?:" + REACTION_TERMS + r"|reactions?|react(?:s|ed|ing)?)\b", re.I)
 AUDIO_ONLY = re.compile(r"\b(?:hear|audible|sound of|audio of|off.scr(?:een|een))\b", re.I)
 FILLER = salient_words("they them their these those find show shown locate point where when what which who why how did does do can could would footage video clip recording thing things moment moments someone anybody anyone people person speakers participants participant talk talks talked talking say says said discuss discussion discussed mention mentions shared happens happening happened about during look looking similar relate related support evidence")
+REQUEST_META = {
+    "only", "solely", "use", "transcript", "transcripts", "visual", "visually",
+    "evidence", "frame", "frames", "fram", "recording", "recordings", "video",
+    "videos", "speaker", "speakers", "either", "both",
+}
 VISUAL_CONCEPTS = [salient_words(group + " " + " ".join(word + "s" for word in group.split())) for group in (
     "route road path pathway trail passage bridge footbridge corridor",
     "room chamber hall interior enclosure",
@@ -51,7 +56,7 @@ def global_stories(query):
 def topics(query):
     # An explicit subject takes precedence over who was speaking or what tool was requested.
     subject = re.search(r"\b(?:about|regarding|concerning)\s+(.+)", query, re.I)
-    return salient_words(subject[1] if subject else query) - FILLER - STOP_WORDS
+    return salient_words(subject[1] if subject else query) - FILLER - STOP_WORDS - REQUEST_META
 
 
 def question_topics(query, *, prefer_subjects=False):
@@ -78,11 +83,7 @@ def relevant(row, terms, *, spoken=False):
     if not spoken:
         shared |= {term for group in VISUAL_CONCEPTS if words & group for term in terms & group}
     minimum = 1 if spoken or len(terms) < 3 else 2
-    if len(shared) >= minimum:
-        return True
-    # Preserve the existing concept-based visual paraphrases as explicitly related suggestions.
-    return (not spoken and row.get("kind") != "transcript" and row.get("match") == "related"
-            and row.get("relationship", "").startswith("Related concepts:"))
+    return len(shared) >= minimum
 
 
 def visual_reaction_query(query):

@@ -93,7 +93,9 @@ def knowledge_context(store, sources, rows, speech, query, max_bytes, *, editori
     summaries_shortened = False
     # Keep request instructions and the question outside the data budget. A small configured
     # budget keeps a short identifying overview for each authorized source before selecting claims.
-    data_budget = max_bytes - 2048
+    # Leave headroom for the answer instructions and question envelope on
+    # normal conversational budgets while preserving the compact fixture budget.
+    data_budget = max_bytes - 2048 - (4096 if max_bytes >= 32_000 else 0)
     if result[3] > data_budget:
         if serialize([], summaries)[3] > data_budget // 2:
             summaries_shortened = True

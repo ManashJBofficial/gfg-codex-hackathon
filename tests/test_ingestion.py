@@ -477,9 +477,12 @@ class IngestionTests(unittest.TestCase):
             with self.assertRaises(RateLimited) as error:
                 adapter.infer({}, "Synthetic test", {})
             self.assertEqual(error.exception.delay, 2)
+            # One pre-dispatch scope check plus the locked admission recheck.
+            self.assertEqual(authorize.call_count, 2)
             with self.assertRaises(RateLimited):
                 adapter.infer({}, "Synthetic test", {})
-            self.assertEqual(authorize.call_count, 2)
+            # The retry still checks scope before the cooldown rejects transport.
+            self.assertEqual(authorize.call_count, 3)
         self.assertEqual(len(requested), 1)
 
     def test_observation_activity_limit_is_consistent_through_corrective_retry(self):

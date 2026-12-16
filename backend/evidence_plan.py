@@ -7,12 +7,12 @@ from .clip_duration import ClipDuration, parse_clip_duration
 OPERATORS = frozenset(("temporal", "search", "speech", "overview", "progression", "relationships",
                       "discovery", "stories", "reactions", "visual_comparison", "cross_comparison",
                       "clarify", "acoustic_event", "events", "episode_plan", "sequence", "occurrences"))
-PERIODS = frozenset(("none", "beginning", "middle", "ending", "before", "after", "clock", "range"))
+PERIODS = frozenset(("none", "beginning", "middle", "ending", "before", "after", "between", "clock", "range"))
 PRIMARY = {
     "speech": ("transcript_fts", "transcript_dense"),
     "visual_comparison": ("ocr", "visual", "observations", "events"),
     "cross_comparison": ("transcript_fts", "transcript_dense", "ocr", "visual", "observations", "events"),
-    "search": ("transcript_fts", "transcript_dense", "ocr", "visual", "observations", "events"),
+    "search": ("transcript_fts", "ocr", "visual", "observations", "events"),
     "temporal": ("native_interval", "transcript_fts", "visual"),
     "discovery": ("source_units", "observations", "events"),
     "stories": ("source_units", "transcript_fts"),
@@ -133,6 +133,9 @@ def project_comparison(query):
         shared = re.search(r"\bhow\s+(?:do|did|does)\s+(.+?)\s+(?:of|in|across|between)\s+"
                            r"(?:the\s+)?(?:two|both|each)\s+"+RECORDING+r"\s+(?:differ|compare)\b", text, re.I)
     if shared:
-        subject = shared[1]
+        subject = shared[1].strip()
+        if re.fullmatch(r"(?:what (?:happens?|happened|goes on|went on)|the (?:events|action))",
+                        subject, re.I):
+            return None
         return ("ending" if re.search(r"\b(?:ends?|endings?|closing|final)\b",subject,re.I) else "none"), (subject,)
     return None

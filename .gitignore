@@ -115,3 +115,9 @@ Desktop.ini
 .idea/
 .vscode/
 *.swp
+
+# Private development reports and evaluations
+/docs/review/
+/eval/
+/scripts/cross_video_eval.py
+/tests/test_cross_video_eval.py

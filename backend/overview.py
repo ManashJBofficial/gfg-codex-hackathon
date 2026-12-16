@@ -181,10 +181,8 @@ def contextual_answer(store, reasoner, source, query, matches, allow_provider):
         citations = [chapter["highlights"][0] if chapter["highlights"] else chapter["observations"][0]
                      for chapter in saved["chapters"]]
         return answer, citations, "structured_overview", ""
-    fallback = ("The indexed observations do not establish an answer to that broader question.",
-                [], "indexed_context_limit", "")
     if not allow_provider or not saved:
-        return fallback
+        return None
     try:
         reasoner.authorize(source, {"context"})
         rows = {row["id"]: row for row in store.observations(source["id"])
@@ -197,7 +195,7 @@ def contextual_answer(store, reasoner, source, query, matches, allow_provider):
         refs.extend(hit["id"] for chapter in chapters for hit in chapter["highlights"][:2] if hit["id"] in rows)
         selected = [rows[ref] for ref in list(dict.fromkeys(refs))[:12]]
         if not selected:
-            return fallback
+            return None
         excerpts = [compact_observation(row, n) for n, row in enumerate(selected, 1)]
         outline = [{k: chapter[k] for k in ("title", "description", "start", "end")} for chapter in chapters]
         result = reasoner.infer(source,
@@ -207,8 +205,8 @@ def contextual_answer(store, reasoner, source, query, matches, allow_provider):
             object_schema(dict(answer=short_text(1200), citations=array_of(INTEGER, 8), uncertainty=short_text(400))),
             limit=700, kind="context_question")
     except (ConfigurationError, ModelError):
-        return fallback
+        return None
     if not result["citations"] or any(not 1 <= n <= len(selected) for n in result["citations"]):
-        return fallback
+        return None
     return (result["answer"], [reference(selected[n - 1]) for n in dict.fromkeys(result["citations"])],
             "context_answer", result["uncertainty"])

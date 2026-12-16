@@ -12,6 +12,8 @@ from .project_knowledge import relationships
 from .project_search import search_project
 from .projects import project_row
 from .telemetry import progress
+from .temporal_reasoning import (AnchorRelation, parse_relation, relation_context_modality,
+                                 surrounding_evidence)
 
 
 FOLLOW_UP = re.compile(r"\b(?:after that|before that|what happened next|earlier discussion|earlier conversation|"
@@ -346,12 +348,12 @@ def earlier_speech(store, focus):
     return matches
 
 
-def adjacent_speech(store, source, focus, *, after, immediate, topic=None):
+def adjacent_speech(store, source, focus, *, after, immediate, topic=None, window=None):
     """Follow native transcript continuity on the cited source and track."""
     boundary = focus["end"] if after else focus["start"]
-    window = (16 if immediate else 40)*US
-    lo, hi = ((boundary, min(source["duration"], boundary+window)) if after
-              else (max(0, boundary-window), boundary))
+    span = window or (16 if immediate else 40)*US
+    lo, hi = ((boundary, min(source["duration"], boundary+span)) if after
+              else (max(0, boundary-span), boundary))
     anchors = [ref for ref in focus.get("evidence", []) if ref["kind"] == "transcript"]
     track = (max(anchors, key=lambda ref: ref["end"]) if after else min(anchors, key=lambda ref: ref["start"]))[
         "track"] if anchors else None
@@ -383,7 +385,7 @@ def adjacent_speech(store, source, focus, *, after, immediate, topic=None):
     return items if after else list(reversed(items))
 
 
-def answer_turn(engine, convo, query, focus, ids, cancelled):
+def answer_turn(engine, convo, query, focus, ids, cancelled, extras=None):
     project, include_speech = convo["project"], convo["include_speech"]
     lowered = query.casefold()
     if FOLLOW_UP.search(query) or focus:
@@ -391,6 +393,7 @@ def answer_turn(engine, convo, query, focus, ids, cancelled):
             return "Choose a citation from a current answer to identify the moment you mean.", [], [], "clarify"
         if focus["video_id"] not in ids:
             return "Choose an anchor within the current recording scope.", [], [], "clarify"
+        relation = parse_relation(query)
         before_requested = bool(re.search(r"\b(?:before|previous|preceding|surrounding)\b", lowered))
         after_requested = bool(re.search(r"\b(?:after|afterward|afterwards|next|following|surrounding)\b", lowered))
         immediate = bool(re.search(r"\b(?:immediately|right after|right before|just after|just before|next)\b", lowered))
@@ -409,7 +412,8 @@ def answer_turn(engine, convo, query, focus, ids, cancelled):
                 if not requested:
                     continue
                 lane = adjacent_speech(engine.store, source, focus, after=after, immediate=immediate,
-                                       topic=subject[1] if subject else None)
+                                       topic=subject[1] if subject else None,
+                                       window=relation.window if relation is not None else None)
                 if lane:
                     items.extend(lane)
                     parts.append(("After the cited passage" if after else "Before the cited passage")
@@ -428,10 +432,23 @@ def answer_turn(engine, convo, query, focus, ids, cancelled):
                 others = [pair[1]["source"]] if ordered else []
             terms = " ".join(sorted(words(focus["text"]))[:12])
             if others and terms:
-                result = search_project(engine, project, "selected", others, terms, include_speech, cancelled)
-                items = result["findings"][:MAX_CITATIONS]
+                public = search_project(engine, project, "selected", others, terms, include_speech, cancelled)
+                items = public["findings"][:MAX_CITATIONS]
+                incomplete = bool(public.get("incomplete"))
+                notice = ((public.get("notice") or
+                           "Incomplete recording coverage: some selected recordings were not searched.")
+                          if incomplete else "")
+                if incomplete and extras is not None:
+                    extras["notice"] = notice
+                    extras["outcome"] = "partial"
                 if items:
-                    return "These indexed moments share terms with the cited moment. They are related candidates.", items, [], "similar"
+                    message = "These indexed moments share terms with the cited moment. They are related candidates."
+                    if notice:
+                        message += " " + notice
+                    return message, items, [], "similar"
+                if incomplete:
+                    return ("No matching indexed moments were found in the searched recordings for this "
+                            "citation. " + notice, [], [], "similar")
             return "The scoped recordings have no matching indexed moments for this citation.", [], [], "similar"
         if re.search(r"\b(?:complet|finish)", lowered):
             items, related = relation_answer(engine, project, focus, ids, include_speech, completion=True)
@@ -444,40 +461,45 @@ def answer_turn(engine, convo, query, focus, ids, cancelled):
             return ("These indexed discussions precede the cited moment." if items else
                     "The scoped index has no matching earlier discussion with established timing."), items, related, "earlier_discussion"
         if before_requested or after_requested or immediate:
-            from .conversational import temporal_records
+            from .conversational import playable_rows
             source = engine.store.source(focus["video_id"])
             wants_before, wants_after = before_requested, after_requested
             if not (wants_before or wants_after):
                 wants_after = True
-            before, after_rows = [], []
-            if wants_before:
-                left = max(0, focus["start"] - 40 * 1_000_000)
-                before = [row for row in temporal_records(
-                    engine.store, source, (left, focus["start"]), include_speech)
-                    if row["end"] <= focus["start"] and row["start"] >= left]
-                before.sort(key=lambda row: (row["kind"] != "ai_observation",
-                                             abs(row["end"] - focus["start"])))
-                before = before[:3]
-            if wants_after:
-                right = min(source["duration"], focus["end"] + 40 * 1_000_000)
-                after_rows = [row for row in temporal_records(
-                    engine.store, source, (focus["end"], right), include_speech)
-                    if row["start"] >= focus["end"] and row["start"] < right]
-                after_rows.sort(key=lambda row: (row["kind"] != "ai_observation",
-                                                 abs(row["start"] - focus["end"])))
-                after_rows = after_rows[:3]
+            modality = (relation_context_modality(query, relation) if relation is not None else
+                        ("visual" if re.search(r"\b(?:visibl\w*|on.screen|see|shown?)\b", query, re.I)
+                         else "mixed"))
+            if modality == "speech" and not include_speech:
+                return ("Speech evidence is excluded from this conversation scope.",
+                        [], [], "timeline")
+            anchor = {key: focus[key] for key in ("video_id", "start", "end")}
+
+            def side_rows(kind):
+                anchor_relation = AnchorRelation(kind, ("that",), False, query,
+                                                 relation.window if relation is not None else None)
+                context = surrounding_evidence(
+                    engine.store, {source["id"]: source}, anchor_relation, [anchor],
+                    speech=include_speech, modality=modality, playable=playable_rows,
+                )
+                return context.get("rows", [])[:3] if context.get("status") == "context" else []
+
+            before = side_rows("before") if wants_before else []
+            after_rows = side_rows("after") if wants_after else []
             if wants_before and wants_after:
-                items = ([row | {"sequence_phase": "Before"} for row in before]
-                         + [focus | {"sequence_phase": "During"}]
-                         + [row | {"sequence_phase": "After"} for row in after_rows])
+                if before or after_rows:
+                    items = ([row | {"sequence_phase": "Before"} for row in before]
+                             + [focus | {"sequence_phase": "During"}]
+                             + [row | {"sequence_phase": "After"} for row in after_rows])
+                else:
+                    items = []
             elif wants_before:
-                items = [row | {"sequence_phase": "Before"} for row in before] or [focus]
+                items = [row | {"sequence_phase": "Before"} for row in before]
             else:
-                items = [row | {"sequence_phase": "After"} for row in after_rows] or [focus]
+                items = [row | {"sequence_phase": "After"} for row in after_rows]
             parts = []
             if before:
                 parts.append("Before: " + " / ".join(row["answer"] for row in before))
-            if wants_before and wants_after:
+            if wants_before and wants_after and items:
                 parts.append("During: " + focus.get("text", ""))
             if after_rows:
                 parts.append("After: " + " / ".join(row["answer"] for row in after_rows))
@@ -492,7 +514,12 @@ def answer_turn(engine, convo, query, focus, ids, cancelled):
     if not message:
         message = "The searched index has no matching cited evidence."
     if result["incomplete"]:
-        message += " Some project coverage is still pending."
+        notice = (result.get("notice")
+                  or "Incomplete recording coverage: some selected recordings were not searched.")
+        message += " " + notice
+        if extras is not None:
+            extras["notice"] = notice
+            extras["outcome"] = "partial"
     return message, items, context["relationships"] if context else [], "project_index"
 
 
@@ -583,7 +610,7 @@ class Conversations:
     def send(self, project, conversation, text, anchor, cancelled, *, cloud=False, require_ready=False,
              request_key=None, streaming=False, strict_cloud=False):
         if request_key is not None:
-            lock = self.engine.query_locks[hash(conversation) % len(self.engine.query_locks)]
+            lock = self.engine.conversation_locks[hash(conversation) % len(self.engine.conversation_locks)]
             with lock:
                 return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, request_key, streaming, strict_cloud)
         return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, None, streaming, strict_cloud)
@@ -625,7 +652,13 @@ class Conversations:
             reset_scope = (whole_recording_request(text) or requested_clock(text) is not None
                            or requested_interval(text) is not None or visual_only(text)
                            or standalone_visual_sighting(text))
+            relation = parse_relation(text) if not reset_scope else None
+            described_anchor = bool(relation is not None and relation.described)
             if reset_scope:
+                focus = None
+                focused = implicit_direction = False
+            elif described_anchor:
+                # A fresh described anchor takes precedence over earlier citations.
                 focus = None
                 focused = implicit_direction = False
             elif SUBJECT_REFERENCE.search(text) and not anchor:
@@ -642,15 +675,17 @@ class Conversations:
                 previous_refs = public_turn(db, latest_turn, snapshot)["assistant"]["citations"]
                 if len(previous_refs) != 1:
                     focus = None
-        if require_ready and (focused or not cloud and FOLLOW_UP.search(text)):
+        if require_ready and not described_anchor and (focused or not cloud and FOLLOW_UP.search(text)):
             from .readiness import require_conversation
 
             require_conversation(self.engine, snapshot["ids"])
         checks = []
         evaluation_trace = None
         reviewed_moments = []
-        if not reset_scope and (focused or implicit_direction or (focus and DIRECTION.search(text))
-                or not cloud and FOLLOW_UP.search(text)):
+        extras = {}
+        if (not reset_scope and not described_anchor
+                and (focused or implicit_direction or (focus and DIRECTION.search(text))
+                     or not cloud and FOLLOW_UP.search(text))):
             from .answer_snapshot import original_stats, scope_snapshot, validator
 
             ids = convo["video_ids"] or None
@@ -672,14 +707,17 @@ class Conversations:
                             follow = " ".join(item["text"] for item in continuation)
                             message = f"That point continues in the next lines: “{follow}”"
                 else:
-                    message, items, links, mode = answer_turn(self.engine, convo, text, focus, snapshot["ids"], cancelled)
+                    message, items, links, mode = answer_turn(self.engine, convo, text, focus, snapshot["ids"],
+                                                              cancelled, extras=extras)
                 checked = items + [focus] if focus else items
                 checks.append(validator(before, project, ids, checked, [], convo["include_speech"], None, assets))
-            extras = {}
         else:
             result = converse(self.engine, project, convo["video_ids"] or None, text, convo["include_speech"],
                               cloud, cancelled, focus=focus, observe_validation=checks.append, require_ready=require_ready)
-            if (strict_cloud and cloud and result.get("outcome") != "clarification_required"
+            grounded_abstention = (result.get("outcome") == "insufficient_evidence"
+                                   and not result.get("failures"))
+            if (strict_cloud and cloud and not grounded_abstention
+                    and result.get("outcome") != "clarification_required"
                     and not result.get("completed_empty_visual_search")
                     and (execution := result.get("execution")) and execution["mode"] == "local"):
                 raise HybridUnavailable(execution, result)

@@ -8,6 +8,7 @@ from textwrap import shorten
 
 from .audio_index import speech_findings
 from .config import US
+from .conversation_relevance import REQUEST_META
 from .grounded_evidence import episode_rows, observation_answer, salient_words
 from .media import ANCHOR
 from .project_facts import REQUIREMENT
@@ -17,7 +18,8 @@ from .telemetry import progress
 
 PHASES = ("Beginning", "Middle", "Ending")
 PROGRESSION = re.compile(
-    r"\b(?:from (?:the )?(?:beginning|start|opening) to (?:the )?(?:end|ending|finish)|"
+    r"\b(?:from\s+(?:(?:the|its|their)\s+)?(?:beginning|start|opening)\b.{0,60}?"
+    r"\bto\s+(?:(?:the|its|their)\s+)?(?:end|ending|finish)\b|"
     r"how (?:did|do|does) .{0,80}(?:evolve|change|progress) .{0,30}(?:over|across|throughout)|"
     r"(?:compare|contrast|difference) .{0,70}(?:beginning|opening|opens?|early|starts?)"
     r".{0,70}(?:ending|ends?|conclusion|concludes?|late|finish(?:es)?))\b", re.I)
@@ -29,7 +31,7 @@ BOUNDARY_PAIR = re.compile(
 RECORDING_NOUN = re.compile(r"\b(?:recordings?|videos?|footage|sessions?)\b", re.I)
 WHOLE_RECORDING = re.compile(r"\b(?:entire|whole|full)\s+(?:recording|video|footage|session)\b", re.I)
 EDIT_SELECTION = re.compile(r"\b(?:suggest|recommend|choose|pick|edit|create)\b.{0,50}"
-                            r"\b(?:clips?|cuts?|shorts?|montage|highlights?)\b", re.I)
+                            r"\b(?:clips?|cuts?|shorts?|montage|highlights?|recap reel|highlight reel)\b", re.I)
 BROAD = re.compile(
     r"\b(?:entire|whole|full)\s+(?:video|recording|session|footage|project)|"
     r"\b(?:give me an overview|what happened throughout|across (?:both|all)|"
@@ -38,7 +40,7 @@ BROAD = re.compile(
     r"what (?:is (?:shown|demonstrated|covered)|does (?:this|the) (?:video|recording) (?:show|cover))"
     r"(?: in (?:this|the) (?:video|recording|clip))?)\b", re.I)
 SPEECH = re.compile(
-    r"\b(?:conversation\w*|discuss\w*|said|say|talk(?:ed|ing)?|spoken|warn\w*|motivat\w*|why)\b", re.I)
+    r"\b(?:conversation\w*|discuss\w*|said|say|talk(?:ed|ing)?|spoken|warn\w*|motivat\w*)\b", re.I)
 ANALYSIS = re.compile(
     r"\b(?:analy[sz]e|break down|give (?:me )?a detailed (?:analysis|breakdown|overview) of)\b"
     r".{0,48}\b(?:video|recording|footage|session)\b|"
@@ -271,7 +273,7 @@ def conversation_records(store, source, query, *, semantic_quota=0):
     significant = bool(SIGNIFICANT.search(query))
     markers = {"conversation", "discussion", "spoke", "spoken", "said", "talk", "important", "significant",
                "pivotal", "main", "recording", "video", "biggest", "most", "why", "key"}
-    terms = salient_words(query) - markers
+    terms = salient_words(query) - markers - REQUEST_META
     with store.connect() as db:
         bundle = store.multimodal(sid, version) or {}
         claims = [r for r in episode_rows(db, source, bundle.get("episodes", []), True)
@@ -302,15 +304,17 @@ def conversation_records(store, source, query, *, semantic_quota=0):
             if direct or context:
                 scored.append(row | {"speech_score": 3 * len(direct) + len(context)})
         scoped = sorted(scored, key=lambda row: (-row["speech_score"], row["start"]))[:6]
-        return scoped + [r | {"video_id": sid} for r in speech_findings(
-            db, sid, query, limit=5, semantic_quota=semantic_quota)]
+        return [r | {"video_id": sid} for r in speech_findings(
+            db, sid, query, limit=5, semantic_quota=semantic_quota)] + scoped
 
 
 def conversation_reply(rows, important):
     if not rows:
         return "The selected recordings have no indexed speech that answers this question.", []
     distinct, used = [], set()
-    for row in sorted(rows, key=lambda r: -r.get("speech_score", 0)):
+    ordered = (sorted(rows, key=lambda r: -r.get("speech_score", 0)) if important else
+               sorted(rows, key=lambda r: (r["kind"] != "transcript", -r.get("speech_score", 0))))
+    for row in ordered:
         ids = {ref["id"] for ref in row["evidence"]}
         if not used & ids:
             distinct.append(row)
@@ -330,8 +334,10 @@ def original_dialogue(store, sources, rows, query, *, per_passage=None):
     picked = {}
     seen_ids = set()
     by_text = {}
+    anchor_rows = rows[:4]
+    per_anchor_limit = 24 if len(anchor_rows) <= 1 else max(4, 24 // len(anchor_rows))
     with store.connect() as db:
-        for row in rows[:4]:
+        for row in anchor_rows:
             sid = row["video_id"]
             refs = [ref for ref in row["evidence"] if ref["kind"] == "transcript"]
             if not refs:
@@ -341,12 +347,9 @@ def original_dialogue(store, sources, rows, query, *, per_passage=None):
             if sid not in sources or any(sid==source and abs(center-at)<12_000_000 for source,at in picked):
                 continue
             nearby = db.execute("""SELECT id,start,end,text,track FROM transcript WHERE source=?
-                AND start>=? AND end<=? AND (? IS NULL OR track=?) ORDER BY start,end LIMIT 28""",
-                (sid,max(0,center-14_000_000),min(sources[sid]["duration"],center+20_000_000),
+                AND start>=? AND end<=? AND (? IS NULL OR track=?) ORDER BY start,end LIMIT 60""",
+                (sid,max(0,center-60_000_000),min(sources[sid]["duration"],center+24_000_000),
                  anchor.get("track") if per_passage else None, anchor.get("track"))).fetchall()
-            if per_passage is not None:
-                nearby = sorted(sorted(nearby, key=lambda item: abs(
-                    (item["start"]+item["end"])//2-center))[:per_passage], key=lambda item: item["start"])
             selected = []
             for item in nearby:
                 norm = " ".join(re.findall(r"\w+", item["text"].casefold()))
@@ -366,8 +369,72 @@ def original_dialogue(store, sources, rows, query, *, per_passage=None):
                     semantic_speech_candidate=row.get("match") == "related")
                 readings.append(reading)
                 selected.append(reading)
+            limit = per_passage if per_passage is not None else per_anchor_limit
+            if len(selected) > limit:
+                focus = min(range(len(selected)), key=lambda i: abs(
+                    (selected[i]["start"] + selected[i]["end"]) // 2 - center))
+                left = max(0, min(len(selected) - limit, focus - (limit * 2 // 3)))
+                right = left + limit
+                allowed = limit + 2
+                # Keep contiguous boundary utterances so sentence fragments split
+                # across neighboring ASR rows stay complete after truncation.
+                while (left > 0 and right - left < allowed
+                       and selected[left]["start"] - selected[left - 1]["end"] <= 1_500_000):
+                    left -= 1
+                while (right < len(selected) and right - left < allowed
+                       and selected[right]["start"] - selected[right - 1]["end"] <= 1_500_000):
+                    right += 1
+                selected = selected[left:right]
             picked[sid,center] = selected
     return [row for selected in picked.values() for row in selected][:24]
+
+
+def attach_transcript_context(store, sources, rows, *, limit=20):
+    """Add contiguous neighboring ASR lines as uncited context for split fragments."""
+    result = list(rows)
+    with store.connect() as db:
+        for index, row in enumerate(result[:limit]):
+            if row.get("kind") != "transcript" or row.get("support_text"):
+                continue
+            sid = row.get("video_id")
+            refs = [ref for ref in row.get("evidence", []) if ref.get("kind") == "transcript"]
+            if sid not in sources or not refs:
+                continue
+            anchor = refs[0]
+            text = row.get("answer", "").strip()
+            track = anchor.get("track")
+            cursor = anchor["start"]
+            previous_rows = []
+            for step in range(2):
+                previous = db.execute(
+                    """SELECT text,start,end FROM transcript WHERE source=? AND track=? AND end<=? AND end>=?
+                       ORDER BY end DESC,start DESC LIMIT 1""",
+                    (sid, track, cursor, cursor - 1_500_000)).fetchone()
+                if previous is None:
+                    break
+                previous_text = previous["text"].strip()
+                include = (not re.search(r"[.?!]\s*$", previous_text)
+                           or (text and text[0].islower()))
+                if step:
+                    last = previous_rows[-1]
+                    include = bool(
+                        re.match(r"(?i)^(?:it|this|that|they|he|she|there|these|those)\b", last)
+                        or not re.search(r"[.?!]\s*$", last))
+                if not include:
+                    break
+                previous_rows.append(previous_text)
+                cursor = previous["start"]
+            following = db.execute(
+                """SELECT text,start FROM transcript WHERE source=? AND track=? AND start>=? AND start<=?
+                   ORDER BY start ASC LIMIT 1""",
+                (sid, track, anchor["end"], anchor["end"] + 1_500_000)).fetchone()
+            parts = list(reversed(previous_rows)) + [text]
+            if following and (not re.search(r"[.?!]\s*$", text)
+                              or (following["text"].strip()[:1].islower())):
+                parts.append(following["text"].strip())
+            if len(parts) > 1:
+                result[index] = row | {"support_text": " ".join(part for part in parts if part)}
+    return result
 
 
 def same_utterance(first, second):

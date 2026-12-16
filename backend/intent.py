@@ -88,13 +88,38 @@ def visual_clock_request(question):
     return bool(requested_clocks(question))
 
 
+MIXED_CLOCK_VISUAL = re.compile(
+    r"\b(?:visibl\w*|visually|on.screen|appear\w*|shown|see|saw|looks?\s+like|colou?rs?|"
+    r"fram(?:e|ing|ed)|setting|flowers?|objects?)\b", re.I,
+)
+MIXED_CLOCK_SPEECH = re.compile(
+    r"\b(?:say|says|said|saying|speaker|speakers|tell|tells|mention|explain|transcript|spoken)\b",
+    re.I,
+)
+
+
+def mixed_clock_visual_request(question):
+    """A clock question that explicitly asks both about visibility and speech."""
+    if requested_interval(question) or not requested_clocks(question):
+        return False
+    if visual_only(question) or visual_clock_request(question):
+        return False
+    return bool(MIXED_CLOCK_VISUAL.search(question) and MIXED_CLOCK_SPEECH.search(question))
+
+
 def polar_question(question):
     text = question.casefold().strip()
     # "Can you inspect/describe that again?" is a request for an action, not a
     # yes/no claim about the video.
     if re.match(r"\s*(?:can|could|would|will)\s+you\b", text):
         return False
-    return bool(re.match(r"\s*(?:is|are|was|were|did|does|do|can|could|has|have)\b", text))
+    auxiliaries = r"(?:is|are|was|were|did|does|do|can|could|has|have)"
+    if re.match(rf"\s*{auxiliaries}\b", text):
+        return True
+    return bool(re.match(
+        rf"^(?:around|at|near|about|between|from|during|in|after|before|within)\b[^,?]{{0,90}},\s*{auxiliaries}\b",
+        text,
+    ))
 
 
 ATTRIBUTE_CLAIM = re.compile(
