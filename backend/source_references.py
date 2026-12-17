@@ -10,7 +10,8 @@ EXPLICIT_ORDINAL = re.compile(rf"\b(?:the\s+)?{ORDINAL}\s+{RECORDING_NOUN}s?\b",
 BARE_ORDINAL = re.compile(rf"\bthe\s+{ORDINAL}(?:\s+one)?\b(?!\s+(?:\w+\s+)?(?:minutes?|seconds?|hours?|time|times))", re.I)
 PLURAL_OR_COMPARE = re.compile(rf"\b(?:compar\w*|contrast\w*|both|between|each|all|across|versus|vs\.?|differ\w*)\b|"
                                rf"\b{RECORDING_NOUN}s\b|\bones\b", re.I)
-LAST_RECORDING = re.compile(rf"\b(?:the\s+)?(?:last|final|latest)\s+{RECORDING_NOUN}\b", re.I)
+LAST_RECORDING = re.compile(
+    r"\b(?:the\s+)?(?:last|final|latest)\s+(?:video|recording|session|clip|episode|file|footage)\b", re.I)
 DATE_TIME = re.compile(r"\d{4}[-_. ]\d{1,2}[-_. ]\d{1,2}|\d{1,2}[-_. ]\d{1,2}[-_. ]\d{4}|"
                        r"\d{1,2}[-_.:h]\d{2}(?:[-_.:m]\d{2})?s?")
 RELATIONAL = {"between", "before", "after", "during", "while", "until", "since", "about", "around", "across",
@@ -128,8 +129,8 @@ def resolve(query, scope, members):
         sid = scope_ids[n - 1]
         if sid not in selected:
             selected.append(sid)
-    if not selected or len(scope_ids) < 2:
-        result.named = [sid for sid in scope_ids if sid in selected]
+    if not selected:
+        result.named = []
         return result
     result.explicit = True
     result.named = [sid for sid in scope_ids if sid in selected]
@@ -141,5 +142,6 @@ def resolve(query, scope, members):
         cleaned = EXPLICIT_ORDINAL.sub(" the recording ", cleaned)
         cleaned = BARE_ORDINAL.sub(" the recording ", cleaned)
     cleaned = LAST_RECORDING.sub(" the recording ", cleaned)
-    result.query = " ".join(cleaned.split()) or query
+    cleaned = re.sub(r"\s+([,.;:?!])", r"\1", " ".join(cleaned.split()))
+    result.query = cleaned or query
     return result

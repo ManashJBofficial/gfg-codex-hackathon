@@ -219,6 +219,14 @@ def project_execution(plan, fallback, sources, focus, scope_limit=0, query="", s
     """Project ordinals only onto the existing project scope, never outside it."""
     ids = tuple(sources)
     chosen = tuple(ids[n-1] for n in plan["source_ordinals"] if n <= len(ids)) or ids
+    plural_scope = bool(query and re.search(
+        r"\b(?:each|both|all|across)\s+(?:the\s+)?(?:recordings?|videos?|sessions?|days?|clips?)\b|"
+        r"\bbetween\b.{0,40}\b(?:recordings?|videos?|sessions?|days?)\b", query, re.I))
+    if (len(ids) > 1 and plural_scope
+            and (plan["intent"] == "compare" or fallback and fallback.tool in {"cross_comparison", "visual_comparison"})):
+        # A comparison across the whole selection must not let a provider plan
+        # silently drop one of the recordings the user asked to compare.
+        chosen = ids
     global_events = fallback and fallback.tool == "events" and fallback.reach == "whole_scope" and not fallback.temporal_context
     if global_events:
         chosen = tuple(sid for sid in ids if sid in fallback.source_ids)

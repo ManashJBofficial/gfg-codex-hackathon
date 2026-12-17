@@ -1945,11 +1945,14 @@ def format_claims(claims, aliases, *, story=False, objectives=False, group_by_so
     for claim in ordered_claims:
         kind = claim["type"]
         citations = "[" + ", ".join(ref[1:] for ref in claim["refs"]) + "]"
+        marker = re.compile(r"\s*\[\d+(?:\s*,\s*\d+)*\]")
         if kind == "editorial":
-            parts = [f"## {claim['title']}", claim["text"] + " " + citations]
+            parts = [f"## {marker.sub('', claim['title']).strip()}",
+                     marker.sub("", claim["text"]).strip() + " " + citations]
             if claim.get("hook"):
-                parts.append("Suggested hook · " + claim["hook"])
-            parts.extend(("Why it works · " + claim["why"], "Suggested angle · " + claim["angle"]))
+                parts.append("Suggested hook · " + marker.sub("", claim["hook"]).strip())
+            parts.extend(("Why it works · " + marker.sub("", claim["why"]).strip(),
+                          "Suggested angle · " + marker.sub("", claim["angle"]).strip()))
             sections.setdefault("", []).append("\n\n".join(parts))
             continue
         refs = [aliases[ref] for ref in claim["refs"]]
@@ -1971,7 +1974,7 @@ def format_claims(claims, aliases, *, story=False, objectives=False, group_by_so
                 heading = "Progress"
         prefix = "Inference — " if kind == "inference" else ""
         stamp = f"**{overview_time(min(row['start'] for row in refs))}** " if timeline else ""
-        text = claim["text"]
+        text = marker.sub("", claim["text"]).strip()
         if source_name:
             opening = "In " + source_name + ", "
             if text.casefold().startswith(opening.casefold()) and len(text) > len(opening):
@@ -2625,7 +2628,10 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             for command in plan:
                 command["video"] = 0
                 command["recording_reference"] = list(references.named)
-        make_plan = lambda requests: QueryPlan.build(requests, sources, query, names, focus, speech, requested_count(query))
+        selected_scope_count = len(sources)
+        planning_query = references.query if references.explicit and references.query else query
+        make_plan = lambda requests: QueryPlan.build(requests, sources, planning_query, names, focus, speech,
+                                                       requested_count(query))
         version = revisions(engine, project, ids)
         assets = original_stats(snapshot, sources)
 
@@ -2748,6 +2754,11 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 if evaluation_trace is not None:
                     evaluation_trace["provider_prompts"][-1]["structured_output"] = value
                 budget.check()
+                if normalize is not None and not conforms(value, schema):
+                    value = normalize(value)
+                if not conforms(value, schema):
+                    raise InvalidModelOutput(
+                        "Model output failed the structured evidence contract at response.")
                 return value
 
         def repair_editorial_review(prompt, schema, tokens):
@@ -2762,7 +2773,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 return None
 
         clock_request = visual_clock_request(query)
-        execution = None if clock_request else local_execution(query, tool, sources, focus)
+        execution = None if clock_request else local_execution(planning_query, tool, sources, focus)
         if execution is None and tool == "episode_plan":
             execution = Execution("episode_plan", "episode_plan", tuple(sources), verification="episode")
         # Keep exact clock and paired-region routes. Structured planning can also improve
@@ -2774,9 +2785,15 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                                     "visual_comparison", "progression", "search"}))
         if available and structured_candidate and sources and not cancelled.is_set() and budget.remaining():
             try:
-                proposal = request_plan(query, sources, focus, invoke)
-                projected = project_execution(proposal, execution, sources, focus, plan[0]["video"], query=query,
-                                              speech_allowed=speech_requested)
+                proposal = request_plan(planning_query, sources, focus, invoke)
+                # A source reference already resolved against the real project scope
+                # must not be reinterpreted as an out-of-scope provider ordinal.
+                if references.explicit and (proposal.get("blocked_sources")
+                                             or proposal.get("effective_disposition") == "scope_conflict"):
+                    proposal = None
+                projected = (project_execution(proposal, execution, sources, focus, plan[0]["video"],
+                                               query=planning_query, speech_allowed=speech_requested)
+                             if proposal else None)
                 if projected:
                     execution = projected
             except (ModelError, ConfigurationError, QueryStopped, ValueError) as error:
@@ -2817,8 +2834,11 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     tool, part, span = "temporal", relative[0], relative[1] or 0
             targets = []
             if tool in {"cross_comparison", "visual_comparison"}:
-                targets = list(execution.targets) or (original.get("targets") if original["tool"] == tool else None) or [query]
-            plan = [dict(tool=tool, query=query, part=part, seconds=seconds, span_seconds=span, video=0, targets=targets)]
+                targets = (list(execution.targets)
+                           or (original.get("targets") if original["tool"] == tool else None)
+                           or [planning_query])
+            plan = [dict(tool=tool, query=planning_query, part=part, seconds=seconds, span_seconds=span, video=0,
+                         targets=targets)]
             visual_location = tool == "search" and "visual" in execution.required and "speech" not in execution.required
             clip_spec = None
             if tool == "discovery":
@@ -2833,12 +2853,12 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 clip_spec = None
         elif tool == "discovery":
             clip_spec = parsed_clip
-        needs_more_sources = needs_comparison_sources(query, plan[0]["tool"], len(sources))
+        needs_more_sources = needs_comparison_sources(query, plan[0]["tool"], selected_scope_count)
         if needs_more_sources:
             plan = [dict(tool="clarify", query=query, part="none", seconds=0, span_seconds=0, video=0)]
         tool = plan[0]["tool"]
         compare_regions = len(plan) == 2 and tool == "temporal"
-        topic_query = references.query if references.explicit else query
+        topic_query = planning_query
         focus_terms = (temporal_topics(topic_query, explicit_range=plan[0]["part"] == "range") if tool == "temporal"
                        else question_topics(topic_query, prefer_subjects=tool in {"search", "occurrences"}))
         if tool in {"search", "occurrences"}:
@@ -2949,8 +2969,9 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
         followup_anchor_keys, followup_anchor_rows_added = set(), False
         if (focus and focus.get("video_id") in sources
                 and tool in {"search", "visual_comparison", "cross_comparison"}
-                and re.search(r"\b(?:else|nearby|around that|same part|visual insert|that (?:view|moment|scene|"
-                              r"part|clip|area|spot|sequence)|this (?:view|moment|scene|part|clip|area|spot|sequence))\b",
+                and re.search(r"\b(?:else|nearby|around that|around then|that time|same part|visual insert|"
+                              r"that (?:view|moment|scene|part|clip|area|spot|sequence)|"
+                              r"this (?:view|moment|scene|part|clip|area|spot|sequence))\b",
                               query, re.I)):
             source = sources[focus["video_id"]]
             bounds = (max(0, focus["start"] - 30 * US), min(source["duration"], focus["end"] + 90 * US))

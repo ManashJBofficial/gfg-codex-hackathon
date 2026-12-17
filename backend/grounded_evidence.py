@@ -84,13 +84,36 @@ def quote_words(text):
     return " ".join(normalized.split())
 
 
+DURATION_NUMBER = re.compile(
+    r"\b(\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"fifteen|twenty|thirty|forty|fifty|sixty|ninety)\s*"
+    r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?)\b", re.I)
+NUMBER_WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7",
+                "eight": "8", "nine": "9", "ten": "10", "eleven": "11", "twelve": "12", "fifteen": "15",
+                "twenty": "20", "thirty": "30", "forty": "40", "fifty": "50", "sixty": "60", "ninety": "90"}
+
+
+def _numeric_tokens(text):
+    spaced = re.sub(r"(?<=\d)(?=[a-z])|(?<=[a-z])(?=\d)", " ", text.casefold())
+    values = set()
+    for token in re.findall(r"\d+(?:\.\d+)?|[a-z]+", spaced):
+        if token in NUMBER_WORDS:
+            token = NUMBER_WORDS[token]
+        if re.fullmatch(r"\d+(?:\.\d+)?", token):
+            values.add(token.rstrip("0").rstrip(".") if "." in token else token)
+    return values
+
+
 def inspect_claim(claim, aliases, *, editorial=False):
     """Return deterministic diagnostics and whether semantic review is still needed."""
     if not isinstance(claim, dict):
         return None, "claim_shape"
-    text = claim.get("text")
+    raw_text = claim.get("text")
     claim_type = claim.get("type", "editorial" if editorial else "fact")
-    if not isinstance(text, str) or not text.strip() or len(text) > 800:
+    if not isinstance(raw_text, str):
+        return None, "claim_shape"
+    text = re.sub(r"\s*\[\d+(?:\s*,\s*\d+)*\]", "", raw_text).strip()
+    if not text or len(text) > 800:
         return None, "claim_shape"
     if claim_type not in {"fact", "inference", "editorial"} or editorial != (claim_type == "editorial"):
         return None, "claim_type"
@@ -121,6 +144,10 @@ def inspect_claim(claim, aliases, *, editorial=False):
         quote_text = quote_words(quote)
         if not quote_text or f" {quote_text} " not in f" {scope_words} ":
             return None, "unverified_quote"
+    durations = _numeric_tokens(" ".join(match.group(1) for match in DURATION_NUMBER.finditer(text)))
+    evidence_numbers = _numeric_tokens(text_scope)
+    if not durations <= evidence_numbers:
+        return None, "unverified_duration"
     exact = claim_type == "fact" and len(refs) == 1 and refs[0] in matching
     return claim | {"type": claim_type, "refs": refs, "text": text.strip()}, (
         "supported_extract" if exact else "needs_review")

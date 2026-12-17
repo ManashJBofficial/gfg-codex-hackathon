@@ -162,6 +162,17 @@ class ProductionRecoveryTests(TestCase):
             request_plan("Find the relevant recording", sources, None,
                          lambda *_: payload | {"scope": "whole_scope"})
 
+    def test_provider_plan_cannot_narrow_plural_comparison_scope(self):
+        sources = {"a": {}, "b": {}}
+        plan = provider_plan(intent="compare", scope="project",
+                             required_modalities=["visual", "speech"], optional_modalities=[],
+                             source_ordinals=[2], reach="whole_scope", count=0,
+                             distinct=False, chronological=False, non_overlap=False)
+        projected = project_execution(
+            plan, None, sources, None, query="Compare what they're preparing for in each recording.")
+        self.assertEqual(projected.tool, "cross_comparison")
+        self.assertEqual(projected.source_ids, ("a", "b"))
+
     def test_provider_plan_preserves_speech_and_end_comparison_semantics(self):
         sources = {"a": {}, "b": {}}
         altar_query = ("Where in the series does a player use an amethyst altar, and what does it "

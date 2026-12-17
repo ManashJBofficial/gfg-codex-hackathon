@@ -26,6 +26,33 @@ POINT = re.compile(r"\b(first|second|third|fourth|fifth)\s+(?:point|citation)\b"
 FOCUSED = re.compile(r"\b(?:show (?:me )?that (?:moment|part|scene|clip|shot)|shorter (?:version|summary)|summari[sz]e that)\b", re.I)
 DIRECTION = re.compile(r"\b(?:before|after|afterwards?|next|previous|preceding|following|surrounding)\b", re.I)
 IMPLICIT_DIRECTION = re.compile(r"\b(?:afterwards?|what happened next|(?:before|after|following)\s+(?:that|it|this))\b", re.I)
+TOPIC_SWITCH = re.compile(r"\b(?:switching topics?|different question|new question|changing topics?|next question|"
+                          r"unrelated (?:question|topic))\b", re.I)
+CONVERSATION_SUMMARY = re.compile(
+    r"\b(?:summari[sz]e|summarise|recap|review)\b.{0,45}\b(?:conversation|discussion|"
+    r"what (?:we|i)(?:'ve| have)? (?:discussed|covered|talked about)|so far)\b|"
+    r"\bwhat (?:have|did) we (?:discuss|discussed|cover|covered|talk about)\b|"
+    r"\bconversation summary\b", re.I)
+WHY_REFERENCE = re.compile(r"(?:^\s*why\s*\??\s*$|\bwhy\s+(?:does|do|did|is|are|was|were)\s+(?:that|this|it)\b)", re.I)
+ELABORATION_REFERENCE = re.compile(
+    r"\b(?:explain|elaborate|clarify|expand|continue|go on)\s+(?:that|this|it)\b|"
+    r"\b(?:in|with)?\s*(?:a bit )?more detail\b|\btell me more\b|"
+    r"^\s*(?:please\s+)?(?:elaborate|clarify|continue|go on)\b|"
+    r"\bwhat do you mean\b|\bhow so\b", re.I)
+MODALITY_RESUME = re.compile(
+    r"\b(?:transcript|transcripts|speech|audio|sound)\b.{0,35}\b(?:back on|turned on|on again|re-?enabled)\b|"
+    r"\b(?:turn|switch|bring)\s+(?:the\s+)?(?:transcript|transcripts|speech|audio|sound)\s+(?:back\s+)?on\b", re.I)
+TIME_REFERENCE = re.compile(r"\b(?:that|this|the same)\s+time\b|\baround then\b|\bat that moment\b|"
+                            r"\bthat moment\b|\bthe same moment\b", re.I)
+CITATION_MARKER = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+CONTEXT_SCAFFOLD = set(
+    "bit more detail explain explaining make efficient want wants build get getting right time around turn back "
+    "visually seen see show shown very really just actually now only look looking question different topic "
+    "switching summarize summarise recap discussed far so ve you your yours we us our that this these those it "
+    "its they them their he she his her one ones thing things moment moments part parts clip clips scene scenes "
+    "view views work works worked mean means meant happen happened happening do does did ask asking said say says "
+    "tell told about near start starts begin begins finish complete succeed achieve next previous before after "
+    "immediately later earlier eventually other another same again structure".split())
 MAX_CITATIONS = 8
 
 
@@ -212,6 +239,177 @@ def public_turn(db, row, snapshot, *, include_discoveries=False):
                 assistant={"role": "assistant", **answer, "stale": stale}, created=row["created"],
                 request_id=row["request_key"],
                 scope_source_ids=snapshot["ids"])
+
+
+def substantive_terms(query):
+    from .conversation_relevance import question_topics
+    return {term for term in question_topics(query, prefer_subjects=True)
+            if term not in CONTEXT_SCAFFOLD and not term.isdigit() and len(term) > 1}
+
+
+def context_dependent_query(query):
+    """Whether a turn needs the previous topic or cited interval to be self-contained."""
+    if TOPIC_SWITCH.search(query) or CONVERSATION_SUMMARY.search(query):
+        return False
+    if WHY_REFERENCE.search(query) or ELABORATION_REFERENCE.search(query):
+        return True
+    if substantive_terms(query):
+        return False
+    if MODALITY_RESUME.search(query) or TIME_REFERENCE.search(query):
+        return True
+    if IMPLICIT_DIRECTION.search(query):
+        return True
+    return bool(re.search(r"\b(?:that|this|it|its|they|them|those|these|same|previous|earlier|next|"
+                          r"before|after|afterwards?|other|another)\b", query, re.I))
+
+
+def boundary_citation(citations, *, after=True):
+    usable = [cite for cite in citations
+              if isinstance(cite, dict) and cite.get("video_id")
+              and type(cite.get("start")) is int and type(cite.get("end")) is int
+              and 0 <= cite["start"] < cite["end"]]
+    if not usable:
+        return None
+    key = lambda cite: (cite["end"], cite["start"]) if after else (cite["start"], cite["end"])
+    return max(usable, key=key) if after else min(usable, key=key)
+
+
+def contextual_query(previous, current):
+    """Carry the previous subject without re-injecting its speech wording into a visual-only turn."""
+    if re.search(r"\b(?:visually|visible|shown|see|seen|looks? like|on.screen|frames?|appearance|setting)\b",
+                 current, re.I):
+        match = re.search(r"\b(?:about|regarding|concerning)\s+(.+?)(?=[?.!]|$)", previous, re.I)
+        if match and (phrase := match.group(1).strip(" ,;:?.")):
+            return f"{phrase} {current}"
+    return f"{previous} {current}"
+
+
+def focus_from_citation(citation, prior_query, *, metadata_only=False):
+    return dict(
+        id=citation.get("id") or "prior-citation", video_id=citation["video_id"],
+        start=citation["start"], end=citation["end"], kind=citation.get("kind", "context"),
+        text="" if metadata_only else citation.get("text", ""),
+        evidence=[] if metadata_only else citation.get("evidence", []),
+        prior_query=prior_query,
+    )
+
+
+def recent_state(db, conversation, snapshot, limit=8):
+    """Derive a small read-only follow-up state from persisted turns and current scope."""
+    rows = db.execute("""SELECT * FROM conversation_turn WHERE conversation=?
+                         ORDER BY turn DESC LIMIT ?""", (conversation, limit)).fetchall()
+    turns = []
+    for row in rows:
+        assistant = public_turn(db, row, snapshot)["assistant"]
+        raw = json.loads(row["assistant"])
+        historical = json.loads(row["snapshot"])
+        field = next((name for name in ("evidence_material", "material", "digest") if name in historical), None)
+        same_material = bool(field and historical.get(field) == snapshot.get(field))
+        metadata = []
+        if same_material:
+            for cite in raw.get("citations") or []:
+                if (isinstance(cite, dict) and cite.get("video_id") in snapshot["ids"]
+                        and type(cite.get("start")) is int and type(cite.get("end")) is int
+                        and 0 <= cite["start"] < cite["end"]):
+                    metadata.append(dict(id=cite.get("id", ""), video_id=cite["video_id"],
+                                         start=cite["start"], end=cite["end"],
+                                         kind=cite.get("kind", "context")))
+        turns.append(dict(turn=row["turn"], text=row["user_text"], assistant=assistant,
+                          metadata_citations=metadata))
+    previous_topic = next((item["text"] for item in turns if substantive_terms(item["text"])), None)
+    return dict(turns=turns, latest=turns[0] if turns else None,
+                latest_citations=(turns[0]["assistant"]["citations"] if turns else []),
+                latest_metadata=(turns[0]["metadata_citations"] if turns else []),
+                previous_topic_query=previous_topic)
+
+
+def conversation_summary(db, conversation, snapshot, *, max_turns=6, max_citations=6):
+    """Recap only user questions and currently validated saved citations, never unsupported prose."""
+    rows = db.execute("""SELECT * FROM conversation_turn WHERE conversation=?
+                         ORDER BY turn DESC LIMIT ?""", (conversation, max_turns)).fetchall()
+    if not rows:
+        return "There are no earlier turns in this conversation to summarize.", [], [], "clarify"
+    lines = ["This recap uses only cited evidence saved in this conversation."]
+    items, seen = [], set()
+    for row in reversed(rows):
+        assistant = public_turn(db, row, snapshot)["assistant"]
+        question = " ".join(row["user_text"].split())
+        citations = assistant.get("citations") or []
+        if not citations:
+            lines.append(f"- {question} — no current cited evidence is saved for this turn.")
+            continue
+        picks = []
+        for cite in sorted(citations, key=lambda item: (item.get("start", 0), item.get("end", 0))):
+            identity = (cite.get("video_id"), cite.get("id"), cite.get("start"), cite.get("end"))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            picks.append(cite)
+            if len(picks) == 2:
+                break
+        for cite in picks:
+            if len(items) >= max_citations:
+                break
+            label = str(len(items) + 1)
+            excerpt = " ".join(str(cite.get("text") or "").split())
+            if len(excerpt) > 260:
+                excerpt = excerpt[:257].rstrip() + "…"
+            seconds = (cite.get("start") or 0) / US
+            stamp = f"{int(seconds // 60)}:{seconds % 60:04.1f}"
+            filename = cite.get("filename") or ""
+            lines.append(f"- {question} — {excerpt} ({filename} · {stamp}) [{label}]")
+            items.append(cite | {"label": label})
+    if not items:
+        return "\n".join(lines), [], [], "clarify"
+    return "\n".join(lines), items, [], "local"
+
+
+def sanitize_citation_markers(message, citations):
+    labels = {str(citation.get("label")) for citation in citations if citation.get("label") is not None}
+    removed = []
+
+    def replace(match):
+        tokens = [token.strip() for token in match.group(1).split(",") if token.strip()]
+        invalid = [token for token in tokens if token not in labels]
+        if not invalid:
+            return match.group(0)
+        removed.extend(invalid)
+        keep = [token for token in tokens if token in labels]
+        return "[" + ", ".join(keep) + "]" if keep else ""
+
+    cleaned = CITATION_MARKER.sub(replace, message or "")
+    if removed:
+        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+        cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned).strip()
+    return cleaned, removed
+
+
+def normalize_citation_labels(message, citations):
+    """Give playable citations stable sequential labels and remap answer markers in place."""
+    mapping = {}
+    for index, citation in enumerate(citations, 1):
+        old = citation.get("label")
+        if old is not None:
+            mapping.setdefault(str(old), str(index))
+        citation["label"] = str(index)
+    removed = []
+
+    def replace(match):
+        tokens = [token.strip() for token in match.group(1).split(",") if token.strip()]
+        invalid = [token for token in tokens if token not in mapping]
+        removed.extend(invalid)
+        mapped = [mapping[token] for token in tokens if token in mapping]
+        if not mapped:
+            return ""
+        if not invalid and mapped == tokens:
+            return match.group(0)
+        return "[" + ", ".join(mapped) + "]"
+
+    cleaned = CITATION_MARKER.sub(replace, message or "")
+    if removed:
+        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+        cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned).strip()
+    return cleaned, removed
 
 
 def contiguous_anchor(citations):
@@ -663,17 +861,27 @@ class Conversations:
                 raise ValueError("A selected video has left the project. Start a conversation with the current membership.")
             prior = db.execute("SELECT COALESCE(MAX(turn),0) FROM conversation_turn WHERE conversation=?",
                                (conversation,)).fetchone()[0]
+            state = recent_state(db, conversation, snapshot)
+            summary_requested = bool(CONVERSATION_SUMMARY.search(text))
+            topic_switch = bool(TOPIC_SWITCH.search(text))
+            context_dependent = context_dependent_query(text)
+            time_reference = bool(TIME_REFERENCE.search(text) and not anchor)
+            latest_citations = state["latest_citations"] or []
+            latest_metadata = state["latest_metadata"] or []
             point = POINT.search(text)
             ordinal = ("first", "second", "third", "fourth", "fifth").index(point[1].lower()) if point else None
             focused = bool(point or FOCUSED.search(text))
             implicit_direction = not anchor and ordinal is None and bool(IMPLICIT_DIRECTION.search(text))
             pronoun = UNRESOLVED_SUBJECT.search(text)
-            reset_scope = (whole_recording_request(text) or requested_clock(text) is not None
-                           or requested_interval(text) is not None or visual_only(text)
-                           or standalone_visual_sighting(text))
+            reset_scope = (topic_switch or summary_requested or whole_recording_request(text)
+                           or requested_clock(text) is not None or requested_interval(text) is not None
+                           or visual_only(text) or standalone_visual_sighting(text))
             relation = parse_relation(text) if not reset_scope else None
             described_anchor = bool(relation is not None and relation.described)
-            if reset_scope:
+            if summary_requested:
+                focus = None
+                focused = implicit_direction = False
+            elif reset_scope:
                 focus = None
                 focused = implicit_direction = False
             elif described_anchor:
@@ -686,74 +894,105 @@ class Conversations:
                 focus = (focus_anchor(db, conversation, snapshot, anchor, ordinal,
                                       point=bool(point and point[0].lower().endswith("point")),
                                       contiguous=implicit_direction)
-                         if (anchor or focused or FOLLOWUP.search(text) or FOLLOW_UP.search(text)
-                             or implicit_direction or pronoun) else None)
-            if pronoun and not anchor and focus and not implicit_direction:
-                latest_turn = db.execute("SELECT * FROM conversation_turn WHERE conversation=? ORDER BY turn DESC LIMIT 1",
-                                         (conversation,)).fetchone()
-                previous_refs = public_turn(db, latest_turn, snapshot)["assistant"]["citations"]
-                if len(previous_refs) != 1:
-                    focus = None
-        if require_ready and not described_anchor and (focused or not cloud and FOLLOW_UP.search(text)):
-            from .readiness import require_conversation
-
-            require_conversation(self.engine, snapshot["ids"])
-        checks = []
-        evaluation_trace = None
-        reviewed_moments = []
-        extras = {}
-        if (not reset_scope and not described_anchor
-                and (focused or implicit_direction or (focus and DIRECTION.search(text))
-                     or not cloud and FOLLOW_UP.search(text))):
-            from .answer_snapshot import original_stats, scope_snapshot, validator
-
-            ids = convo["video_ids"] or None
-            with self.store.connect() as before:
-                before.execute("BEGIN")
-                scope_snapshot(before, project, ids)
-                assets = original_stats(before, snapshot["ids"])
-                if implicit_direction and not focus:
-                    message, items, links, mode = (
-                        "Which passage do you mean? Choose a citation from the previous answer.", [], [], "clarify")
-                elif focused:
-                    message = (focus.get("point_text", focus["text"]) if focus else
-                               "Choose a citation from a current answer to identify the point or moment.")
-                    items, links, mode = ([focus] if focus else []), [], ("indexed_followup" if focus else "clarify")
-                    if focus and point and point[0].lower().endswith("point") and convo["include_speech"]:
-                        continuation = continue_cited_utterance(before, focus)
-                        if continuation:
-                            items.extend(continuation)
-                            follow = " ".join(item["text"] for item in continuation)
-                            message = f"That point continues in the next lines: “{follow}”"
-                else:
-                    message, items, links, mode = answer_turn(self.engine, convo, text, focus, snapshot["ids"],
-                                                              cancelled, extras=extras)
-                checked = items + [focus] if focus else items
-                checks.append(validator(before, project, ids, checked, [], convo["include_speech"], None, assets))
+                         if (anchor or focused or FOLLOW_UP.search(text) or implicit_direction
+                             or pronoun or context_dependent) else None)
+                if implicit_direction and not anchor and focus is None:
+                    after = bool(re.search(r"\b(?:after|afterwards?|next|following)\b", text, re.I))
+                    cite = boundary_citation(latest_citations or latest_metadata, after=after)
+                    if cite:
+                        focus = focus_from_citation(
+                            cite, state["latest"]["text"] if state["latest"] else "",
+                            metadata_only=not latest_citations)
+                if time_reference and not reset_scope and not described_anchor:
+                    if latest_citations:
+                        cite = contiguous_anchor(latest_citations) or boundary_citation(latest_citations, after=True)
+                        if cite:
+                            focus = focus_from_citation(cite, state["latest"]["text"] if state["latest"] else "")
+                    elif latest_metadata:
+                        cite = boundary_citation(latest_metadata, after=True)
+                        if cite:
+                            focus = focus_from_citation(cite, state["latest"]["text"] if state["latest"] else "",
+                                                        metadata_only=True)
+                if pronoun and not anchor and focus and not implicit_direction and len(latest_citations) > 1:
+                    cite = boundary_citation(latest_citations, after=True)
+                    if cite:
+                        focus = cite
+        if summary_requested:
+            with self.store.connect() as db:
+                message, items, links, mode = conversation_summary(db, conversation, snapshot)
+            checks, evaluation_trace, reviewed_moments, extras = [], None, [], {}
         else:
-            result = converse(self.engine, project, convo["video_ids"] or None, text, convo["include_speech"],
-                              cloud, cancelled, focus=focus, observe_validation=checks.append, require_ready=require_ready)
-            grounded_abstention = (result.get("outcome") == "insufficient_evidence"
-                                   and not result.get("failures"))
-            if (strict_cloud and cloud and not grounded_abstention
-                    and result.get("outcome") != "clarification_required"
-                    and not result.get("completed_empty_visual_search")
-                    and (execution := result.get("execution")) and execution["mode"] == "local"):
-                raise HybridUnavailable(execution, result)
-            message, items, links, mode = result["answer"], result["findings"], [], result["mode"]
-            extras = {key: result[key] for key in ("ranges", "notice", "uncertainty", "attempts",
-                                                  "provider_usage", "elapsed_seconds", "failures",
-                                                  "claim_diagnostics", "ranking", "knowledge_context", "outcome",
-                                                  "editorial_review", "evidence_plan", "synthesis_packets",
-                                                  "event_candidate_batches", "execution")
-                      if key in result}
-            extras["cited_points"] = [dict(text=claim["text"], labels=[ref[1:] for ref in claim["refs"]])
-                                      for claim in result.get("claims", [])]
-            if (self.engine.settings.cloud and mode == self.engine.settings.provider and global_event_request(text)
-                    and result.get("evidence_plan", {}).get("execution", {}).get("tool") == "events"):
-                reviewed_moments = [row for row in items if row.get("sequence_phase") == "During"
-                                    and row.get("event_index") is not None]
-            evaluation_trace = result.get("evaluation_trace")
+            if require_ready and not described_anchor and (focused or not cloud and FOLLOW_UP.search(text)):
+                from .readiness import require_conversation
+
+                require_conversation(self.engine, snapshot["ids"])
+            checks = []
+            evaluation_trace = None
+            reviewed_moments = []
+            extras = {}
+            if (not reset_scope and not described_anchor
+                    and (focused or implicit_direction or (focus and DIRECTION.search(text))
+                         or not cloud and FOLLOW_UP.search(text))):
+                from .answer_snapshot import original_stats, scope_snapshot, validator
+
+                ids = convo["video_ids"] or None
+                with self.store.connect() as before:
+                    before.execute("BEGIN")
+                    scope_snapshot(before, project, ids)
+                    assets = original_stats(before, snapshot["ids"])
+                    if implicit_direction and not focus:
+                        wording = ("Which passage do you mean? Choose a citation from the previous answer."
+                                   if latest_citations or latest_metadata else
+                                   "Which moment do you mean? Add a citation or describe the moment to inspect.")
+                        message, items, links, mode = wording, [], [], "clarify"
+                    elif focused:
+                        message = (focus.get("point_text", focus["text"]) if focus else
+                                   "Choose a citation from a current answer to identify the point or moment.")
+                        items, links, mode = ([focus] if focus else []), [], (
+                            "indexed_followup" if focus else "clarify")
+                        if focus and point and point[0].lower().endswith("point") and convo["include_speech"]:
+                            continuation = continue_cited_utterance(before, focus)
+                            if continuation:
+                                items.extend(continuation)
+                                follow = " ".join(item["text"] for item in continuation)
+                                message = f"That point continues in the next lines: “{follow}”"
+                    else:
+                        message, items, links, mode = answer_turn(self.engine, convo, text, focus, snapshot["ids"],
+                                                                  cancelled, extras=extras)
+                    checked = items + ([focus] if focus and focus.get("evidence") else [])
+                    checks.append(validator(before, project, ids, checked, [], convo["include_speech"], None, assets))
+            else:
+                effective_query = text
+                previous_topic = state["previous_topic_query"]
+                if context_dependent and not topic_switch and previous_topic:
+                    previous_topic = previous_topic.strip()
+                    if previous_topic.casefold() != text.casefold():
+                        effective_query = contextual_query(previous_topic, text)
+                result = converse(self.engine, project, convo["video_ids"] or None, effective_query,
+                                  convo["include_speech"], cloud, cancelled, focus=focus,
+                                  observe_validation=checks.append, require_ready=require_ready)
+                grounded_abstention = (result.get("outcome") == "insufficient_evidence"
+                                       and not result.get("failures"))
+                if (strict_cloud and cloud and not grounded_abstention
+                        and result.get("outcome") != "clarification_required"
+                        and not result.get("completed_empty_visual_search")
+                        and (execution := result.get("execution")) and execution["mode"] == "local"):
+                    raise HybridUnavailable(execution, result)
+                message, items, links, mode = result["answer"], result["findings"], [], result["mode"]
+                extras = {key: result[key] for key in ("ranges", "notice", "uncertainty", "attempts",
+                                                      "provider_usage", "elapsed_seconds", "failures",
+                                                      "claim_diagnostics", "ranking", "knowledge_context", "outcome",
+                                                      "editorial_review", "evidence_plan", "synthesis_packets",
+                                                      "event_candidate_batches", "execution")
+                          if key in result}
+                extras["cited_points"] = [dict(text=claim["text"], labels=[ref[1:] for ref in claim["refs"]])
+                                          for claim in result.get("claims", [])]
+                if (self.engine.settings.cloud and mode == self.engine.settings.provider
+                        and global_event_request(text)
+                        and result.get("evidence_plan", {}).get("execution", {}).get("tool") == "events"):
+                    reviewed_moments = [row for row in items if row.get("sequence_phase") == "During"
+                                        and row.get("event_index") is not None]
+                evaluation_trace = result.get("evaluation_trace")
         if cancelled.is_set():
             raise TurnChanged("The request was cancelled before saving the turn.")
         progress("saving")
@@ -792,6 +1031,11 @@ class Conversations:
                             seen.add(key_parts)
             if items and not citations:
                 message, links = "The current index has no playable evidence references for this result.", []
+            message, removed_markers = normalize_citation_labels(message, citations)
+            if removed_markers:
+                extras["notice"] = " ".join(filter(None, (
+                    extras.get("notice"),
+                    "Removed citation markers that did not match playable evidence.")))
             recommendations = [
                 item["recommended_clip"] | {"title": item.get("title", item["answer"]), "description": item["answer"]}
                 | {field: item[field] for field in ("hook", "hook_kind", "why", "payoff", "editorial_status")

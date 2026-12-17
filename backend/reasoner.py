@@ -1,6 +1,7 @@
 from base64 import b64encode
 import json
 import os
+import re
 from secrets import SystemRandom
 from email.utils import parsedate_to_datetime
 from io import BytesIO
@@ -148,6 +149,19 @@ def example_value(schema):
             return 0
         case _:
             return "replace with an allowed value" if "enum" in schema else ""
+
+
+def structured_content(content):
+    """Parse one JSON object from provider message content, tolerating a single Markdown fence."""
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Provider message content is empty or not text.")
+    text = content.strip()
+    if text.startswith("```"):
+        match = re.fullmatch(r"```(?:json)?\s*([\s\S]*?)\s*```", text, re.I)
+        if not match:
+            raise ValueError("Provider message content has an incomplete code fence.")
+        text = match.group(1).strip()
+    return json.loads(text)
 
 
 class Reasoner:
@@ -588,16 +602,24 @@ class Reasoner:
         with stage("structured_validation"):
             try:
                 payload = response.json()
+                if not isinstance(payload, dict):
+                    raise TypeError("Provider response is not a JSON object.")
                 if profile:
                     profile.record(data, packet, payload, wall_ms, kind, provider=self.settings.provider,
                                    endpoint=self.settings.reasoner_url)
-                reply = payload["choices"][0]
+                choices = payload.get("choices")
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                    raise TypeError("Provider response has no structured choice.")
+                reply = choices[0]
                 if reply.get("finish_reason") == "length":
                     raise StructuredOutputLimit("Model output reached the structured response token limit.")
-                content = reply["message"]["content"]
-                if self.settings.provider == "deepseek" and isinstance(content, str) and not content.strip():
+                message = reply.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                if not isinstance(content, str):
+                    raise TypeError("Provider response has no text message content.")
+                if self.settings.provider == "deepseek" and not content.strip():
                     raise InvalidModelOutput("DeepSeek returned an empty JSON response.")
-                result = json.loads(content)
+                result = structured_content(content)
                 if normalize is not None:
                     result = normalize(result)
             except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:

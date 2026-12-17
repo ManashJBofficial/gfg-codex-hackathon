@@ -15,7 +15,7 @@ LAUGHTER = r"laugh\w*|chuckl\w*|giggl\w*"
 REACTION_TERMS = LAUGHTER + r"|gasp\w*|applaud\w*|applaus\w*|cheer\w*|clapp\w*|startl\w*|flinch\w*|tearful|wip\w* (?:away )?tears|jump\w* back"
 REACTIONS = re.compile(r"\b(?:" + REACTION_TERMS + r"|reactions?|react(?:s|ed|ing)?)\b", re.I)
 AUDIO_ONLY = re.compile(r"\b(?:hear|audible|sound of|audio of|off.scr(?:een|een))\b", re.I)
-FILLER = salient_words("they them their these those find show shown locate point where when what which who why how did does do can could would footage video clip recording thing things moment moments someone anybody anyone people person speakers participants participant talk talks talked talking say says said discuss discussion discussed mention mentions shared happens happening happened about during look looking similar relate related support evidence")
+FILLER = salient_words("they them their these those find found show shown locate point where when what which who why how did does do can could would footage video clip recording thing things item items moment moments someone anybody anyone people person speakers participants participant talk talks talked talking say says said discuss discussion discussed mention mentions shared happens happening happened about during look looking similar relate related support evidence")
 REQUEST_META = {
     "only", "solely", "use", "transcript", "transcripts", "visual", "visually",
     "evidence", "frame", "frames", "fram", "recording", "recordings", "video",
@@ -73,7 +73,18 @@ def question_topics(query, *, prefer_subjects=False):
 
 
 TEMPORAL_META = salient_words("compare contrast both day days recording recordings video videos session sessions "
-                              "begin begins")
+                              "clip clips part parts roundtable lesson series episode chapter footage discussion "
+                              "conversation begin begins start starts opening ending end")
+TEMPORAL_GENERIC = salient_words("very really just actually roughly approximately exactly around right show shown "
+                                 "see seen visible visually ask asked asking accomplish accomplished accomplishes "
+                                 "happen happened happening do does did get got make made want wants wanted tell say "
+                                 "said mention mentioned discuss discussed talk talked explain describe work works "
+                                 "worked mean means meant use used using thing things detail details more bit")
+
+
+GENERIC_TEMPORAL_QUESTION = re.compile(
+    r"\bwhat\b.{0,90}\b(?:shown|seen|visible|happening|happens?|happened|accomplish(?:ed|es|ing)?|"
+    r"ask(?:ing|ed)?|doing|done|do|did)\b", re.I)
 
 
 def temporal_topics(query, *, explicit_range=False):
@@ -85,7 +96,16 @@ def temporal_topics(query, *, explicit_range=False):
         if not explicit_subject:
             return set()
     subject = TEMPORAL_SUMMARY_COMMAND.sub("", query)
-    terms = question_topics(subject, prefer_subjects=True) - TEMPORAL_META
+    terms = question_topics(subject, prefer_subjects=True) - TEMPORAL_META - TEMPORAL_GENERIC
+    generic_question = bool(GENERIC_TEMPORAL_QUESTION.search(query) and not re.search(r"\bwith\b", query, re.I))
+    about = re.search(r"\b(?:about|regarding|concerning)\s+(.+)", subject, re.I)
+    if generic_question:
+        if not about:
+            return set()
+        subject_terms = (question_topics(about[1], prefer_subjects=True)
+                         - TEMPORAL_META - TEMPORAL_GENERIC)
+        if not subject_terms:
+            return set()
     return terms - {"between"} if explicit_range else terms
 
 

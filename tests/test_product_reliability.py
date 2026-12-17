@@ -17,7 +17,7 @@ from backend.config import DATA_ROOT, DEEPSEEK_MODEL, DEEPSEEK_URL, DEEPSEEK_VER
 from backend.conversational import (apply_visual_only, converse, local_plan, mixed_component_rows,
                                    mixed_original_frame_rows, review_claims, source_range, structured_records,
                                    _mixed_balanced_limit)
-from backend.conversations import Conversations
+from backend.conversations import Conversations, normalize_citation_labels
 from backend.deadline import Budget
 from backend.engine import Engine
 from backend.projects import Projects
@@ -200,6 +200,16 @@ class SourceReferenceTests(unittest.TestCase):
         scope = sources("between_takes.mp4", "first_rehearsal.mp4")
         self.assertEqual(self.resolve("What happened between the warm-up and the final bow?", scope).named, [])
 
+    def test_single_selected_named_source_is_resolved_and_cleaned(self):
+        members = sources("Day 7.mp4", "Day 8.mp4")
+        scope = {"s1": members["s1"]}
+        result = self.resolve("What were they asking for when Day 8 starts?", scope, members)
+        self.assertTrue(result.explicit)
+        self.assertEqual(result.named, ["s1"])
+        self.assertNotIn("Day 8", result.query)
+        self.assertIn("the recording", result.query)
+        self.assertFalse(self.resolve("Tell me about the last part of the video.", scope, members).explicit)
+
 
 class TimeScopeTests(unittest.TestCase):
     def plan(self, query):
@@ -225,6 +235,11 @@ class TimeScopeTests(unittest.TestCase):
                          {"clay"})
         self.assertEqual(temporal_topics("Summarize what happened with giraffes between 0:02 and 0:04.",
                                          explicit_range=True), {"giraff"})
+        self.assertEqual(temporal_topics("What had they accomplished by the end of Day 8?"), set())
+        self.assertEqual(temporal_topics("What is shown near the end of the roundtable video?"), set())
+        self.assertEqual(temporal_topics(
+            "In the second video, what were they asking about at the very beginning?"), set())
+        self.assertEqual(temporal_topics("What did they say about the clay at the end?"), {"clay"})
 
     def test_default_edges_are_clamped_and_fractions_stay_proportional(self):
         long = dict(id="x", duration=90 * 60 * US)
@@ -288,6 +303,16 @@ class ScopedAnswerTests(Fixture):
         self.assertEqual(result["findings"], [])
         self.assertIn("outside", result["answer"])
 
+    def test_generic_end_window_keeps_end_visual_evidence(self):
+        self.source("week5", filename="Pottery Class Week 5.mp4", duration=1800)
+        self.visual("week5", 1700, "Crew credits roll over a black background.")
+        self.speech("week5", 1750, "Thanks for watching the pottery class.")
+        self.ready()
+        result = self.ask("What is shown near the end of the pottery video?", ids=["week5"])
+        self.assertTrue(result["findings"], result["answer"])
+        self.assertTrue(any(row["start"] >= 1500 * US for row in result["findings"]))
+        self.assertIn("credits", result["answer"].lower())
+
 
 class QuoteBoundaryTests(Fixture):
     def rows(self):
@@ -317,6 +342,27 @@ class QuoteBoundaryTests(Fixture):
         self.assertNotEqual(status, "unverified_quote")
         both, _ = inspect_claim(claim | dict(refs=["E1", "E2"]), {"E1": row, "E2": other})
         self.assertIsNotNone(both)
+
+    def test_duration_claim_needs_matching_number_in_cited_evidence(self):
+        row, _ = self.rows()
+        aliases = {"E1": dict(id="x", video_id="x", start=0, end=5*US, kind="transcript",
+                              answer="Eventually they cut it to a couple of minutes.", evidence=[])}
+        claim = dict(type="fact", text="They shot 30 minutes straight and cut it down.", refs=["E1"])
+        self.assertEqual(inspect_claim(claim, aliases)[1], "unverified_duration")
+        aliases["E2"] = aliases["E1"] | {"id": "y", "answer": "We shot 30 minutes straight."}
+        accepted, status = inspect_claim(claim | dict(refs=["E2"]), aliases)
+        self.assertIsNotNone(accepted)
+        self.assertEqual(status, "needs_review")
+        self.assertEqual(inspect_claim(
+            claim | dict(text="They shot 30 minutes straight [99].", refs=["E2"]), aliases)[0]["text"],
+            "They shot 30 minutes straight.")
+
+    def test_citation_labels_are_sequential_and_markers_remapped(self):
+        citations = [dict(label="51", id="a"), dict(label="57", id="b"), dict(label="73", id="c")]
+        message, removed = normalize_citation_labels("Facts. [51, 57, 73, 99]", citations)
+        self.assertEqual([item["label"] for item in citations], ["1", "2", "3"])
+        self.assertEqual(message, "Facts. [1, 2, 3]")
+        self.assertEqual(removed, ["99"])
 
 
 class AnchorTests(Fixture):
@@ -770,6 +816,10 @@ class CloudVisualTests(Fixture):
 
 
 class VisualClaimTests(Fixture):
+    def test_without_using_speech_is_an_explicit_visual_constraint(self):
+        self.assertFalse(apply_visual_only("Without using speech: where is the red corridor?", True))
+        self.assertFalse(apply_visual_only("Use visual evidence only: where is the red corridor?", True))
+
     def test_visual_clock_holding_or_wearing_routes_to_clock_inspection(self):
         for query in ("At 0:45, what is the person holding?",
                       "At 0:45, what is the person wearing?"):

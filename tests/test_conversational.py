@@ -840,6 +840,107 @@ class ConversationalTests(unittest.TestCase):
             "Walk me through how Day 8 develops from its opening crafting to its ending.")[0]["tool"],
             "progression")
 
+    def test_contextual_followups_reuse_topic_and_recent_citations(self):
+        sessions = Conversations(self.engine)
+        convo = sessions.create(self.project, "Follow-up context", "video", ["first"], True)
+        seed = sessions.send(self.project, convo["id"], "What did they say about treasure maps?",
+                             None, Event(), cloud=False)
+        self.assertTrue(seed["assistant"]["citations"])
+        detail = sessions.send(self.project, convo["id"], "Explain that in a bit more detail.",
+                               None, Event(), cloud=False)
+        self.assertNotEqual(detail["assistant"]["mode"], "clarify")
+        self.assertTrue(detail["assistant"]["citations"])
+        self.assertIn("treasure", detail["assistant"]["answer"].lower())
+        after = sessions.send(self.project, convo["id"], "What did they say after that?",
+                              None, Event(), cloud=False)
+        refs = [ref["id"] for row in after["assistant"]["citations"] for ref in row["evidence"]]
+        self.assertIn("first-speech-240", refs)
+        self.assertTrue(all(row["start"] >= 204 * US for row in after["assistant"]["citations"]))
+
+    def test_conversation_summary_uses_only_saved_cited_evidence(self):
+        sessions = Conversations(self.engine)
+        convo = sessions.create(self.project, "Conversation recap", "video", ["first"], True)
+        for text in ("What did they say about treasure maps?", "What equipment did they discuss?"):
+            turn = sessions.send(self.project, convo["id"], text, None, Event(), cloud=False)
+            self.assertTrue(turn["assistant"]["citations"])
+        calls = len(self.calls)
+        recap = sessions.send(self.project, convo["id"], "Summarize what we've discussed so far.",
+                              None, Event(), cloud=False)
+        assistant = recap["assistant"]
+        self.assertEqual(len(self.calls), calls)
+        self.assertEqual(assistant["mode"], "local")
+        self.assertIn("This recap uses only cited evidence", assistant["answer"])
+        self.assertIn("treasure", assistant["answer"].lower())
+        self.assertIn("compass", assistant["answer"].lower())
+        self.assertTrue(assistant["citations"])
+        self.assertTrue(all(cite["label"] for cite in assistant["citations"]))
+        self.assertTrue(all(f"[{index}]" in assistant["answer"]
+                            for index in range(1, len(assistant["citations"]) + 2) if index <= len(assistant["citations"])))
+
+    def test_transcript_toggle_followup_keeps_subject_and_sources(self):
+        sessions = Conversations(self.engine)
+        convo = sessions.create(self.project, "Modality toggle", "video", ["first"], True)
+        first = sessions.send(self.project, convo["id"], "What did they say about treasure maps?",
+                              None, Event(), cloud=False)
+        self.assertTrue(first["assistant"]["citations"])
+        sessions.rescope(self.project, convo["id"], "video", ["first"], False)
+        off = sessions.send(self.project, convo["id"], "What did they say about treasure maps?",
+                            None, Event(), cloud=False)
+        self.assertFalse(off["assistant"]["citations"])
+        sessions.rescope(self.project, convo["id"], "video", ["first"], True)
+        back = sessions.send(self.project, convo["id"], "And with the transcript turned back on?",
+                             None, Event(), cloud=False)
+        self.assertNotEqual(back["assistant"]["mode"], "clarify")
+        self.assertTrue(back["assistant"]["citations"])
+        self.assertIn("treasure", back["assistant"]["answer"].lower())
+
+    def test_unresolved_followup_without_history_does_not_claim_a_previous_answer(self):
+        sessions = Conversations(self.engine)
+        convo = sessions.create(self.project, "No history", "video", ["first"], True)
+        turn = sessions.send(self.project, convo["id"], "What did they say after that?",
+                             None, Event(), cloud=False)
+        answer = turn["assistant"]["answer"]
+        self.assertNotIn("previous answer", answer.lower())
+        self.assertIn("Which moment", answer)
+
+    def test_malformed_injected_provider_values_do_not_crash_conversation(self):
+        self.engine.consent("first", ["context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
+        for malformed in (None, [], {}, {"claims": "not-a-list"}):
+            with self.subTest(malformed=malformed), patch.object(
+                    self.engine.reasoner, "infer", return_value=malformed):
+                result = self.ask("Describe the ending.", speech=False, cloud=True)
+                self.assertEqual(result["mode"], "local")
+                self.assertTrue(result["answer"])
+
+    def test_reasoner_handles_malformed_provider_responses_explicitly(self):
+        from dataclasses import replace
+        from backend.reasoner import InvalidModelOutput, Reasoner, choice, object_schema
+        settings = replace(self.settings, provider="llama.cpp", cloud_enabled=False, api_key="",
+                           reasoner_url="http://127.0.0.1:8080/v1", reasoner_model="fixture-model")
+        reasoner = Reasoner(settings, self.store)
+        schema = object_schema(dict(ok=choice([True, False], kind="boolean")))
+
+        def respond(response):
+            reasoner._client.close()
+            reasoner._client = httpx.Client(transport=httpx.MockTransport(lambda request: response))
+            return reasoner.infer({"id": "first"}, "prompt", schema)
+
+        try:
+            valid = httpx.Response(200, json={
+                "choices": [{"finish_reason": "stop", "message": {"content": "```json\n{\"ok\": true}\n```"}}]})
+            self.assertEqual(respond(valid), {"ok": True})
+            for response in (
+                httpx.Response(200, content=b"not-json"),
+                httpx.Response(200, json=["not", "an", "object"]),
+                httpx.Response(200, json={"choices": []}),
+                httpx.Response(200, json={"choices": [{"message": {"content": "{broken"}}]}),
+                httpx.Response(200, json={"choices": [{"message": {"content": "{\"ok\": true, \"extra\": 1}"}}]}),
+            ):
+                with self.subTest(response=response.content), self.assertRaises(InvalidModelOutput):
+                    respond(response)
+        finally:
+            reasoner.close()
+
     def test_empty_provider_draft_and_grounded_abstention_respect_strict_cloud(self):
         self.engine.consent("first", ["frames", "context"], DEEPSEEK_URL, DEEPSEEK_MODEL, DEEPSEEK_VERSION)
         kinds = []

@@ -68,7 +68,8 @@ def requested_clock(question):
 
 
 def visual_only(question):
-    return bool(re.search(r"\b(?:visual[- ]only|without (?:the )?(?:audio|speech|transcripts?)|"
+    return bool(re.search(r"\b(?:visual[- ]only|without\s+(?:using\s+)?(?:the\s+)?"
+                          r"(?:audio|speech|transcripts?|sound)|"
                           r"(?:do not|don't|never) (?:use|rely on|include) (?:the )?(?:audio|speech|transcripts?)|"
                           r"(?:only|solely) (?:the )?(?:visuals?|frames|visual evidence)|"
                           r"(?:visuals?|frames|visual evidence) only|visually compare)\b",

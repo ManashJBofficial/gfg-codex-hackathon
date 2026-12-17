@@ -9,7 +9,7 @@ from PIL import Image, ImageChops, ImageStat
 from .config import ConfigurationError, US, key
 from .media import Frame, OriginalFrameMissing, frame_at_clock
 from .original_frames import load_original_frame, load_original_frames
-from .reasoner import ModelError, array_of, choice, object_schema, short_text
+from .reasoner import InvalidModelOutput, ModelError, array_of, choice, conforms, object_schema, short_text
 from .reasoner_errors import QueryStopped
 from .telemetry import progress, stage
 
@@ -257,6 +257,7 @@ def inspect_clock_points(store, reasoner, source, points, query, budget, *, infe
             'Return {"description":"..."}. In at most two concise sentences, describe only the supplied still. '
             if single else "Describe each supplied still under its own key and summarize only visible differences. "
         )
+        schema = object_schema(fields)
         try:
             with budget.use():
                 progress("review")
@@ -268,9 +269,11 @@ def inspect_clock_points(store, reasoner, source, points, query, budget, *, infe
                     "setting objects, and any visible studio or publication logo or title text as visible text "
                     "without treating it as a person's identity. "
                     "Do not put image aliases in user-facing descriptions. Question: " + query,
-                    object_schema(fields), images.items(), limit=650, pixels=768,
+                    schema, images.items(), limit=650, pixels=768,
                     kind="source_clock_comparison" if len(rows) > 1 else "source_clock_frame")
                 budget.check()
+            if not isinstance(response, dict) or not conforms(response, schema):
+                raise InvalidModelOutput("Model output failed the structured evidence contract at response.")
             for (row, _), alias in zip(rows, images, strict=True):
                 value = response["description"] if single else response["views"][alias]
                 if description := readable_visual_text(value):
@@ -331,6 +334,8 @@ def describe_clock_frame(store, reasoner, source, at, query, budget, *, single_s
             "If visible text conflicts with a local OCR suggestion, state that it is uncertain. "
             + slot + " Local OCR suggestions: " + json.dumps(readings, ensure_ascii=False) + ". Question: " + query,
             schema, inputs, limit=240, pixels=1120 if text_query else 704, kind="source_clock_frame")
+    if not isinstance(result, dict) or not conforms(result, schema):
+        raise InvalidModelOutput("Model output failed the structured evidence contract at response.")
     description = result["description"].strip()
     if single_slot and not text_query:
         description = omit_unrequested_reading(description)
