@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS ingestion_job (
     retry_at REAL,
     retries INTEGER NOT NULL DEFAULT 0,
     reasoning INTEGER CHECK(reasoning IN (0,1)),
+    enhanced INTEGER NOT NULL DEFAULT 0 CHECK(enhanced IN (0,1)),
     started_at REAL, active_since REAL, active_seconds REAL NOT NULL DEFAULT 0,
     updated REAL NOT NULL
 );

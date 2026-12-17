@@ -24,6 +24,7 @@ export type ImportTask = {
   projectId: string
   projectName: string
   hold: boolean
+  enhanced?: boolean
   kind: 'files' | 'picker'
   stage: 'verifying' | 'completed'
   createdAt: number
@@ -82,8 +83,8 @@ function projectLabelOrId(projectId: string, projectName?: string) {
   return projectName?.trim() || projectId
 }
 
-type StartFilesInput = { projectId: string; projectName?: string; paths: string[]; hold: boolean }
-type StartPickerInput = { projectId: string; projectName?: string; hold: boolean }
+type StartFilesInput = { projectId: string; projectName?: string; paths: string[]; hold: boolean; enhanced?: boolean }
+type StartPickerInput = { projectId: string; projectName?: string; hold: boolean; enhanced?: boolean }
 type ImportTasksValue = {
   tasks: ImportTask[]
   activeCount: number
@@ -139,8 +140,9 @@ export function ImportTasksProvider({ onRegistered, onSettled, children }: {
       let outcome: ImportFile
       let video: Recording | undefined
       try {
+        const enhanced = tasksRef.current.find(task => task.id === id)?.enhanced
         const result = await api<Imported>(projectPath(projectId) + '/import', {
-          ...(hold ? { start_ingestion: false } : {}), paths: [file.path],
+          ...(hold ? { start_ingestion: false } : {}), ...(enhanced ? { processing: 'enhanced' } : {}), paths: [file.path],
         })
         video = result.videos[0]
         if (video) {
@@ -172,7 +174,9 @@ export function ImportTasksProvider({ onRegistered, onSettled, children }: {
 
   const runLegacy = useCallback(async (id: string, projectId: string, hold: boolean) => {
     try {
-      const result = await api<LegacyResult>(projectPath(projectId) + '/import/local-picker', hold ? { start_ingestion: false } : {})
+      const enhanced = tasksRef.current.find(task => task.id === id)?.enhanced
+      const result = await api<LegacyResult>(projectPath(projectId) + '/import/local-picker',
+        { ...(hold ? { start_ingestion: false } : {}), ...(enhanced ? { processing: 'enhanced' } : {}) })
       if (result.canceled) {
         commit(previous => previous.filter(task => task.id !== id))
         return
@@ -214,7 +218,7 @@ export function ImportTasksProvider({ onRegistered, onSettled, children }: {
     const now = Date.now()
     const task: ImportTask = {
       id: taskId(), projectId: input.projectId, projectName: projectLabelOrId(input.projectId, input.projectName),
-      hold: input.hold, kind: 'files', stage: 'verifying', createdAt: now,
+      hold: input.hold, enhanced: input.enhanced, kind: 'files', stage: 'verifying', createdAt: now,
       files: paths.map((path, index) => ({ id: `${index}:${path}`, path, name: fileName(path), status: 'waiting' })),
       videos: [],
     }
@@ -226,7 +230,7 @@ export function ImportTasksProvider({ onRegistered, onSettled, children }: {
   const startLegacyPicker = useCallback((input: StartPickerInput) => {
     const task: ImportTask = {
       id: taskId(), projectId: input.projectId, projectName: projectLabelOrId(input.projectId, input.projectName),
-      hold: input.hold, kind: 'picker', stage: 'verifying', createdAt: Date.now(), files: [], videos: [],
+      hold: input.hold, enhanced: input.enhanced, kind: 'picker', stage: 'verifying', createdAt: Date.now(), files: [], videos: [],
     }
     addTask(task)
     void runLegacy(task.id, task.projectId, task.hold)

@@ -3,7 +3,7 @@ import logging
 from time import perf_counter
 
 from .config import US, encode, key
-from .reasoner import InvalidModelOutput, array_of, choice, object_schema, short_text
+from .reasoner import InvalidModelOutput, array_of, choice, object_schema, short_text, trim_lists
 from .semantic import encoder as semantic_encoder, observation_text
 from .temporal_sampling import observation_frames
 from .telemetry import Profile, stage
@@ -79,7 +79,8 @@ def make_observation(reasoner, source, packet, start, end, *, retry=True):
     )
     for attempt in range(2 if retry else 1):
         try:
-            result = reasoner.infer(source, prompt, schema, packet.images.items(), bool(packet.speech), limit=540)
+            result = reasoner.infer(source, prompt, schema, packet.images.items(), bool(packet.speech), limit=540,
+                                    normalize=lambda value: trim_lists(value, schema))
             result["evidence"] = packet.references(result["evidence"])
             if not any(row["kind"] == "frame" for row in result["evidence"]):
                 raise InvalidModelOutput("Observation needs a cited image from this window.")
@@ -166,10 +167,14 @@ def build_summary(store, reasoner, source, children, level, root):
     return dict(id=summary_id, start=start, end=end, body=output, covered=covered)
 
 
+def observation_total(duration, step):
+    return max(1, duration // step + int(duration % step >= min(US, max(1, step // 30))))
+
+
 def observation_starts(duration, step, budget=0):
-    total = (duration + step - 1) // step
+    total = observation_total(duration, step)
     if not budget or budget >= total:
-        return range(0, duration, step)
+        return range(0, total * step, step)
     return [(index * (total - 1) // max(1, budget - 1)) * step for index in range(budget)]
 
 

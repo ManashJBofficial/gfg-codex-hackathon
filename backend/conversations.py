@@ -253,6 +253,8 @@ def context_dependent_query(query):
         return False
     if WHY_REFERENCE.search(query) or ELABORATION_REFERENCE.search(query):
         return True
+    if re.search(r"\b(?:those|these)\s+(?!recordings?\b|videos?\b|sessions?\b|clips?\b)[a-z]+", query, re.I):
+        return True
     if substantive_terms(query):
         return False
     if MODALITY_RESUME.search(query) or TIME_REFERENCE.search(query):

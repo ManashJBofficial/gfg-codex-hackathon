@@ -4,7 +4,7 @@ from time import perf_counter
 
 from .config import ConfigurationError, US, encode, key
 from .overview import compact_observation, reference
-from .reasoner import InvalidModelOutput, ModelError, array_of, choice, object_schema, short_text
+from .reasoner import InvalidModelOutput, ModelError, array_of, choice, object_schema, short_text, trim_lists
 from .semantic import encoder, observation_text
 from .telemetry import Profile
 
@@ -108,14 +108,14 @@ def enrich_episode(reasoner, source, observations, speech):
     with profile.use():
         try:
             answer = reasoner.infer(source, prompt, schema, transcript=bool(speech), limit=1400,
-                                    kind="multimodal_episode", normalize=validate)
+                                    kind="multimodal_episode", normalize=lambda value: trim_lists(validate(value), schema))
         except InvalidModelOutput as first:
             try:
                 answer = reasoner.infer(
                     source, prompt + "\nWrite the JSON again within the stated length and item limits. "
                     "If a claim is too long, rewrite it as a shorter sentence and keep its supporting IDs. "
                     "Previous validation failure: " + str(first),
-                    schema, transcript=bool(speech), limit=1400, kind="multimodal_episode_retry", normalize=validate,
+                    schema, transcript=bool(speech), limit=1400, kind="multimodal_episode_retry", normalize=lambda value: trim_lists(validate(value), schema),
                 )
             except InvalidModelOutput as second:
                 raise EpisodeContractError(f"Attempt 1: {first} Attempt 2: {second}") from second

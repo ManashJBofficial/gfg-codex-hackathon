@@ -9,6 +9,8 @@ import type { ProcessingSnapshot } from './processingState'
 import { Thumbnail } from './Recordings'
 import { page } from './route'
 import { Confirm, Empty, Icon, Problem, Skeleton, SkeletonRows } from './ui'
+import { canEnhance, useEnhancement } from './enhancement'
+import type { EnhancementStatus } from './enhancement'
 
 type StageProgress = { completed?: number; total?: number; eta_seconds?: number | null; windows_per_minute?: number; device?: string }
 type Hardware = {
@@ -61,6 +63,13 @@ function jobDescription(job: ProcessingSnapshot | undefined, ready: boolean, kno
   active: string[], statusFailure?: string) {
   if (statusFailure) return 'Processing status could not be loaded. Retry status to check this recording again.'
   if (!job) return 'Checking processing status…'
+  const intelligence = job.intelligence?.state
+  if (ready && intelligence === 'ready') return 'Enhanced intelligence is ready for questions about scenes, activities, plans and outcomes.'
+  if (ready && (intelligence === 'running' || intelligence === 'queued'))
+    return 'Local search and chat are ready. Enhanced intelligence is being built in the background.'
+  if (ready && intelligence === 'paused') return 'Local search and chat are ready. Enhancement is paused and resumes from saved checkpoints.'
+  if (ready && (intelligence === 'failed' || intelligence === 'blocked'))
+    return 'Local search and chat are ready. ' + (job.intelligence?.reason || 'Enhancement did not finish. Retry to continue from saved checkpoints.')
   if (ready) return 'Ready for questions. Start a chat or open the recording to keep working with this footage.'
   switch (job.state) {
     case 'queued':
@@ -137,7 +146,9 @@ function TechnicalDetails({ job }: { job: ProcessingSnapshot }) {
   </details>
 }
 
-function JobRow({ recording, project }: { recording: Recording; project: string }) {
+function JobRow({ recording, project, enhancement, enhance }: {
+  recording: Recording; project: string; enhancement?: EnhancementStatus; enhance: (ids: string[]) => void
+}) {
   const { jobs, activeIds, errors, refresh } = useProcessing()
   const job = jobs[recording.id]
   const statusFailure = errors[recording.id]
@@ -242,6 +253,18 @@ function JobRow({ recording, project }: { recording: Recording; project: string 
     { key: 'audio', label: 'Audio', state: audioState, title: 'Audio transcription: ' + speechText },
     { key: 'search', label: 'Search', state: searchState, title: 'Search preparation: ' + searchText },
   ]
+  const intelligence = job?.intelligence
+  if (intelligence?.requested || intelligence?.level === 'enhanced') {
+    const state = intelligence.state
+    stages.push({ key: 'intelligence', label: 'Intelligence',
+      state: state === 'ready' ? 'done' : state === 'running' ? 'active' : state === 'paused' ? 'paused'
+        : state === 'failed' || state === 'blocked' ? 'attention' : state === 'canceled' ? 'skipped' : 'pending',
+      title: 'Enhanced intelligence: ' + (state === 'ready' ? 'ready'
+        : intelligence.observations !== undefined && intelligence.planned_observations
+          ? intelligence.observations + ' of ' + intelligence.planned_observations + ' scene windows' : state ?? 'pending') })
+  }
+  const enhanceable = Boolean(enhancement?.available) && canEnhance(intelligence)
+  const enhancing = intelligence?.state === 'running' || intelligence?.state === 'queued' || intelligence?.state === 'paused'
   const visualHardware = job?.stages.visual?.hardware as Hardware | undefined
   const speechHardware = job?.stages.speech?.hardware as Hardware | undefined
   const currentSpeechDevice = speech?.device ?? speechHardware?.actual_device
@@ -400,13 +423,17 @@ function JobRow({ recording, project }: { recording: Recording; project: string 
               <a href={page('recording', project, recording.id)} onClick={event => {
                 event.currentTarget.closest('details')?.removeAttribute('open')
               }}>Open recording</a>
+              {enhanceable && <button type="button" disabled={busy || Boolean(statusFailure)} onClick={event => {
+                event.currentTarget.closest('details')?.removeAttribute('open')
+                enhance([recording.id])
+              }}>{intelligence?.state === 'failed' ? 'Retry enhancement' : 'Enhance'}</button>}
               {canCancel && <button type="button" className="danger-text" disabled={busy || Boolean(statusFailure)}
                 onClick={event => {
                   const menu = event.currentTarget.closest('details')
                   menu?.querySelector('summary')?.focus()
                   menu?.removeAttribute('open')
                   setConfirm(true)
-                }}>Cancel processing</button>}
+                }}>{enhancing && readiness?.ready ? 'Cancel enhancement' : 'Cancel processing'}</button>}
             </div>
           </details>
           <button type="button" className="icon-button queue-expand" aria-expanded={expanded} aria-controls={detailId}
@@ -459,8 +486,11 @@ function JobRow({ recording, project }: { recording: Recording; project: string 
           </section>
         </div>}
     </div>}
-    {confirm && <Confirm title="Cancel processing?" message={'Stop pending work for ' + name + '? Completed checkpoints are kept.'}
-      action="Cancel processing" destructive onClose={() => setConfirm(false)}
+    {confirm && <Confirm title={enhancing && readiness?.ready ? 'Cancel enhancement?' : 'Cancel processing?'}
+      message={enhancing && readiness?.ready
+        ? 'Stop building enhanced intelligence for ' + name + '? Local search, chat and completed work are kept.'
+        : 'Stop pending work for ' + name + '? Completed checkpoints are kept.'}
+      action={enhancing && readiness?.ready ? 'Cancel enhancement' : 'Cancel processing'} destructive onClose={() => setConfirm(false)}
       onAccept={() => void action('/ingestion/cancel', 'Cancellation requested', 'Requesting cancellation…')} />}
   </li>
 }
@@ -470,7 +500,21 @@ export function Processing({ project, target, registered, importWarning, dismiss
   dismissWarning: () => void; add: () => void
 }) {
   const [limit, setLimit] = useState(PAGE_SIZE)
-  const { jobs } = useProcessing()
+  const { jobs, refresh } = useProcessing()
+  const notify = useFeedback()
+  const enhancement = useEnhancement()
+  const [enhanceError, setEnhanceError] = useState('')
+  function enhance(ids: string[]) {
+    enhancement.authorize(() => void (async () => {
+      setEnhanceError('')
+      try {
+        const result = await api<{ requested: number }>('/projects/' + encodeURIComponent(project.id) + '/enhance', { video_ids: ids })
+        refresh()
+        notify(result.requested ? 'Enhancement started for ' + result.requested + (result.requested === 1 ? ' recording' : ' recordings')
+          : 'Nothing to enhance', 'info')
+      } catch (failure) { setEnhanceError(errorMessage(failure)) }
+    })())
+  }
   const records = new Map<string, Recording>([...registered, ...project.videos].map(video => [video.id, video]))
   const missing = useResource<Source>(target && !records.has(target) ? sourcePath(target) : null)
   if (missing.data) records.set(missing.data.id, missing.data)
@@ -483,12 +527,20 @@ export function Processing({ project, target, registered, importWarning, dismiss
   const sizeValues = all.map(video => numberValue(jobs[video.id]?.size_bytes) ?? numberValue(video.size))
     .filter((value): value is number => value !== undefined)
   const totalSize = sizeValues.length ? sizeValues.reduce((total, value) => total + value, 0) : undefined
+  const eligible = all.filter(video => canEnhance(jobs[video.id]?.intelligence)).map(video => video.id)
   return <div className="studio-page processing-page">
     <header className="page-heading row spread wrap processing-heading">
       <div><h1>Recording Status</h1>
-        <p>Local indexing and chat readiness for {project.name}.</p></div>
-      <button type="button" className="studio-button primary" onClick={add}><Icon name="plus" size={17} />Add recordings</button>
+        <p>Indexing, intelligence and chat readiness for {project.name}.</p></div>
+      <div className="row wrap processing-heading-actions">
+        {enhancement.status?.available && eligible.length > 0 && <button type="button" className="studio-button"
+          onClick={() => enhance(eligible)} title="Build enhanced intelligence for recordings that are not enhanced yet">
+          <Icon name="spark" size={16} />{eligible.length === 1 ? 'Enhance recording' : 'Enhance ' + eligible.length + ' recordings'}</button>}
+        <button type="button" className="studio-button primary" onClick={add}><Icon name="plus" size={17} />Add recordings</button>
+      </div>
     </header>
+    {enhanceError && <Problem message={enhanceError} />}
+    {enhancement.dialog}
     {importWarning && <section className="import-warning" aria-label="Files that could not be imported">
       <div className="row spread"><h2>Some files could not be imported</h2>
         <button type="button" className="icon-button" aria-label="Dismiss import issues" onClick={dismissWarning}><Icon name="close" size={16} /></button></div>
@@ -511,7 +563,8 @@ export function Processing({ project, target, registered, importWarning, dismiss
         <div><dt>Source size</dt><dd>{totalSize === undefined ? '—' : fileSize(totalSize)}</dd></div>
       </dl>
       <ul className="queue-list" aria-label="Recording processing queue">
-        {visible.map(recording => <JobRow key={recording.id} recording={recording} project={project.id} />)}
+        {visible.map(recording => <JobRow key={recording.id} recording={recording} project={project.id}
+          enhancement={enhancement.status} enhance={enhance} />)}
       </ul>
       {ordered.length > limit && <div className="queue-more">
         <button type="button" className="studio-button" onClick={() => setLimit(value => value + PAGE_SIZE)}>Show more recordings</button>

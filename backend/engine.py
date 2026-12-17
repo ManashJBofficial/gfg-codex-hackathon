@@ -14,7 +14,7 @@ from .multimodal import build_multimodal
 from .overview import generate_overview
 from .projects import LIBRARY, Projects, attach, project_row
 from .project_knowledge import ProjectKnowledge
-from .context import context_identity, context_pass
+from .context import context_identity, context_pass, observation_total
 from .ingestion import Ingestion
 from .ingestion_resources import IngestionResources
 from .encoder import ClipEncoder
@@ -108,7 +108,7 @@ class Engine:
         job = self.ingestion.state(source_id)
         return bool(job and job["state"] == "queued")
 
-    def register(self, path, *, project_id=None, start_ingestion=None):
+    def register(self, path, *, project_id=None, start_ingestion=None, enhanced=False):
         probe_started = perf_counter()
         asset, stream, stat = register_metadata(path)
         registration_probe_s = perf_counter() - probe_started
@@ -167,12 +167,77 @@ class Engine:
                     db.execute("""INSERT OR IGNORE INTO ingestion_job(source,state,updated,reasoning)
                                   VALUES (?,?,?,?)""", (source_id, "queued" if auto else "paused",
                                                        time(), preferences["automatic_reasoning"]))
+                if enhanced:
+                    db.execute("""INSERT INTO ingestion_job(source,state,updated,enhanced) VALUES (?,'local_only',?,1)
+                                  ON CONFLICT(source) DO UPDATE SET enhanced=1""", (source_id, time()))
+                    settled = db.execute("SELECT state FROM ingestion_job WHERE source=?", (source_id,)).fetchone()[0]
+            if enhanced and start_ingestion is not False and settled in {"local_only", "complete", "cancelled", "error"}:
+                self.ingestion.request(source_id, resume=True)
             if preferences is not None:
                 self.ingestion.wake.set()
             elif self.settings.auto_index:
                 self.ingestion.request(source_id)
         return self.view(source_id) | {"registration_probe_s": registration_probe_s,
                                        "reused_registration": bool(previous and not changed)}
+
+    def enhancement_status(self):
+        settings = self.settings
+        if not settings.cloud:
+            return dict(available=False, authorized=False, missing=[],
+                        reason="Configure a compatible AI provider in Settings to use Enhanced processing.")
+        if not settings.cloud_enabled:
+            return dict(available=False, authorized=False, missing=[],
+                        reason="Verify the AI provider in Settings to use Enhanced processing.")
+        missing = sorted({"context", "frames", "transcripts"} - (self.reasoner.workspace_modalities() or set()))
+        return dict(available=True, authorized=not missing, missing=missing, provider=settings.provider,
+                    model=settings.reasoner_model,
+                    reason="" if not missing else
+                    "Allow Enhanced processing to share selected frames and transcript context with the provider.")
+
+    def enhance(self, source_ids):
+        status = self.enhancement_status()
+        if not status["available"] or not status["authorized"]:
+            raise ConfigurationError(status["reason"])
+        results = []
+        for source_id in dict.fromkeys(source_ids):
+            self.store.source(source_id)
+            with self.guard, self.store.connect() as db:
+                db.execute("""INSERT INTO ingestion_job(source,state,updated,enhanced) VALUES (?,'local_only',?,1)
+                              ON CONFLICT(source) DO UPDATE SET enhanced=1""", (source_id, time()))
+            self.ingestion.request(source_id, resume=True)
+            results.append(self.view(source_id))
+        return results
+
+    def intelligence(self, result, job):
+        readiness = result["readiness"]
+        stages = (job or {}).get("stages", {})
+        coverage = result["coverage"]
+        speechless = (result.get("audio_status") in {"silent", "disabled"} or not coverage["transcript_segments"]
+                      or stages.get("fusion", {}).get("state") == "skipped")
+        complete = bool(readiness["semantic_complete"] and readiness["overview"]
+                        and (readiness["multimodal_complete"] or speechless))
+        requested = bool(job and job.get("enhanced"))
+        reason = next((stages[name].get("reason") for name in ("semantic", "overview", "fusion")
+                       if stages.get(name, {}).get("state") in {"error", "waiting_authorization", "retry_pending", "blocked"}
+                       and stages[name].get("reason")), None)
+        if complete:
+            state = "ready"
+        elif not requested:
+            state = "off"
+        elif not self.ingestion.reasoning_allowed(job):
+            state = "blocked"
+            reason = reason or "Enhanced processing needs a verified provider in Settings."
+        else:
+            state = {"queued": "queued", "running": "running", "pausing": "paused", "paused": "paused",
+                     "canceling": "canceled", "cancelled": "canceled", "error": "failed",
+                     "waiting_authorization": "blocked", "rate_limited": "queued", "retry_pending": "queued",
+                     "partial": "paused", "local_only": "queued", "complete": "failed"}.get(job.get("state"), "queued")
+            if state == "running" and not any(stages.get(name, {}).get("state") == "running"
+                                              for name in ("semantic", "overview", "fusion")):
+                state = "queued"
+        return dict(level="enhanced" if complete else "local", state=state, requested=requested, reason=reason,
+                    observations=coverage["observation_count"], planned_observations=coverage["planned_observations"],
+                    overview=bool(readiness["overview"]), episodes=bool(readiness["multimodal"]))
 
     def _invalidate_visual(self, db, source, version, encoder):
         source_id = source["id"]
@@ -361,9 +426,8 @@ class Engine:
 
     def view(self, source_id):
         result = self.store.view(source_id)
-        result["coverage"]["planned_observations"] = (
-            result["duration"] + US * self.settings.observation_seconds - 1
-        ) // (US * self.settings.observation_seconds)
+        result["coverage"]["planned_observations"] = observation_total(
+            result["duration"], US * self.settings.observation_seconds)
         with self.guard:
             run = self.semantic_runs.get(source_id, {}).copy()
         if run:
@@ -415,11 +479,16 @@ class Engine:
         )
         from .readiness import conversation_readiness
 
+        result["intelligence"] = self.intelligence(result, result["ingestion"])
+        enhancing = result["status"] == "complete" and (
+            result["intelligence"]["state"] in {"queued", "running", "paused", "failed", "blocked", "canceled"}
+            or (result["ingestion"] or {}).get("state") in {"running", "queued"})
         with self.store.connect() as db:
-            knowledge_ready = db.execute("""SELECT 1 FROM knowledge_source WHERE source=?
-                AND NOT EXISTS(SELECT 1 FROM knowledge_dirty WHERE source=?)""", (source_id, source_id)).fetchone()
+            published = db.execute("SELECT 1 FROM knowledge_source WHERE source=?", (source_id,)).fetchone()
+            dirty = db.execute("SELECT 1 FROM knowledge_dirty WHERE source=?", (source_id,)).fetchone()
+        knowledge_ready = bool(published and (not dirty or enhancing))
         result["readiness"]["conversation"] = conversation_readiness(
-            self, result, result["ingestion"], overview, fusion, bool(knowledge_ready))
+            self, result, result["ingestion"], overview, fusion, knowledge_ready)
         result["readiness"]["fusion_progress"] = dict(completed=len((fusion or {}).get("episodes", [])),
             total=(fusion or {}).get("total"), pending=(fusion or {}).get("pending"),
             failures=(fusion or {}).get("failures", []))

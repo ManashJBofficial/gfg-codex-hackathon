@@ -129,16 +129,22 @@ class ProjectUpdate(BaseModel):
 
 class LocalSelection(BaseModel):
     start_ingestion: bool | None = None
+    processing: Literal["local", "enhanced"] = "local"
 
 
 class ProjectImport(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=16)
     start_ingestion: bool | None = None
+    processing: Literal["local", "enhanced"] = "local"
 
     @field_validator("paths")
     @classmethod
     def absolute_paths(cls, paths):
         return [Registration.absolute_path(path) for path in paths]
+
+
+class Enhancement(BaseModel):
+    video_ids: list[str] = Field(default_factory=list, max_length=500)
 
 
 class ProjectMembership(BaseModel):
@@ -702,11 +708,17 @@ def create_app(settings=None):
         engine(request).projects.delete(project_id)
         return Response(status_code=204)
 
-    def register_paths(local, project_id, paths, start_ingestion):
+    def register_paths(local, project_id, paths, start_ingestion, processing="local"):
+        enhanced = processing == "enhanced"
+        if enhanced:
+            status = local.enhancement_status()
+            if not status["available"] or not status["authorized"]:
+                raise ConfigurationError(status["reason"])
         imported, errors = [], []
         for path in dict.fromkeys(paths):
             try:
-                imported.append(local.register(path, project_id=project_id, start_ingestion=start_ingestion))
+                imported.append(local.register(path, project_id=project_id, start_ingestion=start_ingestion,
+                                               enhanced=enhanced))
             except SourceChangedError as error:
                 errors.append({"path": path, "error": str(error), "code": "source_changed"})
             except (OSError, subprocess.CalledProcessError):
@@ -729,7 +741,7 @@ def create_app(settings=None):
     def import_videos(project_id: str, body: ProjectImport, request: Request):
         local = engine(request)
         local.projects.detail(project_id)
-        return register_paths(local, project_id, body.paths, body.start_ingestion)
+        return register_paths(local, project_id, body.paths, body.start_ingestion, body.processing)
 
     @app.post("/api/projects/{project_id}/import/choose")
     def choose_local_recordings(project_id: str, request: Request):
@@ -739,7 +751,8 @@ def create_app(settings=None):
     @app.post("/api/projects/{project_id}/import/local-picker", status_code=202, response_model=LocalImportResult)
     def import_local_picker(project_id: str, body: LocalSelection, request: Request):
         paths = choose_import_paths(project_id, request)
-        return register_paths(engine(request), project_id, paths, body.start_ingestion) | {"canceled": not paths}
+        return register_paths(engine(request), project_id, paths, body.start_ingestion,
+                              body.processing) | {"canceled": not paths}
 
     @app.post("/api/projects/{project_id}/videos", status_code=201)
     def add_project_video(project_id: str, body: ProjectMembership, request: Request):
@@ -759,6 +772,21 @@ def create_app(settings=None):
     def order_project(project_id: str, body: ProjectOrder, request: Request):
         engine(request).projects.order(project_id, body.video_ids)
         return Response(status_code=204)
+
+    @app.get("/api/system/enhancement")
+    def enhancement_status(request: Request):
+        return engine(request).enhancement_status()
+
+    @app.post("/api/sources/{source_id}/enhance", status_code=202)
+    def enhance_source(source_id: str, request: Request):
+        return engine(request).enhance([source_id])[0]
+
+    @app.post("/api/projects/{project_id}/enhance", status_code=202)
+    def enhance_project(project_id: str, body: Enhancement, request: Request):
+        local = engine(request)
+        members = [row["source"] for row in local.projects.members(project_id, body.video_ids or None)]
+        eligible = [sid for sid in members if local.view(sid)["intelligence"]["state"] in {"off", "canceled", "failed"}]
+        return {"videos": local.enhance(eligible) if eligible else [], "requested": len(eligible)}
 
     @app.post("/api/projects/{project_id}/videos/{video_id}/resume", status_code=202)
     def resume_project_video(project_id: str, video_id: str, request: Request):

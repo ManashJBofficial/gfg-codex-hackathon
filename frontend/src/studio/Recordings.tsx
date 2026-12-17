@@ -7,6 +7,7 @@ import { chatReadiness, processingCaption, recordingPhase, useProcessing } from 
 import { page } from './route'
 import { MediaFrame } from './MediaFrame'
 import { normalizeImportPaths, useImportTasks } from './importTasks'
+import { processingPreference, providerName, rememberProcessing, useEnhancement } from './enhancement'
 
 export function Thumbnail({ recording }: { recording: Recording }) {
   const root = useRef<HTMLDivElement>(null)
@@ -84,6 +85,10 @@ export function ImportDialog({ project, projectName, onClose, nativePicker = tru
   const { startFiles, startLegacyPicker } = useImportTasks()
   const [paths, setPaths] = useState('')
   const [hold, setHold] = useState(false)
+  const enhancement = useEnhancement()
+  const [preferred, setPreferred] = useState(processingPreference)
+  const enhancedAvailable = Boolean(enhancement.status?.available)
+  const enhanced = preferred === 'enhanced' && enhancedAvailable
   const [picking, setPicking] = useState(false)
   const [error, setError] = useState('')
   const [pickerError, setPickerError] = useState(false)
@@ -98,7 +103,7 @@ export function ImportDialog({ project, projectName, onClose, nativePicker = tru
         : 'Choose at least one recording to import.')
       return false
     }
-    startFiles({ projectId: project, projectName, paths: normalized, hold })
+    startFiles({ projectId: project, projectName, paths: normalized, hold, enhanced })
     onClose()
     return true
   }
@@ -118,7 +123,7 @@ export function ImportDialog({ project, projectName, onClose, nativePicker = tru
         // Older backend: the combined picker registers files before it responds.
         // Start it as a background task so the dialog still closes immediately.
         setPicking(false)
-        startLegacyPicker({ projectId: project, projectName, hold })
+        startLegacyPicker({ projectId: project, projectName, hold, enhanced })
         onClose()
         return
       }
@@ -143,6 +148,20 @@ export function ImportDialog({ project, projectName, onClose, nativePicker = tru
       disabled={picking} data-busy={picking || undefined} onClick={() => void chooseFiles()}>
       <Icon name={picking ? 'activity' : 'upload'} size={16} />
       {picking ? 'Waiting for file picker…' : pickerError ? 'Try file picker again' : 'Browse recordings'}</button>}
+    <div className="import-processing">
+      <span className="import-processing-label" id="import-processing-label">Processing</span>
+      <div className="segmented" role="group" aria-labelledby="import-processing-label">
+        <button type="button" aria-pressed={!enhanced} disabled={picking}
+          onClick={() => { setPreferred('local'); rememberProcessing('local') }}>Local</button>
+        <button type="button" aria-pressed={enhanced} disabled={picking || !enhancedAvailable}
+          title={enhancedAvailable ? undefined : enhancement.status?.reason}
+          onClick={() => enhancement.authorize(() => { setPreferred('enhanced'); rememberProcessing('enhanced') })}>Enhanced</button>
+      </div>
+      <p className="import-processing-note">{enhanced
+        ? 'Local indexing first, then richer scene, activity and plan understanding with ' + providerName(enhancement.status?.provider) + '.'
+        : enhancedAvailable ? 'Speech, visual search and chat stay on this computer. You can enhance recordings later.'
+        : (enhancement.status?.reason || 'Speech, visual search and chat stay on this computer.')}</p>
+    </div>
     <Checkbox className="hold-option" checked={hold} onChange={setHold} disabled={picking}>Hold processing after import</Checkbox>
     {hold && <p className="workspace-note">Recordings are added without starting indexing. Resume them when ready from Recording status.</p>}
     <details className="advanced-import" open={!nativePicker || undefined}><summary>Enter paths manually</summary>
@@ -159,5 +178,6 @@ export function ImportDialog({ project, projectName, onClose, nativePicker = tru
       <p>Verification runs in the background after selection, so you can keep using the workspace while files are checked.</p>
     </div>}
     <Problem message={error} />
+    {enhancement.dialog}
   </Dialog>
 }

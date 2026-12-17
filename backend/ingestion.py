@@ -7,7 +7,7 @@ from threading import Event, Thread
 from time import time
 
 from .config import ConfigurationError, US, encode
-from .context import audio_pass, context_pass
+from .context import audio_pass, context_pass, observation_total
 from .hardware import nvdec_incompatibility
 from .media import ACCELERATED, assert_original
 from .multimodal import build_multimodal
@@ -112,8 +112,24 @@ class Ingestion:
         result["resources"] = asdict(self.resources)
         return result
 
+    def job(self, source_id):
+        with self.store.connect() as db:
+            row = db.execute("SELECT reasoning,enhanced FROM ingestion_job WHERE source=?", (source_id,)).fetchone()
+        return dict(row) if row else None
+
+    def reasoning_allowed(self, job):
+        settings = self.engine.settings
+        if settings.cloud and not settings.cloud_enabled:
+            return False
+        if job and job.get("enhanced"):
+            return bool(settings.cloud)
+        return bool(settings.ingest_reasoning and not (job and job.get("reasoning") == 0))
+
+    def explicit_enhancement(self, job):
+        return bool(job and job.get("enhanced") and not self.engine.settings.ingest_reasoning)
+
     def pending_reasoning(self, source):
-        if not self.settings.ingest_reasoning or (self.settings.cloud and not self.settings.cloud_enabled):
+        if not self.reasoning_allowed(self.job(source["id"])):
             return False
         sid, version = source["id"], source["context_version"]
         if source["context_status"] != "complete":
@@ -139,7 +155,7 @@ class Ingestion:
             self.stage(source_id, "speech", "ready", hardware=self.stage_device("speech") |
                        self.speech_devices(source_id) | {"reused": True}, manual_completion=True)
         if (not self.settings.auto_index or self.engine.stop.is_set()
-                or (job and (job["state"] == "cancelled" or job["reasoning"] == 0))
+                or (job and job["state"] == "cancelled")
                 or (startup and not stale and not speech_stage.get("manual_completion"))):
             return
         if self.pending_reasoning(source):
@@ -153,7 +169,7 @@ class Ingestion:
         for job in jobs:
             if job["state"] in {"paused", "waiting_authorization"} and job["audio_status"] == "complete":
                 self.reconcile_manual_audio(job["source"], startup=True)
-            if (job["state"] in {"waiting_authorization", "local_only", "complete"} and job["reasoning"] != 0
+            if (job["state"] in {"waiting_authorization", "local_only", "complete"}
                     and self.pending_reasoning(self.store.source(job["source"]))):
                 self.request(job["source"], resume=True)
 
@@ -222,6 +238,11 @@ class Ingestion:
                 error = self.state(source)["stages"]["fusion"]["reason"]
                 delay = 5
             self.finish(source, state, error, delay)
+            if state == "local_only" and not self.stopped() and self.explicit_enhancement(self.job(source)):
+                with self.store.connect() as db:
+                    final = db.execute("SELECT state FROM ingestion_job WHERE source=?", (source,)).fetchone()
+                if final and final["state"] == "local_only" and self.pending_reasoning(self.store.source(source)):
+                    self.request(source, resume=True)
 
     def finish(self, source, state, error, delay):
         with self.engine.guard:
@@ -388,13 +409,22 @@ class Ingestion:
         with self.engine.local_ingestion:
             if self.stopped():
                 return "queued"
+            job = self.job(source_id)
+            local_first = (self.explicit_enhancement(job) and self.reasoning_allowed(job)
+                           and not (source["status"] == "complete"
+                                    and source["audio_status"] in {"complete", "silent", "disabled"}))
             visual = self.local.submit(self.visual, source)
             if self.resources.gpu_schedule == "sequential":
                 audio = self.local.submit(self.audio_after_visual, source, visual)
             else:
                 audio = self.local.submit(self.audio, source)
             try:
-                state = self.run_visual_reasoning(source, visual, audio)
+                if local_first:
+                    for name in ("semantic", "overview", "fusion"):
+                        self.stage(source_id, name, "pending", "Starts after local indexing finishes.")
+                    state = "local_only"
+                else:
+                    state = self.run_visual_reasoning(source, visual, audio)
             finally:
                 visual.result()
                 audio.result()
@@ -403,6 +433,11 @@ class Ingestion:
         current = self.store.source(source_id)
         if current["status"] == "error" or current["audio_status"] == "error":
             return "error"
+        if local_first:
+            return "local_only"
+        if state == "local_only":
+            self.stage(source_id, "fusion", "disabled", "Enhanced processing is not enabled.")
+            return state
         if state != "complete":
             self.stage(source_id, "fusion", "blocked", "Complete the visual overview first.")
             return state
@@ -410,9 +445,7 @@ class Ingestion:
 
     def run_visual_reasoning(self, source, visual, audio):
         source_id = source["id"]
-        with self.store.connect() as db:
-            rule = db.execute("SELECT reasoning FROM ingestion_job WHERE source=?", (source_id,)).fetchone()[0]
-        if not self.engine.settings.ingest_reasoning or rule == 0:
+        if not self.reasoning_allowed(self.job(source_id)):
             for name in ("semantic", "overview", "discovery"):
                 self.stage(source_id, name, "disabled", "Automatic reasoning is disabled.")
             return "local_only"
@@ -470,11 +503,11 @@ class Ingestion:
                         for name in ("overview", "discovery"):
                             self.stage(source_id, name, "blocked", "Resume the failed observation windows first.")
                     return "error"
-                if self.store.source(source_id)["status"] != "complete" or frontier < source["duration"]:
+                if self.store.source(source_id)["status"] != "complete" or frontier < source["duration"] - US:
                     self.stage(source_id, "semantic", "blocked", "Visual indexing did not finish.")
                     return "error"
                 step = self.settings.observation_seconds * US
-                expected = (source["duration"] + step - 1) // step
+                expected = observation_total(source["duration"], step)
                 if len(self.store.observations(source_id)) == expected:
                     self.store.update(source_id, context_status="complete", context_error=None)
                 else:

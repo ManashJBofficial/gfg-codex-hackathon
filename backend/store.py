@@ -20,7 +20,8 @@ class Store:
                 db.execute("ALTER TABLE ingestion_job ADD COLUMN reasoning INTEGER CHECK(reasoning IN (0,1))")
             job_columns = {row["name"] for row in db.execute("PRAGMA table_info(ingestion_job)")}
             for name, type_spec in (("started_at", "REAL"), ("active_since", "REAL"),
-                                    ("active_seconds", "REAL NOT NULL DEFAULT 0")):
+                                    ("active_seconds", "REAL NOT NULL DEFAULT 0"),
+                                    ("enhanced", "INTEGER NOT NULL DEFAULT 0 CHECK(enhanced IN (0,1))")):
                 if name not in job_columns:
                     db.execute(f"ALTER TABLE ingestion_job ADD COLUMN {name} {type_spec}")
             if not any(row["name"] == "request_key" for row in db.execute("PRAGMA table_info(conversation_turn)")):

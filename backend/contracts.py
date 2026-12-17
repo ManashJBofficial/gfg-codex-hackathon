@@ -52,6 +52,7 @@ class Processing(BaseModel):
     capabilities: dict[str, bool] = Field(default_factory=dict)
     active_seconds: float | None = None
     elapsed_wall_seconds: float | None = None
+    intelligence: dict = Field(default_factory=dict)
 
 
 class PlaybackInterval(BaseModel):
@@ -184,7 +185,8 @@ def processing(source):
                                       if started else None),
                       elapsed_wall_seconds=round(max(0, wall_end-started), 3) if started and wall_end else None,
                       retry_count=job.get("retries", 0), next_retry_epoch_s=job.get("retry_at"),
-                      updated_epoch_s=job.get("updated"), error=job.get("error"))
+                      updated_epoch_s=job.get("updated"), error=job.get("error"),
+                      intelligence=source.get("intelligence") or {})
 
 
 def answer_contract(answer, records, *, request_id=None, project_id=None, conversation_id=None,

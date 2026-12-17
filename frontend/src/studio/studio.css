@@ -214,6 +214,10 @@ textarea::placeholder, input::placeholder { color: var(--quiet); }
   background: var(--raised); color: var(--muted); font-size: 12px; }
 .import-privacy { display: flex; align-items: flex-start; gap: 8px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .import-privacy > svg { margin-top: 2px; color: var(--accent); }
+.import-processing { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 12px; }
+.import-processing-label { font-size: 13px; font-weight: 600; }
+.import-processing .segmented { justify-self: start; }
+.import-processing-note { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .import-hint { color: var(--quiet); font-size: 11px; line-height: 1.45; }
 .import-browse[data-busy] > svg { animation: spin .9s linear infinite; }
 .workspace-status { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%;

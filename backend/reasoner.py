@@ -77,6 +77,17 @@ def short_text(length):
     return {"type": "string", "maxLength": length}
 
 
+def trim_lists(value, schema, keep=()):
+    if isinstance(value, dict) and schema.get("type") == "object":
+        properties = schema.get("properties", {})
+        return {name: item if name in keep or name not in properties else trim_lists(item, properties[name], keep)
+                for name, item in value.items()}
+    if isinstance(value, list) and schema.get("type") == "array":
+        limit = schema.get("maxItems")
+        return [trim_lists(item, schema.get("items", {}), keep) for item in (value[:limit] if limit else value)]
+    return value
+
+
 def array_of(item, limit=None):
     schema = {"type": "array", "items": item}
     if limit is not None:

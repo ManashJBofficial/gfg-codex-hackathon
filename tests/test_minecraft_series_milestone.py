@@ -84,8 +84,8 @@ class OverviewRecoveryTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in result["chapters"][0]["observations"]], ["early", "ending"])
         self.store.save_overview.assert_called_once()
 
-    def test_second_truncation_and_other_validation_errors_are_not_retried(self):
-        for error, expected in ((StructuredOutputLimit, 2), (InvalidModelOutput, 1)):
+    def test_truncation_and_validation_retries_are_bounded(self):
+        for error, expected in ((StructuredOutputLimit, 3), (InvalidModelOutput, 2)):
             self.reasoner.infer.reset_mock(side_effect=True)
             self.reasoner.infer.side_effect = error
             with self.assertRaises(error):

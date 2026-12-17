@@ -4,6 +4,8 @@ import { api, ApiError, errorMessage } from '../api'
 import type { Source } from '../api'
 import type { Processing } from '../../../docs/api/contracts'
 import { sourcePath } from './data'
+import { intelligenceCaption } from './enhancement'
+import type { Intelligence } from './enhancement'
 import type { Recording } from './data'
 
 export type ProcessingSnapshot = Processing & {
@@ -11,6 +13,7 @@ export type ProcessingSnapshot = Processing & {
   has_audio?: boolean; audio_status?: string; context_status?: string
   semantic_run?: Source['semantic_run'] | null
   fusion_progress?: NonNullable<Source['readiness']>['fusion_progress']
+  intelligence?: Intelligence
 }
 
 type StatusResult = { job?: ProcessingSnapshot; error?: string }
@@ -207,7 +210,9 @@ export function processingCaption(recording: Recording, job?: ProcessingSnapshot
   const ready = chatReadiness(recording, job)
   if (error && !job) return ready?.ready ? 'Ready to chat' : 'Status unavailable'
   const active = job?.state === 'processing' ? job.active_stages ?? [] : []
-  if (ready?.ready && (!job || job.state === 'ready')) return 'Ready to chat'
+  const intelligence = job?.intelligence
+  if (ready?.ready && (!job || job.state === 'ready' || intelligence?.requested))
+    return intelligence?.state ? intelligenceCaption(intelligence) : 'Ready to chat'
   if (!active.length) {
     if (ready?.blockers[0]?.stage === 'knowledge' && (!job || job.state === 'blocked')) return 'Preparing search'
     return job ? stateNames[job.state] : ready ? 'Preparing recording' : 'Checking status'

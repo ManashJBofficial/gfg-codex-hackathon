@@ -2,7 +2,7 @@
 from time import perf_counter
 
 from .config import US, encode
-from .reasoner import InvalidModelOutput, StructuredOutputLimit, array_of, object_schema, short_text
+from .reasoner import InvalidModelOutput, StructuredOutputLimit, array_of, object_schema, short_text, trim_lists
 from .telemetry import Profile
 
 INTEGER = {"type": "integer"}
@@ -62,7 +62,9 @@ def normalize_overview(value):
             if isinstance(item, dict) and "question" in item and "observation" in item:
                 questions.append({"question": item["question"], "observation": number(item["observation"])})
         value["questions"] = questions
-    return value
+    return trim_lists(value, OVERVIEW, keep={"chapters"}) | (
+        {"chapters": [trim_lists(chapter, CHAPTER) for chapter in value["chapters"]]}
+        if isinstance(value.get("chapters"), list) else {})
 
 
 def generate_overview(store, reasoner, source):
@@ -71,7 +73,7 @@ def generate_overview(store, reasoner, source):
     rows = store.observations(source["id"])
     if not rows or any(row["body"].get("used_transcript") for row in rows):
         raise ValueError("A complete transcript-free observation set is needed for this overview.")
-    if rows[0]["start"] != 0 or rows[-1]["end"] != source["duration"] or any(
+    if rows[0]["start"] != 0 or not source["duration"] - US < rows[-1]["end"] <= source["duration"] or any(
         left["end"] != right["start"] for left, right in zip(rows, rows[1:])
     ):
         raise ValueError("The active observations do not cover the full recording.")
@@ -85,8 +87,9 @@ def generate_overview(store, reasoner, source):
         "up to three activities per chapter. A chapter implicitly starts "
         "immediately after the previous chapter ends. Give each an inclusive end_observation number, and end the last "
         f"chapter at {len(rows)}. For highlights, include 2–4 observation numbers within each chapter. "
-        "Choose distinguishable events and changes for the global notable list and provide discovery questions tied "
-        "to actual observations. Include significant late episodes even when earlier scenes repeat. "
+        "Choose at most 12 distinguishable events and changes for the global notable list, up to 9 overall "
+        "activities, up to 8 uncertainties and up to 8 discovery questions tied to actual observations. Include "
+        "significant late episodes even when earlier scenes repeat. "
         "Do not infer objectives, causal links, identities or outcomes unless the supplied text states them. "
         "Be explicit about uncertainty. This overview covers visual observations; omit claims about the "
         "availability or status of speech transcription. "
@@ -103,7 +106,19 @@ def generate_overview(store, reasoner, source):
             compact = ("Return only the JSON object. Use exactly seven chapters, one short description per chapter, "
                        "at most two activities and exactly two highlights per chapter where possible. "
                        "Keep the final chapter and its inclusive end_observation. ")
-            output = reasoner.infer(source, prompt + compact + evidence, OVERVIEW, limit=7200,
+            try:
+                output = reasoner.infer(source, prompt + compact + evidence, OVERVIEW, limit=7200,
+                                        kind="structured_overview_retry", normalize=normalize_overview)
+            except StructuredOutputLimit:
+                brief = ("Return only a brief JSON object. Use an overview under 90 words, exactly five chapters, "
+                         "chapter descriptions under 25 words, one activity and one highlight per chapter, at most "
+                         "six notable items, four questions and three uncertainties. Keep the final chapter and its "
+                         "inclusive end_observation. ")
+                output = reasoner.infer(source, prompt + brief + evidence, OVERVIEW, limit=7200,
+                                        kind="structured_overview_retry", normalize=normalize_overview)
+        except InvalidModelOutput as error:
+            correction = (f"Correct the JSON contract failure: {error} Respect every list limit stated above. ")
+            output = reasoner.infer(source, prompt + correction + evidence, OVERVIEW, limit=4400,
                                     kind="structured_overview_retry", normalize=normalize_overview)
     return persist_overview(store, source, rows, output, reasoner.settings.reasoner_model,
                             profile.metrics(), perf_counter() - started)

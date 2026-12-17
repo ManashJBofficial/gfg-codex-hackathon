@@ -59,6 +59,9 @@ COUNT_SCOPE = salient_words("one two three four five six seven eight nine ten el
 REQUEST_VERBS = salient_words("explain explains explained explaining describe describes described describing "
                               "tell tells told telling try tries tried trying attempt attempts attempted attempting")
 MODALITY_SCAFFOLD = salient_words("be been being seen see visible shown place setting surroundings screen happening")
+FORMAT_SCAFFOLD = salient_words("separate separately result results timestamp timestamps include including provide "
+                                "relevant evidence supporting group grouped across both each eventually later afterwards "
+                                "subsequently ultimately finally")
 
 
 def topics(query):
@@ -68,7 +71,7 @@ def topics(query):
 
 
 def question_topics(query, *, prefer_subjects=False):
-    terms = {word for word in topics(query) - TIME_SCOPE - COUNT_SCOPE - REQUEST_VERBS - MODALITY_SCAFFOLD if not word.isdecimal()}
+    terms = {word for word in topics(query) - TIME_SCOPE - COUNT_SCOPE - REQUEST_VERBS - MODALITY_SCAFFOLD - FORMAT_SCAFFOLD if not word.isdecimal()}
     return (terms - QUERY_ACTIONS or terms) if prefer_subjects else terms
 
 

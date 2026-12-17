@@ -510,18 +510,13 @@ class IngestionTests(unittest.TestCase):
         packet = Packet([SimpleNamespace(jpeg=b"fixture", at=0, reference=lambda: {"id": "frame-1"})], [])
         with (patch.object(reasoner, "authorize"),
               patch("backend.reasoner.render_for_model", return_value=b"fixture")):
-            with self.assertRaisesRegex(InvalidModelOutput, r"response\.activities has 4 items, maximum 3"):
-                make_observation(reasoner, {}, packet, 0, 2 * US)
-            self.assertEqual(len(prompts), 2)
-            self.assertIn("response.activities has 4 items, maximum 3", prompts[1])
+            result = make_observation(reasoner, {}, packet, 0, 2 * US)
+            self.assertEqual(len(prompts), 1)
             self.assertTrue(all("up to three entries each in activities, state_changes, and events" in prompt
                                 for prompt in prompts))
             self.assertFalse(any("four per list" in prompt for prompt in prompts))
-            accept_retry = True
-            result = make_observation(reasoner, {}, packet, 0, 2 * US)
-            self.assertEqual(len(prompts), 4)
+            self.assertEqual(result["activities"], ["sits", "turns", "speaks"])
             self.assertEqual(len(result["visible_entities"]), 4)
-            self.assertEqual(len(result["activities"]), 3)
             self.assertEqual(result["evidence"], [{"kind": "frame", "id": "frame-1"}])
 
     def test_invalid_window_blocks_overview_and_resume_reuses_first_window(self):

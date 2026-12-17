@@ -35,10 +35,11 @@ def conversation_readiness(engine, source, job, overview, fusion, knowledge_read
     require("speech", not audio_applicable or source["audio_status"] in {"complete", "silent"},
             "Local transcription is incomplete.", source.get("audio_error"))
     if cloud:
-        total = (source["duration"] + US * engine.settings.observation_seconds - 1) // (
-            US * engine.settings.observation_seconds)
+        from .context import observation_total
+
+        total = observation_total(source["duration"], US * engine.settings.observation_seconds)
         require("semantic", source["context_status"] == "complete" and coverage["observation_count"] == total
-                and coverage["observed_us"] >= source["duration"],
+                and coverage["observed_us"] >= source["duration"] - US,
                 "Semantic observations are incomplete.", source.get("context_error"))
         require("overview", bool((overview or {}).get("overview")), "The final visual overview is pending.")
         if speech and not engine.ingestion.authorize(source, {"context", "transcripts"}):
