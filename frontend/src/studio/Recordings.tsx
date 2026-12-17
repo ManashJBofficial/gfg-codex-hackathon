@@ -6,6 +6,7 @@ import { Checkbox, Dialog, Icon, Problem, Skeleton } from './ui'
 import { chatReadiness, processingCaption, recordingPhase, useProcessing } from './processingState'
 import { page } from './route'
 import { MediaFrame } from './MediaFrame'
+import { normalizeImportPaths, useImportTasks } from './importTasks'
 
 export function Thumbnail({ recording }: { recording: Recording }) {
   const root = useRef<HTMLDivElement>(null)
@@ -72,86 +73,91 @@ export function RecordingTile({ recording, selected, onClick, blockedInProject }
   </div> : <button type="button" className="recording-tile" aria-pressed={selected} onClick={onClick}>{preview}</button>
 }
 
-export type Imported = { videos: Recording[]; errors: { path: string; error: string }[] }
+export type Imported = { videos: Recording[]; errors: { path: string; error: string; code?: string }[] }
 export function importErrors(errors: Imported['errors']) {
   return errors.map(item => item.path.split(/[\\/]/).at(-1) + ' · ' + item.error).join('\n')
 }
 
-export function ImportDialog({ project, destination, onClose, onImported, nativePicker = true }: {
-  project: string; destination?: string; onClose: () => void; onImported: (result: Imported) => void; nativePicker?: boolean
+export function ImportDialog({ project, projectName, onClose, nativePicker = true }: {
+  project: string; projectName?: string; onClose: () => void; nativePicker?: boolean
 }) {
+  const { startFiles, startLegacyPicker } = useImportTasks()
   const [paths, setPaths] = useState('')
   const [hold, setHold] = useState(false)
-  const [phase, setPhase] = useState<'picking' | 'registering' | 'legacy-picker'>()
-  const [files, setFiles] = useState(0)
-  const [started, setStarted] = useState(0)
-  const [elapsed, setElapsed] = useState(0)
+  const [picking, setPicking] = useState(false)
   const [error, setError] = useState('')
-  const working = Boolean(phase)
-  useEffect(() => {
-    if (phase !== 'registering') return
-    const timer = window.setInterval(() => setElapsed(Math.floor((performance.now() - started) / 1000)), 1000)
-    return () => window.clearInterval(timer)
-  }, [phase, started])
+  const [pickerError, setPickerError] = useState(false)
+  const route = projectPath(project) + '/import'
 
-  async function register(native: boolean) {
-    if (working) return
+  function begin(chosen: string[]) {
+    const normalized = normalizeImportPaths(chosen)
+    if (!normalized.length || normalized.length > 16) {
+      setPickerError(false)
+      setError(normalized.length > 16
+        ? 'Choose between 1 and 16 recordings per import.'
+        : 'Choose at least one recording to import.')
+      return false
+    }
+    startFiles({ projectId: project, projectName, paths: normalized, hold })
+    onClose()
+    return true
+  }
+
+  async function chooseFiles() {
+    if (picking) return
     setError('')
+    setPickerError(false)
+    setPicking(true)
     try {
-      const route = projectPath(project) + '/import'
-      const options = hold ? { start_ingestion: false } : {}
-      let chosen = paths.split(/\r?\n/).map(path => path.trim()).filter(Boolean)
-      if (native) {
-        setPhase('picking')
-        try {
-          const selection = await api<{ paths: string[]; canceled: boolean }>(route + '/choose', {})
-          if (selection.canceled) return
-          chosen = selection.paths
-        } catch (failure) {
-          if (!(failure instanceof ApiError) || failure.status !== 404) throw failure
-          setPhase('legacy-picker')
-          const result = await api<Imported & { canceled?: boolean }>(route + '/local-picker', options)
-          if (!result.canceled && result.videos.length) onImported(result)
-          else if (!result.canceled) setError(importErrors(result.errors) || 'No recordings were registered.')
-          return
-        }
-      }
-      chosen = [...new Set(chosen)]
-      if (!chosen.length || chosen.length > 16) {
-        setError('Choose between 1 and 16 recordings per import.')
+      const selection = await api<{ paths: string[]; canceled: boolean }>(route + '/choose', {})
+      setPicking(false)
+      if (selection.canceled) return
+      begin(selection.paths)
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 404) {
+        // Older backend: the combined picker registers files before it responds.
+        // Start it as a background task so the dialog still closes immediately.
+        setPicking(false)
+        startLegacyPicker({ projectId: project, projectName, hold })
+        onClose()
         return
       }
-      setFiles(chosen.length)
-      setElapsed(0)
-      setStarted(performance.now())
-      setPhase('registering')
-      const result = await api<Imported>(route, { ...options, paths: chosen })
-      if (result.videos.length) onImported(result)
-      else setError(importErrors(result.errors) || 'No recordings were registered.')
-    } catch (error) { setError(errorMessage(error)) }
-    finally { setPhase(undefined) }
+      setPicking(false)
+      setPickerError(true)
+      setError(errorMessage(failure))
+    }
   }
-  return <Dialog title="Add footage" onClose={onClose} busy={working}>
-    <p className="studio-muted">{destination ? 'Import into ' + destination + '. ' : ''}
-      Select recordings from this computer. They stay in their original location.</p>
-    {nativePicker && <button className="studio-button primary" type="button" disabled={working} onClick={() => void register(true)}>
-      <Icon name="upload" />Browse recordings</button>}
-    <Checkbox className="hold-option" checked={hold} onChange={setHold} disabled={working}>Hold processing after import</Checkbox>
+
+  function importPaths() {
+    setError('')
+    setPickerError(false)
+    begin(paths.split(/\r?\n/))
+  }
+
+  return <Dialog title="Add footage" onClose={onClose} busy={picking}>
+    <p className="studio-muted">{projectName ? 'Import into ' + projectName + '. ' : ''}
+      Select recordings from this computer. They stay in their original location, and verification continues in the background after this dialog closes.</p>
+    <p className="import-privacy"><Icon name="shield" size={15} />
+      <span>Each file is read locally to check for duplicates and verify a full SHA-256 fingerprint and its video stream.</span></p>
+    {nativePicker && <button className={'studio-button primary import-browse' + (picking ? ' busy' : '')} type="button"
+      disabled={picking} data-busy={picking || undefined} onClick={() => void chooseFiles()}>
+      <Icon name={picking ? 'activity' : 'upload'} size={16} />
+      {picking ? 'Waiting for file picker…' : pickerError ? 'Try file picker again' : 'Browse recordings'}</button>}
+    <Checkbox className="hold-option" checked={hold} onChange={setHold} disabled={picking}>Hold processing after import</Checkbox>
+    {hold && <p className="workspace-note">Recordings are added without starting indexing. Resume them when ready from Recording status.</p>}
     <details className="advanced-import" open={!nativePicker || undefined}><summary>Enter paths manually</summary>
-      <form onSubmit={event => { event.preventDefault(); void register(false) }}>
-        <label>Absolute file paths, one per line<textarea value={paths} disabled={working}
-          onChange={event => setPaths(event.target.value)} rows={3} /></label>
-        <button className="studio-button" disabled={working || !paths.trim()}>Import paths</button>
+      <form onSubmit={event => { event.preventDefault(); importPaths() }}>
+        <label>Absolute file paths, one per line<textarea value={paths} disabled={picking}
+          placeholder={'D:\\Footage\\recording.mp4'} onChange={event => setPaths(event.target.value)} rows={3} /></label>
+        <p className="import-hint">One absolute path per line · up to 16 files per import.</p>
+        <button className="studio-button" disabled={picking || !paths.trim()}><Icon name="upload" size={15} />Import paths</button>
       </form>
     </details>
-    {phase && <div className="import-activity" role="status">
+    {picking && <div className="import-activity" role="status">
       <p className="inline-activity"><Icon name="activity" size={16} />
-        {phase === 'picking' ? 'Choose recordings in the Windows file picker'
-          : phase === 'legacy-picker' ? 'Choose recordings in Windows and wait for file verification'
-            : 'Verifying ' + files + (files === 1 ? ' recording' : ' recordings')} </p>
-      {phase === 'registering' && <p>Reading each file to check for duplicates and verify its video stream. Large files can take longer.</p>}
+        <span>Choose recordings in the Windows file picker</span></p>
+      <p>Verification runs in the background after selection, so you can keep using the workspace while files are checked.</p>
     </div>}
-    {phase === 'registering' && <p className="workspace-note">Registration elapsed {clock(elapsed * 1_000_000)}</p>}
     <Problem message={error} />
   </Dialog>
 }

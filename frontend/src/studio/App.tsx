@@ -17,9 +17,11 @@ import { Setup } from './Setup'
 import type { SetupState } from './Setup'
 import { Processing } from './Processing'
 import type { Capabilities } from './Operations'
-import { Empty, Problem, Skeleton, SkeletonCards, SkeletonRows } from './ui'
+import { Empty, Icon, Problem, Skeleton, SkeletonCards, SkeletonRows } from './ui'
 import { useFeedback } from './feedback'
 import { ProcessingProvider } from './processingState'
+import { ImportCenter, ImportTasksProvider } from './importTasks'
+import type { ImportTask } from './importTasks'
 import { libraryProject, ProjectEditor, projectLabel } from './ProjectEditor'
 
 type Draft = { project: string; text: string; sources: string[]; revision: number }
@@ -114,17 +116,33 @@ export function App() {
 
   function importFootage() { setImporting(projectId) }
 
-  function imported(result: Imported) {
-    if (!importing) return
-    const unique = [...new Set(result.videos.map(item => item.id))]
-    const reused = unique.filter(id => result.videos.filter(item => item.id === id).every(item => item.reused_registration)).length
-    const message = unique.length === 1 ? '1 recording registered' : unique.length + ' recordings registered'
-    setRecentImport({ ...result, project: importing })
-    setImporting(undefined)
+  function importRegistered() {
     setProcessingInvalidation(value => value + 1)
     refresh()
-    notify(reused ? message + ' · ' + reused + ' already in library' : message)
-    navigate({ screen: 'processing', project: importing, item: unique[0] })
+  }
+
+  function importSettled(task: ImportTask) {
+    const errors = task.files.filter(file => file.status === 'failed')
+      .map(file => ({ path: file.path, error: file.error || 'Could not verify this recording.' }))
+    if (task.error) errors.push({ path: 'Import', error: task.error })
+    setRecentImport({ project: task.projectId, videos: task.videos, errors })
+    const registered = task.videos.length
+    const reused = task.files.filter(file => file.status === 'registered' && file.reused).length
+    const failed = task.files.filter(file => file.status === 'failed').length
+    if (task.error) {
+      notify(task.error, 'error')
+    } else if (registered && failed) {
+      notify(registered + (registered === 1 ? ' recording registered' : ' recordings registered') + ' · ' + failed + ' could not be imported', 'error')
+    } else if (registered) {
+      const message = registered === 1 ? '1 recording registered' : registered + ' recordings registered'
+      notify(reused ? message + ' · ' + reused + ' already in library' : message)
+    } else if (failed) {
+      notify(failed + (failed === 1 ? ' recording could not be imported' : ' recordings could not be imported'), 'error')
+    }
+    if (registered) {
+      setProcessingInvalidation(value => value + 1)
+      refresh()
+    }
   }
 
   function created(id: string) {
@@ -146,7 +164,9 @@ export function App() {
     <Problem message={startupError} />
     {startupError ? <button type="button" className="studio-button" onClick={refresh}>Retry connection</button>
       : projects.loading || project.loading ? <div className="workspace-loading">
-        <div role="status"><span className="sr-only">Opening workspace</span><Skeleton className="skeleton-heading" /></div>
+        <div role="status" className="workspace-loading-status"><Icon name="activity" size={16} />
+          <span>Opening workspace…</span></div>
+        <div aria-hidden="true"><Skeleton className="skeleton-heading" /></div>
         {route.screen === 'chat' && !route.item && <Skeleton className="skeleton-composer" />}
         {['processing', 'settings'].includes(route.screen) ? <SkeletonRows label="Loading workspace details" />
           : <SkeletonCards label="Loading workspace recordings" />}
@@ -157,7 +177,8 @@ export function App() {
     onChange={refreshChats} cloudAccess={cloudAccess}
     chatWithReady={sources => startDraft('', sources)} />
   else if (route.screen === 'library') view = <Library key={projectId} project={active} projects={all} add={importFootage}
-    create={() => setCreatingProject(true)} chat={sources => startDraft('', sources)} refresh={refresh} />
+    create={() => setCreatingProject(true)} chat={sources => startDraft('', sources)} refresh={refresh}
+    version={processingInvalidation} />
   else if (route.screen === 'recording' && route.item) view = <Explorer key={projectId + '/' + route.item}
     project={active} id={route.item} refresh={refresh} chat={sources => startDraft('', sources)}
     request={explore?.projectId === projectId && explore.target.sourceId === route.item ? explore.target : undefined} />
@@ -179,16 +200,21 @@ export function App() {
       error={setup.error} retry={refreshSetup} changed={refreshSetup} reopening={showSetup}
       close={() => { setShowSetup(false); if (!showSetup) navigate({ screen: 'chat', project: projectId }, true) }} />
   }
+  const importingProject = importing ? all.find(item => item.id === importing) : undefined
   return <ProcessingProvider projectSources={active?.videos.map(video => video.id) ?? []} invalidation={processingInvalidation}>
+  <ImportTasksProvider onRegistered={importRegistered} onSettled={importSettled}>
   <Shell route={route} project={projectId} projects={all} chats={chats.data ?? []} videos={active?.videos ?? []}
     chatsLoading={chats.loading} chatsChanged={refreshChats} reopenSetup={() => setShowSetup(true)}
     changeProject={changeProject} createProject={() => setCreatingProject(true)} projectEditorOpen={creatingProject}>
     {startupError && active && <div className="workspace-problem"><Problem message={startupError} /></div>}
     {view}
-    {importing && <ImportDialog project={importing} destination={active && active.id === importing ? projectLabel(active) : undefined}
+    {importing && <ImportDialog project={importing}
+      projectName={importingProject ? projectLabel(importingProject) : active && active.id === importing ? projectLabel(active) : undefined}
       nativePicker={caps.data?.native_recording_picker}
-      onClose={() => setImporting(undefined)} onImported={imported} />}
+      onClose={() => setImporting(undefined)} />}
     {creatingProject && <ProjectEditor close={() => setCreatingProject(false)} saved={projectCreated} />}
   </Shell>
+  <ImportCenter />
+  </ImportTasksProvider>
   </ProcessingProvider>
 }

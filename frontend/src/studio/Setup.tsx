@@ -160,8 +160,10 @@ export function PrivacySetup({ state, changed }: { state: SetupState; changed: C
         description="Send selected images when a question needs visual evidence.">Sampled frames</Switch>
     </div>
     {cloud && !state.provider.verified && <p className="workspace-note">Verify your provider before enabling sharing.</p>}
-    <button className="studio-button" type="button" disabled={busy || (cloud && !state.provider.verified)}
-      onClick={() => cloud ? setConfirm(true) : void save()}>{cloud ? 'Save sharing permissions' : 'Keep evidence local'}</button>
+    {busy && <p className="workspace-note inline-activity" role="status"><Icon name="activity" size={15} />
+      <span>Saving sharing permissions…</span></p>}
+    <button className="studio-button" type="button" disabled={busy || (cloud && !state.provider.verified)} aria-busy={busy || undefined}
+      onClick={() => cloud ? setConfirm(true) : void save()}>{busy ? 'Saving…' : cloud ? 'Save sharing permissions' : 'Keep evidence local'}</button>
     <Problem message={error} />
     {confirm && <Confirm title="Allow the selected evidence to be shared?"
       message="This grants the verified provider access to the selected evidence types when a cloud request is made."
@@ -203,10 +205,13 @@ export function MCPSetup({ projects }: { projects: Project[] }) {
     <Checkbox checked={speech} onChange={setSpeech}>Allow transcript evidence</Checkbox>
     <Checkbox checked={frames} onChange={setFrames}>Allow requested evidence images</Checkbox>
     <div className="row wrap">
-      <button className="studio-button" type="button" disabled={busy || !selected.length || selected.length > 64} onClick={() => void save()}>Save scoped grant</button>
+      <button className="studio-button" type="button" disabled={busy || !selected.length || selected.length > 64} aria-busy={busy || undefined}
+        onClick={() => void save()}>{busy ? 'Updating grant…' : 'Save scoped grant'}</button>
       {Boolean(info.data?.grant) && <button className="studio-button" type="button" disabled={busy} onClick={() => void save(true)}>Revoke MCP grant</button>}
-      <button className="studio-button" type="button" onClick={info.refresh}>Check local MCP setup</button>
+      <button className="studio-button" type="button" disabled={info.refreshing} onClick={info.refresh}>{info.refreshing ? 'Checking…' : 'Check local MCP setup'}</button>
     </div>
+    {busy && <p className="workspace-note inline-activity" role="status"><Icon name="activity" size={15} />
+      <span>Updating local MCP grant…</span></p>}
     {info.data && <><p className="workspace-note">SDK {info.data.installed ? 'installed' : 'missing'}. {info.data.grant_valid ? 'Source grant verified.' : 'No current source grant.'}
       {' '}Use your MCP client’s tool list to verify its connection.</p>
       <details><summary>Stdio client configuration</summary><p className="workspace-note">Paste this configuration into a client that supports JSON stdio servers.</p>
@@ -267,6 +272,8 @@ export function Setup({ state, error, retry, close, changed, reopening }: {
           </dl>}
           <Problem message={problem} />
           <footer className="row wrap setup-footer">
+            {busy && <span className="workspace-note inline-activity" role="status"><Icon name="activity" size={15} />
+              <span>Saving setup progress…</span></span>}
             {step > 0 && <button className="studio-button" type="button" disabled={busy} onClick={() => void go(step - 1)}>Back</button>}
             {step < 3 && <button className="studio-button setup-skip" type="button" disabled={busy}
               onClick={() => void go(3, true, 'local')}>{reopening ? 'Close setup wizard' : 'Skip setup and use local search'}</button>}

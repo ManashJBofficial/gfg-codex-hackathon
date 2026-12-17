@@ -22,6 +22,7 @@ export function AddFromLibrary({ project, close, added }: {
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState<{ done: number; total: number }>()
   const [error, setError] = useState('')
   const limit = 25
   const library = useResource<LibraryPage>('/library?' + new URLSearchParams({ q: query, offset: String(offset), limit: String(limit) }))
@@ -38,12 +39,16 @@ export function AddFromLibrary({ project, close, added }: {
     if (busy || !pending.length) return
     setBusy(true)
     setError('')
+    setProgress({ done: 0, total: pending.length })
     try {
       const failed: Record<string, string> = {}
       const problems: string[] = []
+      let done = 0
       for (const [id, name] of pending) {
         try { await addRecording(project.id, id) }
         catch (failure) { failed[id] = name; problems.push(name + ' · ' + errorMessage(failure)) }
+        done += 1
+        setProgress({ done, total: pending.length })
       }
       const count = pending.length - problems.length
       if (count) added(count)
@@ -51,7 +56,7 @@ export function AddFromLibrary({ project, close, added }: {
         setSelected(failed)
         setError(problems.join('\n'))
       } else close()
-    } finally { setBusy(false) }
+    } finally { setBusy(false); setProgress(undefined) }
   }
 
   return <Dialog title="Add from Library" className="source-picker-dialog" onClose={close} busy={busy}>
@@ -88,9 +93,12 @@ export function AddFromLibrary({ project, close, added }: {
         onClick={() => setOffset(value => value + limit)}>Next</button>
     </div>}
     <div className="row spread wrap">
-      <span className="workspace-note">{pending.length} selected</span>
+      <span className="workspace-note" role="status">{busy && progress
+        ? 'Adding ' + Math.min(progress.done + 1, progress.total) + ' of ' + progress.total + (progress.total === 1 ? ' recording…' : ' recordings…')
+        : pending.length + ' selected'}</span>
       <button type="button" className="studio-button primary" disabled={!pending.length || busy} onClick={() => void submit()}>
-        {busy ? 'Adding…' : 'Add selected recordings'}
+        {busy ? (progress && progress.done < progress.total ? 'Adding ' + (progress.done + 1) + ' of ' + progress.total + '…' : 'Adding…')
+          : 'Add selected recordings'}
       </button>
     </div>
   </Dialog>
@@ -114,6 +122,6 @@ export function AddToProject({ recording, projects, activeId, close, added }: {
       try { await addRecording(target, recording.id); added(); close() }
       catch (failure) { setError(errorMessage(failure)) }
       finally { setBusy(false) }
-    }}>{busy ? 'Adding…' : 'Add recording'}</button>
+    }}>{busy ? 'Adding recording…' : 'Add recording'}</button>
   </Dialog>
 }

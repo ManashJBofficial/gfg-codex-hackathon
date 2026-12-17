@@ -5,7 +5,7 @@ import type { PlaybackInterval, ResultMetadata } from '../../../docs/api/contrac
 
 export type { PlaybackInterval, ResultMetadata }
 export type Recording = Pick<Source, 'id' | 'filename' | 'duration' | 'status' | 'audio_status' | 'context_status' | 'readiness'
-  | 'size' | 'video_stream' | 'streams'> & {
+  | 'size' | 'video_stream' | 'streams' | 'ingestion'> & {
   display_name?: string | null
   original_available?: boolean
   reused_registration?: boolean
@@ -56,11 +56,13 @@ export function clockPrecise(micros: number) {
 export function useResource<T>(route: string | null, poll = 0, scopeKey?: string) {
   const [revision, setRevision] = useState(0)
   const [result, setResult] = useState<{ route: string; data?: T; error?: string; status?: number }>()
+  const [refreshing, setRefreshing] = useState(false)
   useEffect(() => {
-    if (!route) return
+    if (!route) { setRefreshing(false); return }
     const path = route
     const abort = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
+    setRefreshing(true)
     async function load() {
       try {
         const data = await api<T>(path, undefined, undefined, abort.signal)
@@ -72,7 +74,10 @@ export function useResource<T>(route: string | null, poll = 0, scopeKey?: string
           error: errorMessage(error), status,
         }))
       } finally {
-        if (poll && !abort.signal.aborted) timer = setTimeout(() => void load(), poll)
+        if (!abort.signal.aborted) {
+          setRefreshing(false)
+          if (poll) timer = setTimeout(() => void load(), poll)
+        }
       }
     }
     void load()
@@ -81,5 +86,5 @@ export function useResource<T>(route: string | null, poll = 0, scopeKey?: string
   const current = route !== null && result?.route === route ? result : undefined
   const refresh = useCallback(() => setRevision(value => value + 1), [])
   return { data: current?.data, error: current?.error, status: current?.status, loading: Boolean(route && !current),
-    refresh }
+    refreshing: Boolean(route && refreshing), refresh }
 }

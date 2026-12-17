@@ -128,7 +128,7 @@
 .workspace-breadcrumb > span { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-breadcrumb h1 { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   letter-spacing: -.012em; min-width: 0; }
-.chat-workspace { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100dvh; }
+.chat-workspace { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: 100dvh; min-width: 0; }
 .workspace-header-actions { flex: none; }
 .workspace-split { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; }
 .workspace-split.explorer-open {

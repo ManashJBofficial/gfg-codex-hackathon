@@ -65,8 +65,9 @@ export function ConversationActions({ project, id, name, current, changed }: {
         <div className="row wrap">
           <button type="button" className="studio-button" disabled={busy} onClick={() => setAction(undefined)}>Cancel</button>
           <button className={'studio-button ' + (action === 'rename' ? 'primary' : 'danger')}
-            disabled={busy || (action === 'rename' && !title.trim())}>
-            {action === 'rename' ? 'Save title' : 'Delete conversation'}</button>
+            disabled={busy || (action === 'rename' && !title.trim())} aria-busy={busy || undefined}>
+            {busy ? (action === 'rename' ? 'Saving title…' : 'Deleting conversation…')
+              : action === 'rename' ? 'Save title' : 'Delete conversation'}</button>
         </div>
       </form>
     </Dialog>}

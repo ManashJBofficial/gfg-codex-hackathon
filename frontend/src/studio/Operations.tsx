@@ -38,7 +38,8 @@ function ProviderUsage({ model }: { model?: string }) {
   return <>
     <div className="row spread wrap"><div><h2>Provider usage</h2>
       <p className="settings-description">{date ? date + ' · UTC reporting day' : 'Requests and tokens recorded by this workspace.'}</p></div>
-      <button type="button" className="studio-button" disabled={usage.loading} onClick={usage.refresh}><Icon name="retry" size={15} />Refresh</button></div>
+      <button type="button" className="studio-button" disabled={usage.refreshing} aria-busy={usage.refreshing || undefined}
+        onClick={usage.refresh}><Icon name="retry" size={15} />{usage.refreshing ? 'Refreshing…' : 'Refresh'}</button></div>
     <Problem message={usage.error} />
     {usage.loading && !current && <SkeletonRows label="Reading provider usage" rows={3} />}
     {current && <>
@@ -100,6 +101,8 @@ export function Settings({ state, error: loadError, projects, capabilities, refr
           <Select label="Default reasoning" value={state.default_mode} disabled={busy} onChange={value => void defaultMode(value)}
             options={[{ id: 'auto', name: 'Hybrid when available' }, { id: 'local', name: 'Local search' }]} />
         </div> : waitForSetup}
+        {busy && <p className="workspace-note inline-activity" role="status"><Icon name="activity" size={15} />
+          <span>Saving default reasoning…</span></p>}
         <Problem message={error} />
         <div className="settings-field-row">
           <div><h3>Setup wizard</h3><p className="settings-description">Review system checks and your provider connection.</p></div>

@@ -107,6 +107,8 @@ export function NewChat({ active, addFootage, created, onChange, initialText = '
           onRemove={id => setIds(values => values.filter(value => value !== id))} />}
       </Composer>
       <Problem message={error} />
+      {busy && <p className="workspace-note inline-activity" role="status"><Icon name="activity" size={15} />
+        <span>Starting the conversation and sending your question…</span></p>}
       {cloudAccess?.needsConnection && <p className="workspace-note">
         Finish connecting your saved provider in <a className="scope-link" href={page('settings', active.id)}>Settings</a>.
       </p>}

@@ -26,9 +26,9 @@ const statusOptions = [
   { id: 'attention', name: 'Needs attention' },
 ]
 
-export function Library({ project, projects, add, create, chat, refresh }: {
+export function Library({ project, projects, add, create, chat, refresh, version = 0 }: {
   project: ProjectDetails; projects: Project[]; add: () => void; create: () => void;
-  chat: (sources: string[]) => void; refresh: () => void
+  chat: (sources: string[]) => void; refresh: () => void; version?: number
 }) {
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
@@ -48,7 +48,7 @@ export function Library({ project, projects, add, create, chat, refresh }: {
     return () => clearTimeout(wait)
   }, [search])
   const url = '/library?' + new URLSearchParams({ q: query, limit: '36' })
-  const library = useResource<LibraryPage>(filter ? null : url)
+  const library = useResource<LibraryPage>(filter ? null : url, 0, String(version))
   const items: Recording[] = filter ? project.videos.filter(recording => recordingName(recording).toLowerCase().includes(search.trim().toLowerCase()))
     : [...(library.data?.items ?? []), ...(extra?.items ?? [])]
   const unique = [...new Map(items.map(item => [item.id, item])).values()]
