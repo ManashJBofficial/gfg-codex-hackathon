@@ -261,7 +261,8 @@ CREATE TABLE IF NOT EXISTS application_setup (
 CREATE TABLE IF NOT EXISTS provider_request (
     id INTEGER PRIMARY KEY, day TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
     reserved INTEGER NOT NULL, frames INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-    input_tokens INTEGER, output_tokens INTEGER, cache_input_tokens INTEGER
+    input_tokens INTEGER, output_tokens INTEGER, cache_input_tokens INTEGER,
+    request_bytes INTEGER, latency_ms REAL
 );
 CREATE INDEX IF NOT EXISTS provider_usage_day ON provider_request(day);
 

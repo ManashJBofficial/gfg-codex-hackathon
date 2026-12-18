@@ -21,6 +21,7 @@ PHASES = {
     "frames": "Inspecting original frames",
     "review": "Reviewing evidence",
     "answer": "Preparing the answer",
+    "heavy_synthesis": "Synthesizing project evidence",
     "validation": "Checking answer citations",
     "saving": "Saving the conversation",
 }

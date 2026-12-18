@@ -1011,7 +1011,8 @@ class Conversations:
                                                       "provider_usage", "elapsed_seconds", "failures",
                                                       "claim_diagnostics", "ranking", "knowledge_context", "outcome",
                                                       "editorial_review", "evidence_plan", "synthesis_packets",
-                                                      "event_candidate_batches", "execution", "diagnostics")
+                                                      "event_candidate_batches", "execution", "diagnostics",
+                                                      "heavy_synthesis")
                           if key in result}
                 extras["cited_points"] = [dict(text=claim["text"], labels=[ref[1:] for ref in claim["refs"]])
                                           for claim in result.get("claims", [])]

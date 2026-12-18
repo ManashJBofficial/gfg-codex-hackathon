@@ -25,7 +25,9 @@ const sections: { id: string; name: string; icon: IconName }[] = [
 type Usage = {
   day_utc: string; attempts: number; successes: number; failures: number; pending: number; request_limit: number;
   reported_input_tokens: number; reported_output_tokens: number; reported_cached_input_tokens: number;
-  requests_with_usage: number; deepseek_flash_cost?: { reported_usage_estimate_usd: number; model: string }
+  requests_with_usage: number; deepseek_flash_cost?: { reported_usage_estimate_usd: number; model: string };
+  provider_cost?: { reported_usage_estimate_usd: number; model: string; provider?: string;
+    rates_usd_per_million?: Record<string, number>; basis?: string } | null
 }
 
 function ProviderUsage({ model }: { model?: string }) {
@@ -35,6 +37,9 @@ function ProviderUsage({ model }: { model?: string }) {
     .format(new Date(current.day_utc + 'T00:00:00Z'))
   const cost = current?.deepseek_flash_cost?.reported_usage_estimate_usd
   const showCost = cost !== undefined && (cost > 0 || model === 'deepseek-flash')
+  const providerCost = current?.provider_cost
+  const providerCostValue = providerCost?.reported_usage_estimate_usd
+  const showProviderCost = providerCostValue !== undefined
   return <>
     <div className="row spread wrap"><div><h2>Provider usage</h2>
       <p className="settings-description">{date ? date + ' · UTC reporting day' : 'Requests and tokens recorded by this workspace.'}</p></div>
@@ -55,8 +60,12 @@ function ProviderUsage({ model }: { model?: string }) {
         <div><dt>Cached input tokens</dt><dd>{current.reported_cached_input_tokens.toLocaleString()}</dd></div>
         {showCost && <div><dt>Estimated DeepSeek Flash cost</dt><dd>
           {new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 6 }).format(cost)}</dd></div>}
+        {showProviderCost && <div><dt>Estimated {providerCost?.model || 'provider'} cost</dt><dd>
+          {new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 6 }).format(providerCostValue)}</dd></div>}
       </dl>
       {showCost && <p className="workspace-note">The estimate uses reported tokens and DeepSeek Flash peak rates. Requests without reported usage are excluded.</p>}
+      {showProviderCost && <p className="workspace-note">The estimate uses reported tokens and the prices configured for
+        {' '}{providerCost?.model || 'this provider'}. Requests without reported usage are excluded.</p>}
     </>}
   </>
 }

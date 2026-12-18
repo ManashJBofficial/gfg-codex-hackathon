@@ -1,4 +1,5 @@
 from base64 import b64encode
+from copy import deepcopy
 import json
 import os
 import re
@@ -252,9 +253,9 @@ class Reasoner:
                 if budget := active_budget.get():
                     budget.check()
                 admitted = True
+            post_started = perf_counter()
             response = self._client.post(url, json=data, headers=self._headers, **options)
-            # Keep the ledger row attached so structured validation can distinguish
-            # an HTTP-200 response from a valid structured generation.
+            response.provider_latency_ms = round((perf_counter() - post_started) * 1000, 3)
             response.provider_request_id = reservation
             if response.status_code == 402 and self.settings.provider == "deepseek":
                 self._set_account_blocked(True)
@@ -266,7 +267,8 @@ class Reasoner:
             with stage("provider_ledger_write"):
                 if external is not None:
                     self._acceptance.finish(external, response, sent=admitted)
-                reconcile(self.store, reservation, response, sent=admitted)
+                reconcile(self.store, reservation, response, sent=admitted,
+                          elapsed_ms=getattr(response, "provider_latency_ms", None))
 
     def health(self):
         if self.settings.cloud:
@@ -320,6 +322,85 @@ class Reasoner:
         return dict(connected=True, provider=self.settings.provider, requested_model=self.settings.reasoner_model,
                     model_listed=self.settings.reasoner_model in models)
 
+    def _setup_image_prompt(self, jpeg):
+        return [{"type": "text", "text": "Identify each quadrant's color and copy this text code: AYF-17. Return JSON."},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + jpeg}}]
+
+    @staticmethod
+    def _probe_message(response):
+        text = response.text or ""
+        try:
+            content_type = response.headers.get("content-type", "")
+            if content_type.startswith("application/json"):
+                text += " " + json.dumps(response.json(), ensure_ascii=False)
+        except (ValueError, TypeError, AttributeError):
+            pass
+        return text[:8000].casefold()
+
+    @staticmethod
+    def _negative_mention(message, token):
+        start = 0
+        negatives = ("not support", "unsupported", "unknown", "unrecognized", "unexpected",
+                     "not allowed", "invalid", "does not support", "doesn't support", "cannot")
+        while True:
+            index = message.find(token, start)
+            if index < 0:
+                return False
+            window = message[max(0, index - 80):index + len(token) + 80]
+            if any(term in window for term in negatives):
+                return True
+            start = index + len(token)
+
+    def _adapt_probe_capabilities(self, capabilities, message):
+        capabilities = {**capabilities, "reasoning_fields": list(capabilities.get("reasoning_fields", []))}
+        if self._negative_mention(message, "image") or self._negative_mention(message, "image_url") \
+                or self._negative_mention(message, "vision"):
+            raise ConfigurationError("The provider did not accept inline image input.")
+        changed = False
+        mode = capabilities["structured_output"]
+        format_tokens = ("response_format", "json_schema", "json schema", "structured output",
+                         "json_object", "json mode")
+        if mode == "json_schema" and any(token in message for token in format_tokens + ("schema",)):
+            capabilities["structured_output"] = "json_object"
+            changed = True
+        elif mode == "json_object" and any(token in message for token in format_tokens):
+            capabilities["structured_output"] = "unsupported"
+            changed = True
+        if capabilities["output_token_parameter"] == "max_tokens" and any(
+                token in message for token in ("max_tokens", "max_completion_tokens")):
+            capabilities["output_token_parameter"] = "max_completion_tokens"
+            changed = True
+        if capabilities["temperature"] and "temperature" in message:
+            capabilities["temperature"] = False
+            changed = True
+        for field, tokens in (("reasoning_effort", ("reasoning_effort", "reasoning effort")),
+                              ("thinking", ("thinking",))):
+            mentioned = any(token in message for token in tokens)
+            if not mentioned:
+                continue
+            negative = any(self._negative_mention(message, token) for token in tokens)
+            if field in capabilities["reasoning_fields"] and negative:
+                capabilities["reasoning_fields"].remove(field)
+                changed = True
+            elif field not in capabilities["reasoning_fields"] and not negative and any(
+                    word in message for word in ("supported", "allowed", "available", "parameters")):
+                capabilities["reasoning_fields"].append(field)
+                changed = True
+        if not changed:
+            if capabilities["structured_output"] == "json_schema":
+                capabilities["structured_output"] = "json_object"
+                changed = True
+            elif capabilities["output_token_parameter"] == "max_tokens":
+                capabilities["output_token_parameter"] = "max_completion_tokens"
+                changed = True
+            elif capabilities["temperature"]:
+                capabilities["temperature"] = False
+                changed = True
+            elif capabilities["reasoning_fields"]:
+                capabilities["reasoning_fields"] = []
+                changed = True
+        return capabilities, changed
+
     def setup_probe(self, compatibility):
         if not self.settings.cloud or not self.settings.cloud_enabled or not self.settings.api_key:
             raise ConfigurationError("Configure an external provider and credential before testing.")
@@ -342,24 +423,57 @@ class Reasoner:
                 jpeg = b64encode(buffer.getvalue()).decode("ascii")
             schema = object_schema({position: choice(list(SETUP_PALETTE)) for position in SETUP_POSITIONS}
                                    | {"code": short_text(16)})
-            data = dict(model=self.settings.reasoner_model, max_tokens=160, temperature=0,
-                        response_format={"type": "json_schema", "json_schema": {
-                            "name": "setup_vision", "strict": True, "schema": schema}},
-                        messages=[{"role": "user", "content": [
-                            {"type": "text", "text": "Identify each quadrant's color and copy this text code: AYF-17. Return JSON."},
-                            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + jpeg}},
-                        ]}])
-            self._prepare_payload(data)
-            response = self._post(data, sources=(), modalities=set(), synthetic=True, timeout=15)
-            self._check_setup_response(response)
-            info = response.json()
-            result = json.loads(info["choices"][0]["message"]["content"])
             expected = dict(zip(SETUP_POSITIONS, colors)) | {"code": "AYF-17"}
-            if not conforms(result, schema) or result != expected:
-                raise ConfigurationError("The model did not pass the image, text and structured output check.")
             if self.settings.provider == "deepseek":
+                data = dict(model=self.settings.reasoner_model, max_tokens=160, temperature=0,
+                            response_format={"type": "json_schema", "json_schema": {
+                                "name": "setup_vision", "strict": True, "schema": schema}},
+                            messages=[{"role": "user", "content": self._setup_image_prompt(jpeg)}])
+                self._prepare_payload(data)
+                response = self._post(data, sources=(), modalities=set(), synthetic=True, timeout=15)
+                self._check_setup_response(response)
+                info = response.json()
+                result = json.loads(info["choices"][0]["message"]["content"])
+                if not conforms(result, schema) or result != expected:
+                    raise ConfigurationError("The model did not pass the image, text and structured output check.")
                 self._set_account_blocked(False)
-            return dict(connected=True, compatible=True)
+                fixed = self._resolved_profile()["capabilities"]
+                return dict(connected=True, compatible=True, capabilities=fixed)
+            seed = self._resolved_profile()["capabilities"]
+            capabilities = {
+                "structured_output": seed.get("structured_output", "json_schema"),
+                "vision": True,
+                "output_token_parameter": seed.get("output_token_parameter", "max_tokens"),
+                "temperature": seed.get("temperature", True),
+                "reasoning_fields": list(seed.get("reasoning_fields", [])),
+            }
+            if capabilities["structured_output"] not in {"json_schema", "json_object"}:
+                capabilities["structured_output"] = "json_schema"
+            last_response = None
+            for attempt in range(8):
+                data = dict(model=self.settings.reasoner_model, max_tokens=160, temperature=0,
+                            response_format={"type": "json_schema", "json_schema": {
+                                "name": "setup_vision", "strict": True, "schema": schema}},
+                            messages=[{"role": "user", "content": list(self._setup_image_prompt(jpeg))}])
+                self._apply_compatible_payload(data, capabilities, {"max_output_tokens": 4096})
+                response = self._post(data, sources=(), modalities=set(), synthetic=True, timeout=15)
+                last_response = response
+                if response.status_code in {400, 415, 422}:
+                    message = self._probe_message(response)
+                    capabilities, changed = self._adapt_probe_capabilities(capabilities, message)
+                    if capabilities["structured_output"] == "unsupported":
+                        raise ConfigurationError("The provider does not support structured JSON output.")
+                    if not changed:
+                        self._check_setup_response(response)
+                    continue
+                self._check_setup_response(response)
+                info = response.json()
+                result = structured_content(info["choices"][0]["message"]["content"])
+                if not conforms(result, schema) or result != expected:
+                    raise ConfigurationError("The model did not pass the image, text and structured output check.")
+                return dict(connected=True, compatible=True, capabilities=capabilities)
+            self._check_setup_response(last_response)
+            raise ConfigurationError("The provider did not return the expected setup response.")
         except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError):
             raise ConfigurationError("The provider did not return the expected setup response.") from None
 
@@ -443,12 +557,18 @@ class Reasoner:
         if not granted.issuperset(modalities):
             raise ConfigurationError("Cloud inference needs consent for this source, endpoint, model and data.")
 
-    def _prepare_payload(self, data, *, thinking=False):
-        if self.settings.provider != "deepseek":
-            return
-        spec = data["response_format"]
+    def _resolved_profile(self):
+        from .setup_profile import profile_for_store
+        if hasattr(self.store, "connect"):
+            return profile_for_store(self.store, self.settings)
+        from .setup_profile import resolved_profile
+        return resolved_profile({}, self.settings)
+
+    @staticmethod
+    def _embed_schema_prompt(data):
+        spec = data.get("response_format") or {}
         instruction = "Return one JSON object with no surrounding prose."
-        if spec["type"] == "json_schema":
+        if spec.get("type") == "json_schema":
             schema = spec["json_schema"]["schema"]
             instruction += (
                 " Include every required key, even for unclear evidence. No additional keys. "
@@ -462,11 +582,67 @@ class Reasoner:
             instruction = messages.pop(0)["content"] + "\n" + instruction
         data["messages"] = [{"role": "system", "content": instruction}, *messages]
         data["response_format"] = {"type": "json_object"}
-        thinking = thinking or thinking_enabled.get()
-        data["thinking"] = {"type": "enabled" if thinking else "disabled"}
-        if thinking:
-            data["reasoning_effort"] = "low"
-            data["max_tokens"] = max(data["max_tokens"], 768)
+
+    def _apply_compatible_payload(self, data, capabilities, limits, *, thinking=False):
+        mode = capabilities.get("structured_output", "json_schema")
+        if mode == "json_schema":
+            data.setdefault("response_format", {"type": "json_object"})
+        elif mode == "json_object":
+            self._embed_schema_prompt(data)
+        else:
+            raise ConfigurationError("The configured provider profile does not support structured output.")
+        parameter = capabilities.get("output_token_parameter", "max_tokens")
+        if parameter == "max_completion_tokens":
+            if "max_tokens" in data and "max_completion_tokens" not in data:
+                data["max_completion_tokens"] = data.pop("max_tokens")
+            data.pop("max_tokens", None)
+        else:
+            parameter = "max_tokens"
+            if "max_completion_tokens" in data and "max_tokens" not in data:
+                data["max_tokens"] = data.pop("max_completion_tokens")
+            data.pop("max_completion_tokens", None)
+        limit = data.get(parameter)
+        max_output = (limits or {}).get("max_output_tokens")
+        if isinstance(limit, int) and isinstance(max_output, int) and max_output > 0 and limit > max_output:
+            data[parameter] = max_output
+        if not capabilities.get("temperature", True):
+            data.pop("temperature", None)
+        fields = capabilities.get("reasoning_fields") or []
+        enabled = bool(thinking or thinking_enabled.get())
+        if "thinking" in fields:
+            data["thinking"] = {"type": "enabled" if enabled else "disabled"}
+        if "reasoning_effort" in fields:
+            data["reasoning_effort"] = "low" if enabled else "none"
+        return data
+
+    def _prepare_payload(self, data, *, thinking=False):
+        if self.settings.provider == "deepseek":
+            spec = data["response_format"]
+            instruction = "Return one JSON object with no surrounding prose."
+            if spec["type"] == "json_schema":
+                schema = spec["json_schema"]["schema"]
+                instruction += (
+                    " Include every required key, even for unclear evidence. No additional keys. "
+                    "Use the schema's enums, character limits and item limits. "
+                    "JSON schema: " + json.dumps(schema)
+                    + " Example JSON shape (replace placeholders with valid values): "
+                    + json.dumps(example_value(schema))
+                )
+            messages = list(data["messages"])
+            if messages and messages[0]["role"] == "system" and isinstance(messages[0]["content"], str):
+                instruction = messages.pop(0)["content"] + "\n" + instruction
+            data["messages"] = [{"role": "system", "content": instruction}, *messages]
+            data["response_format"] = {"type": "json_object"}
+            thinking = thinking or thinking_enabled.get()
+            data["thinking"] = {"type": "enabled" if thinking else "disabled"}
+            if thinking:
+                data["reasoning_effort"] = "low"
+                data["max_tokens"] = max(data["max_tokens"], 768)
+            return
+        if self.settings.provider != "openai-compatible":
+            return
+        profile = self._resolved_profile()
+        self._apply_compatible_payload(data, profile["capabilities"], profile["limits"], thinking=thinking)
 
     def replay(self, source, captured, modalities, *, audit=False):
         """Replay captured prompt and image bytes through the configured and authorized adapter."""
@@ -559,99 +735,119 @@ class Reasoner:
             if profile and profile.directory:
                 data["cache_prompt"] = False
         budget = active_budget.get()
-        with stage("model_queue"):
-            if budget:
-                budget.check()
-                if not self._lock.acquire(timeout=budget.remaining()):
-                    raise QueryStopped("Query deadline expired waiting for the model.")
-            else:
-                self._lock.acquire()
-        started = perf_counter()
-        try:
-            for member in sources:
-                self.authorize(member, modalities)
-            with self._rate_lock:
-                remaining_cooldown = self._rate_until - monotonic()
-            if remaining_cooldown > 0:
-                raise RateLimited(remaining_cooldown)
-            options = {}
-            if budget:
-                budget.check()
-                remaining = min(self.settings.timeout, budget.remaining())
-                options["timeout"] = httpx.Timeout(remaining, connect=min(8, remaining))
-            elif opt_in:
-                remaining = min(self.settings.timeout, self.settings.query_seconds)
-                options["timeout"] = httpx.Timeout(remaining, connect=min(8, remaining))
-            try:
-                with stage("provider_" + kind):
-                    response = self._post(data, sources=sources, modalities=modalities, **options)
-                response.raise_for_status()
-            except httpx.HTTPStatusError as error:
-                if self.settings.cloud and error.response.status_code == 429:
-                    delay = retry_delay(error.response.headers.get("Retry-After"))
-                    with self._rate_lock:
-                        self._rate_until = max(self._rate_until, monotonic() + delay)
-                    raise RateLimited(delay) from None
-                if error.response.status_code in {408, 500, 502, 503, 504, 529}:
-                    raise TemporaryProviderError(
-                        f"Model provider temporarily unavailable (HTTP {error.response.status_code}).") from None
-                if self.settings.provider == "deepseek":
-                    raise ModelError(f"DeepSeek rejected inference (HTTP {error.response.status_code}). "
-                                     "Check the API key, account quota and request limits.") from None
-                raise ModelError(f"Model server rejected inference (HTTP {error.response.status_code}). "
-                                 "Check its model, context size and structured output settings.") from error
-            except httpx.TimeoutException as error:
+        attempts = 2 if self.settings.provider == "openai-compatible" else 1
+        for attempt in range(attempts):
+            with stage("model_queue"):
                 if budget:
-                    raise QueryStopped("Query deadline expired during model inference.") from None
-                if self.settings.provider == "deepseek":
-                    raise TemporaryProviderError("DeepSeek inference timed out.") from None
-                raise TemporaryProviderError("Model server could not be reached or timed out.") from error
-            except httpx.HTTPError as error:
-                if self.settings.provider == "deepseek":
-                    raise TemporaryProviderError("Could not connect to the DeepSeek API.") from None
-                raise TemporaryProviderError("Model server could not be reached or timed out.") from error
-        finally:
-            self._lock.release()
-        wall_ms = (perf_counter() - started) * 1000
-        reservation = getattr(response, "provider_request_id", None) if self.settings.cloud else None
-        with stage("structured_validation"):
-            from .provider_usage import mark_structured_outcome
-
-            def mark(outcome):
-                if reservation is not None:
-                    mark_structured_outcome(self.store, reservation, outcome)
-
+                    budget.check()
+                    if not self._lock.acquire(timeout=budget.remaining()):
+                        raise QueryStopped("Query deadline expired waiting for the model.")
+                else:
+                    self._lock.acquire()
+            started = perf_counter()
             try:
-                payload = response.json()
-                if not isinstance(payload, dict):
-                    raise TypeError("Provider response is not a JSON object.")
-                if profile:
-                    profile.record(data, packet, payload, wall_ms, kind, provider=self.settings.provider,
-                                   endpoint=self.settings.reasoner_url)
-                choices = payload.get("choices")
-                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-                    raise TypeError("Provider response has no structured choice.")
-                reply = choices[0]
-                if reply.get("finish_reason") == "length":
-                    raise StructuredOutputLimit("Model output reached the structured response token limit.")
-                message = reply.get("message")
-                content = message.get("content") if isinstance(message, dict) else None
-                if not isinstance(content, str):
-                    raise TypeError("Provider response has no text message content.")
-                if self.settings.provider == "deepseek" and not content.strip():
-                    raise InvalidModelOutput("DeepSeek returned an empty JSON response.")
-                result = structured_content(content)
-                if normalize is not None:
-                    result = normalize(result)
-                if field := invalid_field(result, schema):
-                    raise InvalidModelOutput(f"Model output failed the structured evidence contract at {field}.")
-            except StructuredOutputLimit:
-                mark("truncated")
-                raise
-            except InvalidModelOutput:
-                mark("invalid")
-                raise
-            except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
-                mark("invalid")
-                raise InvalidModelOutput("Model returned an unreadable structured result.") from error
-        return result
+                for member in sources:
+                    self.authorize(member, modalities)
+                with self._rate_lock:
+                    remaining_cooldown = self._rate_until - monotonic()
+                if remaining_cooldown > 0:
+                    raise RateLimited(remaining_cooldown)
+                options = {}
+                if budget:
+                    budget.check()
+                    remaining = min(self.settings.timeout, budget.remaining())
+                    options["timeout"] = httpx.Timeout(remaining, connect=min(8, remaining))
+                elif opt_in:
+                    remaining = min(self.settings.timeout, self.settings.query_seconds)
+                    options["timeout"] = httpx.Timeout(remaining, connect=min(8, remaining))
+                try:
+                    with stage("provider_" + kind):
+                        response = self._post(data, sources=sources, modalities=modalities, **options)
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as error:
+                    if self.settings.cloud and error.response.status_code == 429:
+                        delay = retry_delay(error.response.headers.get("Retry-After"))
+                        with self._rate_lock:
+                            self._rate_until = max(self._rate_until, monotonic() + delay)
+                        raise RateLimited(delay) from None
+                    if error.response.status_code in {408, 500, 502, 503, 504, 529}:
+                        raise TemporaryProviderError(
+                            f"Model provider temporarily unavailable (HTTP {error.response.status_code}).") from None
+                    if self.settings.provider == "deepseek":
+                        raise ModelError(f"DeepSeek rejected inference (HTTP {error.response.status_code}). "
+                                         "Check the API key, account quota and request limits.") from None
+                    raise ModelError(f"Model server rejected inference (HTTP {error.response.status_code}). "
+                                     "Check its model, context size and structured output settings.") from error
+                except httpx.TimeoutException as error:
+                    if budget:
+                        raise QueryStopped("Query deadline expired during model inference.") from None
+                    if self.settings.provider == "deepseek":
+                        raise TemporaryProviderError("DeepSeek inference timed out.") from None
+                    raise TemporaryProviderError("Model server could not be reached or timed out.") from error
+                except httpx.HTTPError as error:
+                    if self.settings.provider == "deepseek":
+                        raise TemporaryProviderError("Could not connect to the DeepSeek API.") from None
+                    raise TemporaryProviderError("Model server could not be reached or timed out.") from error
+            finally:
+                self._lock.release()
+            wall_ms = (perf_counter() - started) * 1000
+            reservation = getattr(response, "provider_request_id", None) if self.settings.cloud else None
+            with stage("structured_validation"):
+                from .provider_usage import mark_structured_outcome
+
+                def mark(outcome):
+                    if reservation is not None:
+                        mark_structured_outcome(self.store, reservation, outcome)
+
+                try:
+                    payload = response.json()
+                    if not isinstance(payload, dict):
+                        raise TypeError("Provider response is not a JSON object.")
+                    if profile:
+                        profile.record(data, packet, payload, wall_ms,
+                                       kind if attempt == 0 else kind + "_repair",
+                                       provider=self.settings.provider, endpoint=self.settings.reasoner_url)
+                    choices = payload.get("choices")
+                    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                        raise TypeError("Provider response has no structured choice.")
+                    reply = choices[0]
+                    if reply.get("finish_reason") == "length":
+                        raise StructuredOutputLimit("Model output reached the structured response token limit.")
+                    message = reply.get("message")
+                    content = message.get("content") if isinstance(message, dict) else None
+                    if not isinstance(content, str):
+                        raise TypeError("Provider response has no text message content.")
+                    if self.settings.provider == "deepseek" and not content.strip():
+                        raise InvalidModelOutput("DeepSeek returned an empty JSON response.")
+                    result = structured_content(content)
+                    if normalize is not None:
+                        result = normalize(result)
+                    if field := invalid_field(result, schema):
+                        raise InvalidModelOutput(f"Model output failed the structured evidence contract at {field}.")
+                    return result
+                except StructuredOutputLimit:
+                    mark("truncated")
+                    raise
+                except InvalidModelOutput:
+                    mark("invalid")
+                    if attempt + 1 < attempts:
+                        repaired = deepcopy(data)
+                        repaired["messages"].append({
+                            "role": "user",
+                            "content": "Return only one valid JSON object matching the required schema. "
+                                       "The previous response was not valid JSON or did not satisfy the schema."})
+                        data = repaired
+                        continue
+                    raise
+                except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+                    mark("invalid")
+                    if attempt + 1 < attempts:
+                        repaired = deepcopy(data)
+                        repaired["messages"].append({
+                            "role": "user",
+                            "content": "Return only one valid JSON object matching the required schema. "
+                                       "The previous response was invalid JSON."})
+                        data = repaired
+                        continue
+                    raise InvalidModelOutput("Model returned an unreadable structured result.") from error
+        raise InvalidModelOutput("Model returned an unreadable structured result.")

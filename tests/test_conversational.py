@@ -1119,3 +1119,262 @@ class ConversationalTests(unittest.TestCase):
         self.assertTrue(diagnostics["model_calls"])
         self.assertTrue(all({"elapsed_ms", "output_tokens", "finish_reason"} <= set(call)
                             for call in diagnostics["model_calls"]))
+
+    def _heavy_openai_engine(self, handler, limits=None, capabilities=None):
+        from dataclasses import replace
+        from backend import setup_profile
+        settings = replace(self.settings, provider="openai-compatible", reasoner_url="https://fixture.example/v1",
+                           reasoner_model="fixture-model", reasoner_version="structured-vision-v1", timeout=5)
+        engine = Engine(settings, encoder=Encoder())
+        self.addCleanup(engine.close)
+        profile_capabilities = {**setup_profile.DEFAULT_CAPABILITIES,
+                                "reasoning_fields": list(setup_profile.DEFAULT_CAPABILITIES["reasoning_fields"])}
+        if capabilities:
+            profile_capabilities.update(capabilities)
+        profile = {
+            "source": "managed", "provider": "openai-compatible", "endpoint": settings.reasoner_url,
+            "model": settings.reasoner_model, "version": settings.reasoner_version, "credential_id": "fixture",
+            "capabilities": profile_capabilities,
+            "limits": {**setup_profile.DEFAULT_LIMITS,
+                       "prices_per_million": {"input": 1.0, "cached_input": 0.25, "output": 2.0}},
+        }
+        if limits:
+            profile["limits"].update(limits)
+        with engine.store.connect() as db:
+            db.execute("""INSERT INTO application_setup(slot,provider_profile,verified_identity) VALUES(1,?,?)
+                          ON CONFLICT(slot) DO UPDATE SET provider_profile=excluded.provider_profile,
+                          verified_identity=excluded.verified_identity""",
+                       (encode(profile), setup_profile.identity(settings)))
+        engine.store.set_workspace_cloud_consent(settings, {"context", "frames", "transcripts"})
+        engine.reasoner.close()
+        engine.reasoner._client = httpx.Client(transport=httpx.MockTransport(handler))
+        return engine, settings
+
+    def _seed_heavy_sources(self):
+        with self.store.connect() as db:
+            frames = {sid: list(db.execute(
+                "SELECT id,time FROM frame WHERE source=? ORDER BY time,id LIMIT 3", (sid,)))
+                for sid in ("first", "second")}
+        for sid in ("first", "second"):
+            refs = []
+            for index in range(4):
+                frame = frames[sid][index % len(frames[sid])]
+                obs_id = f"heavy-{sid}-{index}"
+                start, end = index * 300 * US, index * 300 * US + 120 * US
+                evidence = [dict(id=frame["id"], kind="frame", time=frame["time"],
+                                 start=frame["time"], end=frame["time"] + US)]
+                body = dict(environment="", visible_entities=[],
+                            activities=[f"{sid} activity {index}"],
+                            events=[f"{sid} event {index} with extended detail about the sequence"],
+                            state_changes=[], progression="", uncertainty="", evidence=evidence)
+                with self.store.connect() as db:
+                    db.execute("""INSERT OR REPLACE INTO observation(id,source,start,end,body,model,context_key)
+                                  VALUES (?,?,?,?,?,'fixture','active')""",
+                               (obs_id, sid, start, end, encode(body)))
+                refs.append(dict(id=obs_id, kind="visual", start=start, end=end))
+            episodes = []
+            for episode_index in range(2):
+                subset = refs[episode_index * 2:episode_index * 2 + 2]
+                def claim(text, subset):
+                    return dict(text=text, references=subset)
+                episodes.append(dict(
+                    start=episode_index * 1000 * US, end=(episode_index + 1) * 1000 * US,
+                    title=f"{sid} episode {episode_index}",
+                    activity=claim(f"{sid} opening activity details for episode {episode_index} "
+                                   + "activity detail " * 12, subset),
+                    events=claim(f"{sid} event sequence for episode {episode_index} "
+                                 + "event detail " * 12, subset),
+                    outcomes=claim(f"{sid} outcome for episode {episode_index} "
+                                   + "outcome detail " * 12, subset),
+                    discussion=claim(f"{sid} discussion for episode {episode_index} "
+                                     + "discussion detail " * 12, subset),
+                    objectives=claim(f"{sid} objective for episode {episode_index} "
+                                     + "objective detail " * 12, subset),
+                    uncertainty=""))
+            self.store.save_multimodal(self.store.source(sid), dict(
+                complete=True, overview=f"{sid} fused overview " + "overview detail " * 80,
+                episodes=episodes, uncertainty="", questions=[], total=2, pending=0, failures=[]))
+            chapters = []
+            for index in range(5):
+                frame = frames[sid][index % len(frames[sid])]
+                chapters.append(dict(
+                    title=f"{sid} chapter {index}",
+                    description=f"{sid} chapter description {index} " + "chapter detail " * 15,
+                    start=index * 300 * US, end=(index + 1) * 300 * US,
+                    highlights=[dict(id=f"{sid}-ch-{index}", start=index * 300 * US,
+                                     end=(index + 1) * 300 * US,
+                                     description=f"{sid} highlight {index}",
+                                     evidence=[dict(id=frame["id"], kind="frame", time=frame["time"])])]))
+            self.store.save_overview(sid, self.store.source(sid)["context_version"], dict(
+                title=f"{sid} overview", overview=f"{sid} visual overview " + "visual context " * 70,
+                activities=[f"{sid} activity summary {index} " + "detail " * 10 for index in range(4)],
+                chapters=chapters, uncertainties=[f"{sid} uncertainty {index}" for index in range(2)]))
+
+    def _heavy_openai_provider(self, requests, *, fail_sub=False):
+        def handler(request):
+            data = json.loads(request.content)
+            last = data["messages"][-1]["content"]
+            prompt = last[0]["text"] if isinstance(last, list) else last
+            if "Summarize one recording from the supplied bounded digest and indexed evidence." in prompt:
+                if fail_sub:
+                    return httpx.Response(500, json={"error": {"message": "Synthetic sub-synthesis failure"}})
+                requests.append(("heavy_recording_summary", data))
+                evidence = json.loads(prompt.rsplit(" Evidence: ", 1)[1])
+                alias = next(iter(evidence)) if evidence else "R1"
+                answer = {
+                    "summary": "Both indexed activities and events are summarized from the bounded digest for this recording.",
+                    "highlights": [{"text": "The recording shows the indexed activity described in the evidence.",
+                                    "refs": [alias]}],
+                    "uncertainty": "Bounded digest.",
+                }
+            elif "Independently check draft claims" in prompt:
+                requests.append(("conversation_claim_review", data))
+                draft = json.loads(prompt.split("Draft: ", 1)[1].rsplit(" Evidence: ", 1)[0])
+                answer = {"verdicts": [{"claim": int(index), "status": "supported"} for index in draft]}
+            elif " Evidence: " in prompt:
+                requests.append(("conversation_answer", data))
+                packet = json.loads(prompt.rsplit(" Evidence: ", 1)[1])
+                aliases = list(packet)
+                refs = [aliases[0], aliases[-1]] if len(aliases) > 1 else aliases
+                answer = {
+                    "claims": [{"type": "fact",
+                                "text": "The recording digests show distinct activities and events across the two sessions.",
+                                "refs": refs}],
+                    "uncertainty": "", "more": [],
+                }
+            else:
+                requests.append(("other", data))
+                response = self.provider(request)
+                return response
+            return httpx.Response(200, json={
+                "model": "fixture-model-reported",
+                "usage": {"prompt_tokens": 120, "completion_tokens": 30},
+                "choices": [{"finish_reason": "stop", "message": {"content": encode(answer)}}]})
+        return handler
+
+    def test_heavy_project_synthesis_two_stage_progress_budget_and_cost(self):
+        from backend.telemetry import observe_progress
+        self._seed_heavy_sources()
+        requests, phases = [], []
+        engine, settings = self._heavy_openai_engine(
+            self._heavy_openai_provider(requests),
+            limits={"context_window": 4096, "max_output_tokens": 1024})
+        with engine.store.connect() as db:
+            for latency in (1200, 2400):
+                db.execute("""INSERT INTO provider_request(day,provider,model,reserved,frames,status,latency_ms)
+                              VALUES ('2026-12-18',?,?,100,0,'ok',?)""",
+                           (settings.provider, settings.reasoner_model, latency))
+        query = "Compare what happens across both recordings and explain how the two sessions differ."
+        with observe_progress(phases.append):
+            result = converse(engine, self.project, None, query, True, True, Event(), persist=False)
+        self.assertEqual(result["mode"], "openai-compatible", result.get("failures"))
+        self.assertEqual(result["diagnostics"]["route"], "heavy_synthesis")
+        self.assertEqual(result["diagnostics"]["route_family"], "heavy_synthesis")
+        heavy = result["heavy_synthesis"]
+        self.assertEqual(heavy["mode"], "two_stage")
+        self.assertTrue(heavy["two_stage"])
+        self.assertEqual(heavy["effective_context_bytes"], result["diagnostics"]["context_budget"]["effective_bytes"])
+        self.assertEqual(len(heavy["recordings"]), 2)
+        self.assertTrue(all(entry["synthesis"] == "provider" for entry in heavy["recordings"]))
+        self.assertGreater(heavy["combined_digest_bytes"], heavy["effective_context_bytes"])
+        self.assertIn("heavy_synthesis", phases)
+        self.assertEqual(result["diagnostics"]["review"]["outcome"], "completed")
+        kinds = [kind for kind, _ in requests]
+        self.assertEqual(kinds.count("heavy_recording_summary"), 2)
+        self.assertEqual(kinds.count("conversation_answer"), 1)
+        self.assertEqual(kinds.count("conversation_claim_review"), 1)
+        sub_call = next(data for kind, data in requests if kind == "heavy_recording_summary")
+        self.assertEqual(sub_call["response_format"]["type"], "json_schema")
+        sub_prompt = sub_call["messages"][-1]["content"]
+        sub_prompt = sub_prompt[0]["text"] if isinstance(sub_prompt, list) else sub_prompt
+        self.assertLessEqual(len(sub_prompt.encode("utf-8")), 6808)
+        answer_call = next(data for kind, data in requests if kind == "conversation_answer")
+        self.assertLessEqual(answer_call["max_tokens"], 1024)
+        self.assertEqual(answer_call["response_format"]["type"], "json_schema")
+        frame_ids = set()
+        with self.store.connect() as db:
+            frame_ids = {row["id"] for row in db.execute("SELECT id FROM frame")}
+        cited_ids = {ref["id"] for row in result["findings"] for ref in row["evidence"]}
+        self.assertTrue(cited_ids)
+        self.assertTrue(cited_ids <= frame_ids)
+        self.assertFalse(any("heavy-highlight" in str(row.get("id")) and not row.get("evidence")
+                             for row in result["findings"]))
+        stages = result["diagnostics"]["budget"]["stages"]
+        self.assertEqual(stages["p95_source"], "ledger")
+        self.assertEqual(stages["measured_p95_seconds"], 2.4)
+        self.assertLessEqual(stages["planning_seconds"] + stages["synthesis_seconds"]
+                             + stages["review_seconds"], 32.0 + 1e-6)
+        self.assertIn("limited_by", result["diagnostics"]["context_budget"])
+        self.assertEqual(result["diagnostics"]["context_budget"]["limited_by"], "token_budget")
+        execution = result["execution"]
+        self.assertEqual(execution["mode"], "hybrid")
+        self.assertGreater(execution["estimated_usd"], 0)
+
+    def test_heavy_project_synthesis_uses_deterministic_fallback(self):
+        self._seed_heavy_sources()
+        requests = []
+        engine, settings = self._heavy_openai_engine(
+            self._heavy_openai_provider(requests, fail_sub=True),
+            limits={"context_window": 4096, "max_output_tokens": 1024})
+        query = "Compare what happens across both recordings and explain how the two sessions differ."
+        result = converse(engine, self.project, None, query, True, True, Event(), persist=False)
+        self.assertEqual(result["mode"], "openai-compatible", result.get("failures"))
+        heavy = result["heavy_synthesis"]
+        self.assertEqual(heavy["mode"], "two_stage")
+        self.assertTrue(heavy["recordings"])
+        self.assertTrue(all(entry["synthesis"] == "deterministic" for entry in heavy["recordings"]))
+        self.assertTrue(all(entry["rows"] > 0 for entry in heavy["recordings"]))
+        self.assertTrue(all(entry.get("fallback_reason") == "http_500" for entry in heavy["recordings"]))
+        self.assertEqual(result["diagnostics"]["route"], "heavy_synthesis")
+        self.assertEqual(result["diagnostics"]["review"]["outcome"], "completed")
+        self.assertEqual([kind for kind, _ in requests].count("heavy_recording_summary"), 0)
+        self.assertEqual([kind for kind, _ in requests].count("conversation_answer"), 1)
+        self.assertTrue(result["findings"])
+        self.assertTrue(all(row["evidence"] for row in result["findings"]))
+
+    def test_openai_json_object_reasoning_profile_request_adaptation(self):
+        requests = []
+
+        def handler(request):
+            data = json.loads(request.content)
+            requests.append(data)
+            last = data["messages"][-1]["content"]
+            prompt = last[0]["text"] if isinstance(last, list) else last
+            if "Independently check draft claims" in prompt:
+                draft = json.loads(prompt.split("Draft: ", 1)[1].rsplit(" Evidence: ", 1)[0])
+                answer = {"verdicts": [{"claim": int(index), "status": "supported"} for index in draft]}
+            elif " Evidence: " in prompt:
+                packet = json.loads(prompt.rsplit(" Evidence: ", 1)[1])
+                alias = next(iter(packet))
+                text = packet[alias].get("text") or packet[alias].get("answer", "")
+                answer = {"claims": [{"type": "fact", "text": str(text), "refs": [alias]}],
+                          "uncertainty": "", "more": []}
+            else:
+                return self.provider(request)
+            return httpx.Response(200, json={
+                "model": "fixture-model-reported",
+                "usage": {"prompt_tokens": 80, "completion_tokens": 20},
+                "choices": [{"finish_reason": "stop", "message": {"content": encode(answer)}}]})
+
+        engine, settings = self._heavy_openai_engine(
+            handler, limits={"context_window": 8192, "max_output_tokens": 512},
+            capabilities={"structured_output": "json_object", "temperature": False,
+                          "output_token_parameter": "max_completion_tokens",
+                          "reasoning_fields": ["thinking"]})
+        result = converse(engine, self.project, ["first"], "What did they say about treasure maps?",
+                          True, True, Event(), persist=False)
+        self.assertEqual(result["mode"], "openai-compatible", result.get("failures"))
+        adapted = [data for data in requests
+                   if isinstance(data["messages"][0].get("content"), str)
+                   and "JSON schema: " in data["messages"][0]["content"]]
+        self.assertTrue(adapted)
+        for data in adapted:
+            self.assertEqual(data["response_format"], {"type": "json_object"})
+            self.assertNotIn("temperature", data)
+            self.assertNotIn("max_tokens", data)
+            self.assertIn("max_completion_tokens", data)
+            self.assertLessEqual(data["max_completion_tokens"], 512)
+            self.assertEqual(data["thinking"], {"type": "disabled"})
+            self.assertIn("Example JSON shape", data["messages"][0]["content"])
+        self.assertTrue(result["findings"])
+        self.assertTrue(all(row["evidence"] for row in result["findings"]))

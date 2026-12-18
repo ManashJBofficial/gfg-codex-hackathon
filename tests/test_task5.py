@@ -1516,3 +1516,52 @@ class Task5Tests(unittest.TestCase):
 
             asyncio.run(asyncio.wait_for(smoke(), timeout=28))
             self.assertEqual(snapshot(), prior)
+
+    def test_setup_advanced_fields_and_openai_provider_cost_visibility(self):
+        from backend import credential_vault, provider_usage
+        settings = replace(self.settings("openai-cost"), provider="openai-compatible",
+                           reasoner_url="https://fixture.example/v1", reasoner_model="fixture-model",
+                           reasoner_version="structured-vision-v1", timeout=5)
+        origin = {"Origin": "http://127.0.0.1"}
+        root = "/api/system/setup"
+        body = {"source": "managed", "provider": "openai-compatible",
+                "endpoint": "https://fixture.example/v1", "model": "fixture-model",
+                "api_key": "synthetic-fixture-key", "context_window": 32768, "max_output_tokens": 2048,
+                "prices_per_million": {"input": 2.0, "cached_input": 0.5, "output": 4.0}}
+        with TemporaryDirectory(dir=DATA_ROOT) as credential_dir, \
+                patch.object(credential_vault, "credential_path",
+                             lambda identifier: Path(credential_dir) / (identifier + ".dpapi")), \
+                self.dashboard(settings) as (engine, client):
+            saved = client.put(root + "/provider", json=body, headers=origin)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            provider = saved.json()["provider"]
+            self.assertEqual(provider["capabilities"]["structured_output"], "json_schema")
+            self.assertTrue(provider["capabilities"]["vision"])
+            self.assertEqual(provider["limits"]["context_window"], 32768)
+            self.assertEqual(provider["limits"]["max_output_tokens"], 2048)
+            self.assertEqual(provider["limits"]["prices_per_million"],
+                             {"input": 2.0, "cached_input": 0.5, "output": 4.0})
+            nested = {key: value for key, value in body.items()
+                      if key not in {"api_key", "context_window", "max_output_tokens", "prices_per_million"}}
+            nested["limits"] = {"context_window": 16384, "max_output_tokens": 1024,
+                                "prices_per_million": {"input": 1.0, "cached_input": 0.25, "output": 2.0}}
+            updated = client.put(root + "/provider", json=nested, headers=origin)
+            self.assertEqual(updated.status_code, 200, updated.text)
+            limits = updated.json()["provider"]["limits"]
+            self.assertEqual((limits["context_window"], limits["max_output_tokens"]), (16384, 1024))
+            self.assertEqual(limits["prices_per_million"],
+                             {"input": 1.0, "cached_input": 0.25, "output": 2.0})
+            day = provider_usage.utc_day()
+            with engine.store.connect() as db:
+                db.execute("""INSERT INTO provider_request(day,provider,model,reserved,frames,status,
+                    input_tokens,output_tokens,cache_input_tokens) VALUES (?,?,?,?,?,?,?,?,?)""",
+                           (day, "openai-compatible", "fixture-model", 100, 0, "ok",
+                            1_000_000, 500_000, 200_000))
+            usage = client.get("/api/system/provider-usage").json()
+            self.assertEqual(usage["attempts"], 1)
+            self.assertEqual(usage["provider_cost"]["reported_usage_estimate_usd"], 1.85)
+            self.assertEqual(usage["provider_cost"]["model"], "fixture-model")
+            self.assertEqual(usage["provider_cost"]["basis"], "provider_profile_prices")
+            self.assertEqual(usage["estimated_cost"], usage["provider_cost"])
+            self.assertEqual(usage["deepseek_flash_cost"]["reported_usage_estimate_usd"], 0.0)
+            self.assertEqual(usage["deepseek_flash_cost"]["model"], "deepseek-flash")

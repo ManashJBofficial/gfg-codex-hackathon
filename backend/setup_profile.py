@@ -8,6 +8,123 @@ from uuid import uuid4
 from . import credential_vault as vault
 from .config import ConfigurationError, DEEPSEEK_MODEL, DEEPSEEK_URL, DEEPSEEK_VERSION, encode, key
 
+DEEPSEEK_CAPABILITIES = {
+    "structured_output": "json_object",
+    "vision": True,
+    "output_token_parameter": "max_tokens",
+    "temperature": True,
+    "reasoning_fields": ["thinking"],
+}
+DEEPSEEK_LIMITS = {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "prices_per_million": {"input": 0.30, "cached_input": 0.006, "output": 1.20},
+}
+DEFAULT_CAPABILITIES = {
+    "structured_output": "json_schema",
+    "vision": True,
+    "output_token_parameter": "max_tokens",
+    "temperature": True,
+    "reasoning_fields": [],
+}
+DEFAULT_LIMITS = {
+    "context_window": 65536,
+    "max_output_tokens": 4096,
+    "prices_per_million": {"input": None, "cached_input": None, "output": None},
+}
+PRICE_KEYS = ("input", "cached_input", "output")
+
+
+def normalized_capabilities(value):
+    capabilities = dict(DEFAULT_CAPABILITIES)
+    if isinstance(value, dict):
+        mode = value.get("structured_output")
+        if mode in {"json_schema", "json_object", "unsupported"}:
+            capabilities["structured_output"] = mode
+        if isinstance(value.get("vision"), bool):
+            capabilities["vision"] = value["vision"]
+        parameter = value.get("output_token_parameter")
+        if parameter in {"max_tokens", "max_completion_tokens"}:
+            capabilities["output_token_parameter"] = parameter
+        if isinstance(value.get("temperature"), bool):
+            capabilities["temperature"] = value["temperature"]
+        fields = value.get("reasoning_fields")
+        if isinstance(fields, list):
+            capabilities["reasoning_fields"] = [item for item in fields
+                                                if item in {"thinking", "reasoning_effort"}]
+    return capabilities
+
+
+def normalized_prices(value):
+    prices = {"input": None, "cached_input": None, "output": None}
+    if isinstance(value, dict):
+        for name in PRICE_KEYS:
+            amount = value.get(name)
+            if isinstance(amount, (int, float)) and not isinstance(amount, bool) and amount >= 0:
+                prices[name] = float(amount)
+    return prices
+
+
+def normalized_limits(value, defaults=None):
+    base = defaults or DEFAULT_LIMITS
+    limits = {
+        "context_window": base["context_window"],
+        "max_output_tokens": base["max_output_tokens"],
+        "prices_per_million": dict(base["prices_per_million"]),
+    }
+    if isinstance(value, dict):
+        for name, upper in (("context_window", 10_000_000), ("max_output_tokens", 1_000_000)):
+            amount = value.get(name)
+            if type(amount) is int and 1 <= amount <= upper:
+                limits[name] = amount
+        limits["prices_per_million"] = normalized_prices(value.get("prices_per_million")) \
+            if isinstance(value.get("prices_per_million"), dict) else limits["prices_per_million"]
+    return limits
+
+
+def fixed_profile(provider):
+    if provider == "deepseek":
+        return {"capabilities": {**DEEPSEEK_CAPABILITIES,
+                                 "reasoning_fields": list(DEEPSEEK_CAPABILITIES["reasoning_fields"])},
+                "limits": {**DEEPSEEK_LIMITS,
+                           "prices_per_million": dict(DEEPSEEK_LIMITS["prices_per_million"])}}
+    return {"capabilities": {**DEFAULT_CAPABILITIES,
+                             "reasoning_fields": list(DEFAULT_CAPABILITIES["reasoning_fields"])},
+            "limits": {**DEFAULT_LIMITS, "prices_per_million": dict(DEFAULT_LIMITS["prices_per_million"])}}
+
+
+def resolved_profile(profile, settings):
+    stored = profile if isinstance(profile, dict) else {}
+    model = getattr(settings, "reasoner_model", "")
+    if settings.provider == "deepseek":
+        fixed = fixed_profile("deepseek")
+        return dict(provider="deepseek", model=model, **fixed)
+    if settings.provider != "openai-compatible":
+        return dict(provider=settings.provider, model=model, capabilities={}, limits={})
+    endpoint = getattr(settings, "reasoner_url", "").rstrip("/")
+    same = stored.get("provider") == settings.provider and stored.get("endpoint") == endpoint \
+        and stored.get("model") == model
+    source = stored if same else {}
+    capabilities = normalized_capabilities(source.get("capabilities"))
+    limits = normalized_limits(source.get("limits"))
+    return dict(provider=settings.provider, model=model,
+                capabilities=capabilities, limits=limits)
+
+
+def profile_for_store(store, settings):
+    try:
+        return resolved_profile(profile_metadata(read(store)), settings)
+    except Exception:
+        return resolved_profile({}, settings)
+
+
+def profile_limits(profile):
+    return profile["limits"]
+
+
+def profile_prices(profile):
+    return profile["limits"].get("prices_per_million", {})
+
 
 def row_for(db):
     row = db.execute("SELECT * FROM application_setup WHERE slot=1").fetchone()
@@ -80,6 +197,52 @@ def validate_endpoint(endpoint):
         raise ConfigurationError("Use a public HTTPS provider base URL without credentials, queries or fragments.") from None
 
 
+def _prices_value(prices):
+    if isinstance(prices, dict):
+        return prices
+    if prices is None:
+        return {}
+    return {name: getattr(prices, name, None) for name in PRICE_KEYS}
+
+
+def apply_advanced_limits(limits, body):
+    if not isinstance(limits, dict):
+        limits = normalized_limits(None)
+    for name, upper, low in (("context_window", 10_000_000, 1024), ("max_output_tokens", 1_000_000, 1)):
+        value = getattr(body, name, None)
+        if type(value) is int:
+            if not low <= value <= upper:
+                raise ConfigurationError(f"Set {name} between {low} and {upper}.")
+            limits[name] = value
+    nested = getattr(body, "limits", None)
+    if nested is not None:
+        for name, upper, low in (("context_window", 10_000_000, 1024), ("max_output_tokens", 1_000_000, 1)):
+            value = nested.get(name) if isinstance(nested, dict) else getattr(nested, name, None)
+            if type(value) is int:
+                if not low <= value <= upper:
+                    raise ConfigurationError(f"Set {name} between {low} and {upper}.")
+                limits[name] = value
+    provided = getattr(body, "prices_per_million", None)
+    if provided is None:
+        provided = getattr(body, "prices", None)
+    if provided is None and nested is not None:
+        provided = nested.get("prices_per_million") if isinstance(nested, dict) \
+            else getattr(nested, "prices_per_million", None)
+    if provided is not None:
+        values = _prices_value(provided)
+        prices = limits.setdefault("prices_per_million", {"input": None, "cached_input": None, "output": None})
+        for name in PRICE_KEYS:
+            if name in values:
+                amount = values.get(name)
+                if amount is None:
+                    prices[name] = None
+                elif isinstance(amount, (int, float)) and not isinstance(amount, bool) and 0 <= amount <= 10000:
+                    prices[name] = float(amount)
+                else:
+                    raise ConfigurationError("Set prices per million tokens to non-negative numbers.")
+    return limits
+
+
 def prepare_profile(old, body):
     fresh_id = None
     if body.source == "managed":
@@ -96,11 +259,35 @@ def prepare_profile(old, body):
                                  or old.get("provider") != body.provider):
             raise ConfigurationError("Enter the credential for this provider endpoint.")
         fresh_id = uuid4().hex if body.api_key else None
+        same = old.get("provider") == body.provider and old.get("endpoint") == endpoint and old.get("model") == model
+        if body.provider == "deepseek":
+            fixed = fixed_profile("deepseek")
+            capabilities, limits = fixed["capabilities"], fixed["limits"]
+        else:
+            capabilities = normalized_capabilities(old.get("capabilities")) if same else normalized_capabilities(None)
+            limits = normalized_limits(old.get("limits")) if same else normalized_limits(None)
+            limits["prices_per_million"] = dict(limits.get("prices_per_million") or {})
+            limits = apply_advanced_limits(limits, body)
         profile = dict(source=body.source, provider=body.provider, endpoint=endpoint, model=model,
                        version=DEEPSEEK_VERSION if body.provider == "deepseek" else "structured-vision-v1",
-                       credential_id=fresh_id or old["credential_id"])
+                       credential_id=fresh_id or old["credential_id"],
+                       capabilities=capabilities, limits=limits)
     else:
         profile = {"source": body.source}
+        if body.source == "environment":
+            same = old.get("source") == "environment" and old.get("provider") == getattr(body, "provider", None) \
+                and old.get("endpoint") == (getattr(body, "endpoint", None) or "").strip().rstrip("/") \
+                and old.get("model") == (getattr(body, "model", None) or "").strip()
+            limits = normalized_limits(old.get("limits")) if same and old.get("limits") else normalized_limits(None)
+            limits["prices_per_million"] = dict(limits.get("prices_per_million") or {})
+            try:
+                limits = apply_advanced_limits(limits, body)
+            except ConfigurationError:
+                raise
+            profile.update(provider=getattr(body, "provider", None), endpoint=(getattr(body, "endpoint", None) or "").strip().rstrip("/"),
+                           model=(getattr(body, "model", None) or "").strip(),
+                           capabilities=normalized_capabilities(old.get("capabilities")) if same else normalized_capabilities(None),
+                           limits=limits)
     secret = body.api_key.get_secret_value().strip() if fresh_id else None
     return profile, secret
 
@@ -154,15 +341,30 @@ def connect_profile(engine, environment, body, approve_paid):
             raise ConfigurationError("Approve one potentially billed synthetic compatibility check to connect this model.")
         probe = Reasoner(candidate, engine.store)
         try:
-            probe.setup_probe(True)
+            result = probe.setup_probe(True)
         finally:
             probe.close()
+        if profile.get("provider") != "deepseek" and isinstance(result.get("capabilities"), dict):
+            profile["capabilities"] = normalized_capabilities(result["capabilities"])
     write_profile(engine, old, profile, secret, connection=candidate)
     apply_profile(engine, environment)
 
 
 def apply_profile(engine, environment):
     engine.providers.replace(startup_settings(environment, read(engine.store)), engine.store)
+
+
+def store_capabilities(store, capabilities):
+    if not isinstance(capabilities, dict):
+        return
+    with store.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = row_for(db)
+        profile = profile_metadata(row)
+        if not profile or profile.get("source") == "local" or profile.get("provider") == "deepseek":
+            return
+        profile["capabilities"] = normalized_capabilities(capabilities)
+        db.execute("UPDATE application_setup SET provider_profile=? WHERE slot=1", (encode(profile),))
 
 
 def mark_verified(store, record, candidate):

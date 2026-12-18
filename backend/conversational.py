@@ -42,6 +42,9 @@ from .temporal_reasoning import (_explicit_speech_only, anchor_label, asks_both,
 from .reasoner import BudgetExhausted, InvalidModelOutput, ModelError, ProviderAccountUnavailable, RateLimited, array_of, choice, conforms, object_schema, short_text
 from .reasoner_errors import QueryStopped
 from .telemetry import Profile, answer_execution, progress, stage
+from .provider_budget import HARD_CAP_SECONDS, context_budget, stage_budgets
+from .heavy_synthesis import (SUB_SCHEMA, build_recording_digests, combine_digest_rows, deterministic_rows,
+                              rows_from_sub_synthesis, sub_synthesis_prompt)
 
 
 TOOLS = ("temporal", "search", "speech", "overview", "progression", "relationships", "discovery")
@@ -895,6 +898,7 @@ def review_events(engine, sources, rows, query, speech, temporal, desired, invok
     if not candidates:
         return [], 0
     packet, lanes = {}, {}
+    event_packet_limit = context_budget(engine.store, engine.settings)["effective_bytes"]
     for index, event in enumerate(candidates, 1):
         if not budget.remaining():
             break
@@ -919,7 +923,7 @@ def review_events(engine, sources, rows, query, speech, temporal, desired, invok
         candidate_packet = {name: dict(phase=row["sequence_phase"], start=row["start"], end=row["end"],
                                     text=row["answer"][:400], provenance=sorted({ref["kind"] for ref in row["evidence"]}))
                          for name, row in lane.items()}
-        if len(encode(packet | {alias: candidate_packet}).encode("utf-8")) + 2400 > engine.settings.conversation_context_bytes:
+        if len(encode(packet | {alias: candidate_packet}).encode("utf-8")) + 2400 > event_packet_limit:
             continue
         lanes[alias] = event, lane
         packet[alias] = candidate_packet
@@ -2021,6 +2025,28 @@ def targeted_neighbors(store, sources, rows, query, speech, budget):
     return additions
 
 
+def context_omission_notice(metrics):
+    if not isinstance(metrics, dict):
+        return ""
+    omitted_rows = metrics.get("omitted_rows", 0) or 0
+    omitted_episodes = metrics.get("omitted_episodes", 0) or 0
+    omitted_relationships = max(0, (metrics.get("available_relationships", 0) or 0)
+                                - (metrics.get("included_relationships", 0) or 0))
+    shortened = bool(metrics.get("summaries_shortened"))
+    if not (omitted_rows or omitted_episodes or omitted_relationships or shortened):
+        return ""
+    parts = []
+    if omitted_rows:
+        parts.append(f"{omitted_rows} evidence rows omitted")
+    if omitted_episodes:
+        parts.append(f"{omitted_episodes} episodes omitted")
+    if omitted_relationships:
+        parts.append(f"{omitted_relationships} relationships omitted")
+    if shortened:
+        parts.append("overviews shortened")
+    return "The context budget compacted the evidence for this model (" + ", ".join(parts) + ")."
+
+
 def answer_limits(compact, editorial, query="", recordings=1):
     if compact and re.search(r"\b(?:short|brief|concise|quick)\s+(?:guide|overview|summary|recap)\b", query, re.I):
         return 4, 620
@@ -2702,10 +2728,12 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 previous_observer(stage, rows)
 
     started = perf_counter()
-    budget_seconds = engine.settings.query_seconds
+    budget_seconds = min(int(HARD_CAP_SECONDS), max(3, int(engine.settings.query_seconds)))
     if longer_budget:
-        budget_seconds = min(LONGER_BUDGET_SECONDS, max(budget_seconds, LONGER_BUDGET_SECONDS))
+        budget_seconds = max(budget_seconds, LONGER_BUDGET_SECONDS)
     budget = Budget(started + budget_seconds, cancelled)
+    context_budget_meta = context_budget(engine.store, engine.settings)
+    effective_context_bytes = context_budget_meta["effective_bytes"]
     # Parse an explicit cut length, but do not let it choose the retrieval operation
     # before temporal, comparison and sequence intent has been resolved.
     parsed_clip = parse_clip_duration(query)
@@ -2836,7 +2864,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                         continue
                     frame_sources.append(sid)
         cache_key = key(KNOWLEDGE_VERSION, "workspace-answers-structured-retrieval-v9", query, focus, speech_requested, speech, ids, version,
-                        engine.settings.conversation_context_bytes,
+                        effective_context_bytes,
                         [(sid, s["fingerprint"], s["context_version"]) for sid, s in sources.items()],
                         engine.settings.model_scope if available else "local", engine.settings.query_thinking,
                         *(("recording-analysis-v2", frame_sources) if analysis or whole_requested else ()),
@@ -2857,27 +2885,56 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                                         notice=" ".join(dict.fromkeys(filter(None, (value.get("notice"), notice)))),
                                         attempts=0, failures=failures,
                                         execution=answer_execution(engine.settings, cloud_requested,
-                                                                   value.get("mode"), [], failures) | {"reused": True},
+                                                                   value.get("mode"), [], failures,
+                                                                   store=engine.store) | {"reused": True},
                                         elapsed_seconds=round(perf_counter()-started, 3), provider_usage=Profile().metrics())
 
         review_started = False
         review_state = {"attempted": False, "outcome": "not_needed", "skipped": None}
         answer_reserve_seconds = 0.0
         answer_remaining_seconds = None
+        stage_state = {"budgets": None, "planning_deadline": None, "synthesis_deadline": None,
+                       "review_deadline": None, "heavy": False, "planning_called": False,
+                       "planning_used_seconds": 0.0}
         editorial_repair_started = False
         synthesis_packets = []
 
+        def synthesis_budget_limit():
+            budgets = stage_state.get("budgets") or {}
+            limit = budgets.get("synthesis_seconds")
+            if not limit:
+                return None
+            allocated = budgets.get("planning_seconds", 0.0) or 0.0
+            used = stage_state.get("planning_used_seconds", 0.0) or 0.0
+            return limit + max(0.0, allocated - used)
+
         def invoke(prompt, schema, tokens, kind):
             nonlocal attempts, review_started, answer_reserve_seconds, answer_remaining_seconds
-            if any(part in kind for part in ("review", "verification")):
+            review_kind = (kind in {"conversation_claim_review", "event_context_review",
+                                    "editorial_containment_review", "editorial_containment_repair"}
+                           or any(part in kind for part in ("review", "verification")))
+            plan_only = kind in {"conversation_plan", "predicate_requirements"}
+            if review_kind:
                 progress("review")
             elif kind == "conversation_answer":
-                progress("answer")
+                progress("heavy_synthesis" if stage_state.get("heavy") else "answer")
+            elif kind in {"heavy_recording_summary", "heavy_merge"}:
+                progress("heavy_synthesis")
             if evaluation_trace is not None:
                 evaluation_trace["provider_prompts"].append({"kind": kind, "text": prompt})
-            # Leave local retrieval time even when the remote planner is slow.
-            plan_only = kind in {"conversation_plan", "predicate_requirements"}
-            call_budget = (Budget(perf_counter() + min(5, budget.remaining()/2), cancelled) if plan_only else budget)
+            budgets = stage_state.get("budgets") or {}
+            call_budget = budget
+            if plan_only:
+                stage_state["planning_called"] = True
+                until = perf_counter() + min(5, budget.remaining()/2)
+                planning_limit = budgets.get("planning_seconds")
+                if planning_limit:
+                    planning_until = stage_state.get("planning_deadline")
+                    if planning_until is None:
+                        planning_until = min(budget.until, perf_counter() + planning_limit)
+                        stage_state["planning_deadline"] = planning_until
+                    until = min(until, planning_until)
+                call_budget = Budget(min(budget.until, until), cancelled)
             if kind == "conversation_claim_review" and not review_started:
                 if answer_reserve_seconds and budget.remaining() < answer_reserve_seconds:
                     review_state["skipped"] = "answer_left_less_than_reserve"
@@ -2885,10 +2942,34 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     raise QueryStopped(
                         f"Answer synthesis left {budget.remaining():.3f}s, below the reserved "
                         f"{answer_reserve_seconds:.3f}s needed for claim review.")
+            if review_kind and not plan_only:
+                review_limit = budgets.get("review_seconds")
+                if review_limit:
+                    review_until = stage_state.get("review_deadline")
+                    if review_until is None:
+                        review_until = min(budget.until, perf_counter() + review_limit)
+                        stage_state["review_deadline"] = review_until
+                    call_budget = Budget(min(call_budget.until, review_until), cancelled)
             if kind == "conversation_answer" and not review_started:
-                reserve = min(4, budget.remaining()/3)
+                reserve = min(budgets.get("review_seconds", 4.0), budget.remaining()/3)
                 answer_reserve_seconds = reserve
-                call_budget = Budget(budget.until-reserve, cancelled)
+                until = budget.until - reserve
+                synthesis_limit = synthesis_budget_limit()
+                if synthesis_limit:
+                    synthesis_until = stage_state.get("synthesis_deadline")
+                    if synthesis_until is None:
+                        synthesis_until = min(budget.until, perf_counter() + synthesis_limit)
+                        stage_state["synthesis_deadline"] = synthesis_until
+                    until = min(until, synthesis_until)
+                call_budget = Budget(until, cancelled)
+            elif kind in {"heavy_recording_summary", "heavy_merge"}:
+                synthesis_limit = synthesis_budget_limit()
+                if synthesis_limit:
+                    synthesis_until = stage_state.get("synthesis_deadline")
+                    if synthesis_until is None:
+                        synthesis_until = min(budget.until, perf_counter() + synthesis_limit)
+                        stage_state["synthesis_deadline"] = synthesis_until
+                    call_budget = Budget(min(budget.until, synthesis_until), cancelled)
             normalize = {"conversation_answer": normalize_draft, "conversation_plan": normalize_plan_scope}.get(kind)
             with call_budget.use():
                 if kind == "conversation_claim_review":
@@ -2897,9 +2978,16 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     review_state["outcome"] = "running"
                 attempts += 1
                 source, *rest = sources.values()
-                value = engine.reasoner.infer(source, prompt, schema, transcript=use_cloud_speech and not plan_only, limit=tokens,
-                                             kind=kind, additional_sources=rest,
-                                             normalize=normalize)
+                call_started = perf_counter() if plan_only else None
+                try:
+                    value = engine.reasoner.infer(source, prompt, schema,
+                                                  transcript=use_cloud_speech and not plan_only, limit=tokens,
+                                                  kind=kind, additional_sources=rest,
+                                                  normalize=normalize)
+                finally:
+                    if call_started is not None:
+                        stage_state["planning_used_seconds"] = (
+                            stage_state.get("planning_used_seconds", 0.0) + (perf_counter() - call_started))
                 if kind == "conversation_answer" and not review_started:
                     answer_remaining_seconds = budget.remaining()
                 if evaluation_trace is not None:
@@ -2923,6 +3011,9 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 failures.append(provider_failure(error, cancelled, "editorial_containment_repair"))
                 return None
 
+        preliminary_route = ("heavy_synthesis" if tool in {"overview", "progression"} and len(sources) > 1
+                             else tool)
+        stage_state["budgets"] = stage_budgets(engine.store, engine.settings, preliminary_route, budget_seconds)
         clock_request = visual_clock_request(query)
         execution = None if clock_request else local_execution(planning_query, tool, sources, focus)
         if execution is None and tool == "episode_plan":
@@ -3348,6 +3439,13 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
         route_name = ("comparison_progression" if compare_progression else
                       "broad_overview" if full_scope and tool == "overview" else
                       "broad_progression" if full_scope else tool)
+        heavy_route = (available and full_scope and len(overview_sources) >= 2
+                       and tool in {"overview", "progression"})
+        route_budget_name = "heavy_synthesis" if heavy_route else route_name
+        stage_state["budgets"] = stage_budgets(
+            engine.store, engine.settings, route_budget_name, budget_seconds,
+            planning_used=bool(stage_state.get("planning_called")))
+        heavy_meta = None
         progression_complete = False
         if full_scope:
             terminal = playable_rows(engine.store,terminal_records(engine.store,overview_sources,speech),sources,speech)
@@ -3607,7 +3705,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     episode_diagnostics["prepared"] = len(prepared)
                     if available and prepared:
                         for batch, packet in duration_batches(engine.store, prepared, use_cloud_speech,
-                                                              engine.settings.conversation_context_bytes, max_batch=5):
+                                                              effective_context_bytes, max_batch=5):
                             budget.check()
                             episode_diagnostics["admitted"] += len(batch)
                             ideas, skipped = concept_rows(engine.store, batch, query, len(batch), use_cloud_speech,
@@ -4138,11 +4236,83 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
         compact = full_scope or broad_objectives
         brief_guide = full_scope and len(overview_sources) == 1 and answer_limits(compact, ranking, query)[0] <= 6
         compact_packet, knowledge_metrics = None, None
-        if compare_progression and not cancelled.is_set():
-            digest_limit = min(engine.settings.conversation_context_bytes, 12_000 + 3500*len(overview_sources))
+        digests, combined_digest_bytes = None, 0
+        heavy_two_stage = False
+        digest_limit = min(effective_context_bytes, 12_000 + 3500*len(overview_sources))
+        if heavy_route and not cancelled.is_set():
+            progress("heavy_synthesis")
+            digests, combined_digest_bytes = build_recording_digests(
+                engine.store, overview_sources, use_cloud_speech, query,
+                max_bytes_per_recording=min(12_000, max(1024, effective_context_bytes)))
+            heavy_meta = {"route": "heavy_synthesis", "mode": "combined", "two_stage": False,
+                          "combined_digest_bytes": combined_digest_bytes,
+                          "effective_context_bytes": effective_context_bytes, "recordings": []}
+            heavy_two_stage = combined_digest_bytes > effective_context_bytes
+        if heavy_route and heavy_two_stage and not cancelled.is_set():
+            heavy_meta["mode"] = "two_stage"
+            heavy_meta["two_stage"] = True
+            stage_state["heavy"] = True
+            progress("heavy_synthesis")
+            merged_rows = []
+            if available and not cancelled.is_set() and budget.remaining() > 1:
+                for digest in digests:
+                    entry = {"source_id": digest["source_id"], "filename": digest["filename"],
+                             "digest_bytes": digest["bytes"]}
+                    try:
+                        prompt, aliases = sub_synthesis_prompt(
+                            digest, max_bytes=max(1024, effective_context_bytes - 1024))
+                        result = invoke(prompt, SUB_SCHEMA, 1400, "heavy_recording_summary")
+                        summary_rows = rows_from_sub_synthesis(digest, result, aliases)
+                        if summary_rows:
+                            merged_rows.extend(summary_rows)
+                            entry["synthesis"] = "provider"
+                            entry["rows"] = len(summary_rows)
+                        else:
+                            fallback_rows = deterministic_rows([digest])
+                            merged_rows.extend(fallback_rows)
+                            entry["synthesis"] = "deterministic"
+                            entry["rows"] = len(fallback_rows)
+                    except (ModelError, ConfigurationError, QueryStopped, InvalidModelOutput) as error:
+                        fallback_rows = deterministic_rows([digest])
+                        merged_rows.extend(fallback_rows)
+                        entry["synthesis"] = "deterministic"
+                        entry["rows"] = len(fallback_rows)
+                        entry["fallback_reason"] = provider_failure(error, cancelled,
+                                                                    "heavy_recording_summary")["reason"]
+                    heavy_meta["recordings"].append(entry)
+            else:
+                for digest in digests:
+                    fallback_rows = deterministic_rows([digest])
+                    merged_rows.extend(fallback_rows)
+                    heavy_meta["recordings"].append({
+                        "source_id": digest["source_id"], "filename": digest["filename"],
+                        "digest_bytes": digest["bytes"], "synthesis": "deterministic",
+                        "rows": len(fallback_rows)})
+            if not merged_rows:
+                merged_rows = deterministic_rows(digests)
+            with stage("compact_context_construction"):
+                compact_packet = knowledge_context(engine.store, overview_sources, merged_rows,
+                                                   use_cloud_speech, query, effective_context_bytes,
+                                                   overview_digest=True)
+            knowledge_metrics = compact_packet[3]
+            route_name = "heavy_synthesis"
+            heavy_meta["merged_rows"] = len(merged_rows)
+            heavy_meta["included_rows"] = knowledge_metrics.get("included_rows", 0)
+            heavy_meta["omitted_rows"] = knowledge_metrics.get("omitted_rows", 0)
+            heavy_meta["omitted_episodes"] = knowledge_metrics.get("omitted_episodes", 0)
+            omission = context_omission_notice(knowledge_metrics)
+            if omission:
+                notice = " ".join(filter(None, (notice, omission)))
+            if available and (not compact_packet[0] or knowledge_metrics["over_budget"]):
+                available = False
+                notice = " ".join(filter(None, (notice, "No playable compact evidence fit the context budget.")))
+        elif compare_progression and not cancelled.is_set():
             compact_packet = knowledge_context(engine.store, overview_sources, primary + extra, use_cloud_speech,
                                                query, digest_limit, overview_digest=True)
             knowledge_metrics = compact_packet[3]
+            omission = context_omission_notice(knowledge_metrics)
+            if omission:
+                notice = " ".join(filter(None, (notice, omission)))
         elif compact and overview_sources and not cancelled.is_set():
             candidates = full_rows
             if ranking:
@@ -4161,11 +4331,11 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             candidates = [with_phase(row, sources[row["video_id"]]) for row in candidates]
             with stage("compact_context_construction"):
                 compact_packet = compact_scope(engine.store, project, overview_sources, candidates, speech, tool, query,
-                                               engine.settings.conversation_context_bytes)
+                                               effective_context_bytes)
             knowledge_metrics = compact_packet[3]
-            if knowledge_metrics["omitted_rows"] or knowledge_metrics["summaries_shortened"]:
-                budget_notice = "The context budget selected knowledge branches across the requested scope."
-                notice = " ".join(filter(None, (notice, budget_notice)))
+            omission = context_omission_notice(knowledge_metrics)
+            if omission:
+                notice = " ".join(filter(None, (notice, omission)))
             if available and (not compact_packet[0] or knowledge_metrics["over_budget"]):
                 available = False
                 notice = " ".join(filter(None, (notice, "No playable compact evidence fit the context budget.")))
@@ -4337,12 +4507,14 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                                         "before the relevant point and do not write hooks or clip recommendations.")
                     with stage("prompt_serialization"):
                         prompt = answer_prompt(instruction, packet, navigation, ranking, correction, broad=compact)
-                    limit = engine.settings.conversation_context_bytes
+                    limit = effective_context_bytes
                     if not compact_packet and len(prompt.encode("utf-8")) > limit:
                         aliases, packet, navigation, knowledge_metrics = knowledge_context(
                             engine.store, sources, [with_phase(row, sources[row["video_id"]]) for row in rows],
                             speech, query, limit, include_summaries=False)
-                        notice = " ".join(filter(None, (notice, "The context budget limited the targeted evidence.")))
+                        omission = context_omission_notice(knowledge_metrics)
+                        notice = " ".join(filter(None, (
+                            notice, "The context budget limited the targeted evidence.", omission)))
                         prompt = answer_prompt(instruction, packet, navigation, ranking, correction)
                     if not aliases or len(prompt.encode("utf-8")) > limit:
                         notice = " ".join(filter(None, (notice, "No provider packet fit the context budget.")))
@@ -4388,7 +4560,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     with stage("claim_review"):
                         claims, rejected, review_error = review_claims(reply, aliases, packet, invoke, step, ranking,
                                                                        claim_budget=claim_budget, query=query,
-                                                                       max_review_bytes=engine.settings.conversation_context_bytes,
+                                                                       max_review_bytes=effective_context_bytes,
                                                                        targeted_speech=targeted_speech,
                                                                        allow_review=not review_started)
                     if review_error:
@@ -4645,6 +4817,9 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                             compact_packet = knowledge_context(engine.store, overview_sources, primary, use_cloud_speech,
                                 query, digest_limit, include_summaries=False, overview_digest=True)
                             knowledge_metrics = compact_packet[3]
+                            omission = context_omission_notice(knowledge_metrics)
+                            if omission:
+                                notice = " ".join(filter(None, (notice, omission)))
                             claim_budget = min(claim_budget, 2*len(overview_sources))
                             output_tokens = min(3200, output_tokens+500)
                             correction = ("Use one short recap per recording and one short cited comparison per "
@@ -4705,11 +4880,11 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                         # Review several full packets in two model calls where they fit.
                         # Never truncate a cut or mix references between cut IDs.
                         for batch, packet in duration_batches(engine.store, eligible[:8], use_cloud_speech,
-                                                              engine.settings.conversation_context_bytes):
+                                                              effective_context_bytes):
                             if len(concepts) >= requested or budget.remaining() <= 1:
                                 break
                             ideas, skipped = concept_rows(engine.store, batch, query, requested-len(concepts),
-                                use_cloud_speech, invoke, context_bytes=engine.settings.conversation_context_bytes,
+                                use_cloud_speech, invoke, context_bytes=effective_context_bytes,
                                 packet=packet, repair_review=repair_editorial_review)
                             rejected.extend(skipped)
                             concepts.extend(ideas)
@@ -4932,8 +5107,10 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             })
         failure_last = failures[-1] if failures else None
         metrics = profile.metrics()
+        stage_diagnostics = dict(stage_state.get("budgets") or {})
         diagnostics = {
             "route": route_name,
+            "route_family": "heavy_synthesis" if heavy_route else route_name,
             "tool": tool,
             "packet_bytes": (knowledge_metrics or {}).get("bytes") if isinstance(knowledge_metrics, dict) else None,
             "context_bytes": (knowledge_metrics or {}).get("bytes") if isinstance(knowledge_metrics, dict) else None,
@@ -4945,6 +5122,8 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             "failure_phase": failure_last.get("phase") if failure_last else None,
             "failure_reason": failure_last.get("reason") if failure_last else None,
             "stages_ms": metrics.get("stages_ms", {}),
+            "heavy_synthesis": heavy_meta,
+            "context_budget": context_budget_meta,
             "budget": {
                 "query_seconds": budget_seconds,
                 "longer_budget": bool(longer_budget),
@@ -4953,6 +5132,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                                              if answer_remaining_seconds is not None else None),
                 "remaining_seconds": round(budget.remaining(), 3),
                 "review_skipped": review_state.get("skipped"),
+                "stages": stage_diagnostics,
                 "phases_ms": metrics.get("stages_ms", {}),
             },
         }
@@ -4961,6 +5141,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                       failures=failures, claim_diagnostics=claim_diagnostics, claims=[] if ranking else claims, ranking=ranking,
                       knowledge_context=knowledge_metrics, visual_investigation=visual_investigation, outcome=outcome,
                       editorial_review=editorial_review, diagnostics=diagnostics,
+                      heavy_synthesis=heavy_meta,
                       evidence_plan=dict(tasks=[op.tool for op in typed_plan.operations],channels=typed_plan.channels,
                                          modalities=typed_plan.modalities,verification=typed_plan.verification,
                                          sufficiency=selection_state,
@@ -4975,7 +5156,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                                                                non_overlap=execution.non_overlap,
                                                                disposition=execution.disposition)} if execution else {}),
                                          **({"clip_duration":clip_spec.public()} if clip_spec else {})),
-                      execution=answer_execution(engine.settings, cloud_requested, mode, profile.calls, failures),
+                      execution=answer_execution(engine.settings, cloud_requested, mode, profile.calls, failures, store=engine.store),
                       reaction_verification=reaction_trace, synthesis_packets=synthesis_packets,
                       event_candidate_batches=event_candidate_batches,
                       provider_usage=metrics, elapsed_seconds=round(perf_counter()-started, 3))

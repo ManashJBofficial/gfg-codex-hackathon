@@ -13,7 +13,7 @@ from PIL import Image
 from .config import DATA_ROOT, DEEPSEEK_MODEL
 
 
-def answer_execution(settings, cloud_requested, mode, calls, failures):
+def answer_execution(settings, cloud_requested, mode, calls, failures, *, store=None):
     """Describe the executed answer path using provider-reported usage only."""
     hybrid = settings.cloud and mode == settings.provider
     reported_models = sorted({call["reported_model"] for call in calls if isinstance(call.get("reported_model"), str)})
@@ -40,11 +40,20 @@ def answer_execution(settings, cloud_requested, mode, calls, failures):
         totals = dict(zip(("reported_input_tokens", "reported_output_tokens", "reported_cached_input_tokens"),
                           map(sum, zip(*measured))))
         details["usage"] = totals | {"measured_calls": len(measured)}
-        if (settings.provider == "deepseek" and settings.reasoner_model == DEEPSEEK_MODEL
-                and len(measured) == len(calls) and not failures):
-            from .provider_usage import flash_cost
+        if len(measured) == len(calls) and not failures:
+            if settings.provider == "deepseek" and settings.reasoner_model == DEEPSEEK_MODEL:
+                from .provider_usage import flash_cost
 
-            details["estimated_usd"] = flash_cost(totals)["reported_usage_estimate_usd"]
+                details["estimated_usd"] = flash_cost(totals)["reported_usage_estimate_usd"]
+            elif settings.provider == "openai-compatible" and store is not None:
+                from .provider_usage import priced_cost
+                from .setup_profile import profile_for_store, profile_prices
+
+                profile = profile_for_store(store, settings)
+                estimate = priced_cost(totals, profile_prices(profile),
+                                       model=settings.reasoner_model, provider=settings.provider)
+                if estimate:
+                    details["estimated_usd"] = estimate["reported_usage_estimate_usd"]
     return details
 
 _ACTIVE = ContextVar("video_profile", default=None)

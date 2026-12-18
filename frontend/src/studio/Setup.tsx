@@ -6,10 +6,19 @@ import { Checkbox, Confirm, Icon, Problem, Select, SkeletonRows, Switch } from '
 import { projectLabel } from './ProjectEditor'
 
 type SourceMode = 'environment' | 'managed' | 'local'
+type ProviderCapabilities = {
+  structured_output?: string; vision?: boolean; output_token_parameter?: string;
+  temperature?: boolean; reasoning_fields?: string[]
+}
+type ProviderPrices = { input?: number | null; cached_input?: number | null; output?: number | null }
+type ProviderLimits = {
+  context_window?: number; max_output_tokens?: number; prices_per_million?: ProviderPrices
+}
 export type SetupState = {
   completed: boolean; step: number; default_mode: 'auto' | 'local'; default_cloud: boolean; secure_storage: boolean;
   provider: { source: SourceMode; provider: string; endpoint: string; model: string; has_key: boolean;
-    verified: boolean; problem?: string; restart_required: boolean; active_provider: string; active_model: string };
+    verified: boolean; problem?: string; restart_required: boolean; active_provider: string; active_model: string;
+    capabilities?: ProviderCapabilities; limits?: ProviderLimits };
   privacy: string[]; presets: { provider: string; endpoint: string; model: string }[]
 }
 type Changed = () => void
@@ -123,6 +132,13 @@ export function ProviderSetup({ state, changed, onConnected }: {
   const [model, setModel] = useState(current.provider === 'llama.cpp' ? preset?.model ?? '' : current.model)
   const [secret, setSecret] = useState('')
   const [advanced, setAdvanced] = useState(false)
+  const limits = current.limits ?? {}
+  const prices = limits.prices_per_million ?? {}
+  const [contextWindow, setContextWindow] = useState(limits.context_window ? String(limits.context_window) : '')
+  const [maxOutputTokens, setMaxOutputTokens] = useState(limits.max_output_tokens ? String(limits.max_output_tokens) : '')
+  const [priceInput, setPriceInput] = useState(prices.input !== null && prices.input !== undefined ? String(prices.input) : '')
+  const [priceCached, setPriceCached] = useState(prices.cached_input !== null && prices.cached_input !== undefined ? String(prices.cached_input) : '')
+  const [priceOutput, setPriceOutput] = useState(prices.output !== null && prices.output !== undefined ? String(prices.output) : '')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
@@ -132,6 +148,21 @@ export function ProviderSetup({ state, changed, onConnected }: {
     source === 'environment' ? current.source === source : sameEndpoint && model.trim() === current.model)
   const savedKeyAvailable = sameEndpoint && current.has_key
   const ready = source === 'environment' ? true : Boolean(url.trim() && model.trim() && (secret.trim() || savedKeyAvailable))
+
+  function advancedFields() {
+    if (provider === 'deepseek') return {}
+    const fields: Record<string, unknown> = {}
+    const context = contextWindow.trim() === '' ? null : Number(contextWindow)
+    const output = maxOutputTokens.trim() === '' ? null : Number(maxOutputTokens)
+    if (context !== null) fields.context_window = context
+    if (output !== null) fields.max_output_tokens = output
+    fields.prices_per_million = {
+      input: priceInput.trim() === '' ? null : Number(priceInput),
+      cached_input: priceCached.trim() === '' ? null : Number(priceCached),
+      output: priceOutput.trim() === '' ? null : Number(priceOutput),
+    }
+    return fields
+  }
 
   async function perform(action: () => Promise<void>) {
     setBusy(true)
@@ -146,7 +177,7 @@ export function ProviderSetup({ state, changed, onConnected }: {
     return perform(async () => {
       const result = await api<SetupState>(endpoint + '/connect', {
         source, provider, endpoint: url, model, api_key: secret.trim() || undefined,
-        authorize_sharing: true, approve_paid_inference: approved,
+        authorize_sharing: true, approve_paid_inference: approved, ...advancedFields(),
       }, 'POST')
       setSecret('')
       changed()
@@ -173,6 +204,13 @@ export function ProviderSetup({ state, changed, onConnected }: {
         setUrl(selected?.endpoint ?? '')
         setModel(selected?.model ?? '')
         setSecret('')
+        if (!selected) {
+          setContextWindow('')
+          setMaxOutputTokens('')
+          setPriceInput('')
+          setPriceCached('')
+          setPriceOutput('')
+        }
         setAdvanced(!selected)
       }} options={[{ id: 'openai-compatible', name: 'OpenAI-compatible API' },
         ...state.presets.map(item => ({ id: item.provider, name: item.provider === 'deepseek' ? 'DeepSeek' : item.provider }))]} /></div>
@@ -190,6 +228,31 @@ export function ProviderSetup({ state, changed, onConnected }: {
             onChange={event => setUrl(event.target.value)} spellCheck={false} placeholder="https://provider.example/v1" /></label>}
         {state.secure_storage && <Checkbox checked={source === 'environment'}
           onChange={value => setSource(value ? 'environment' : 'managed')}>Use launcher configuration</Checkbox>}
+        {provider === 'deepseek'
+          ? <p className="workspace-note">DeepSeek uses a fixed capability and pricing profile: 131,072 context tokens,
+            8,192 output tokens and published DeepSeek Flash rates.</p>
+          : <div className="setup-fields">
+            {current.capabilities?.structured_output && <p className="workspace-note">
+              Detected capability: {current.capabilities.structured_output}; output parameter {current.capabilities.output_token_parameter};
+              vision {current.capabilities.vision ? 'supported' : 'unsupported'};
+              temperature {current.capabilities.temperature ? 'accepted' : 'omitted'};
+              reasoning fields {(current.capabilities.reasoning_fields ?? []).join(', ') || 'none'}.</p>}
+            <label className="connect-field">Context window tokens<input type="number" min={1024} step={1}
+              value={contextWindow} disabled={busy} onChange={event => setContextWindow(event.target.value)}
+              placeholder="65536" /></label>
+            <label className="connect-field">Max output tokens<input type="number" min={1} step={1}
+              value={maxOutputTokens} disabled={busy} onChange={event => setMaxOutputTokens(event.target.value)}
+              placeholder="4096" /></label>
+            <label className="connect-field">Input price (USD per million tokens)<input type="number" min={0} step="any"
+              value={priceInput} disabled={busy} onChange={event => setPriceInput(event.target.value)}
+              placeholder="Optional" /></label>
+            <label className="connect-field">Cached input price (USD per million tokens)<input type="number" min={0} step="any"
+              value={priceCached} disabled={busy} onChange={event => setPriceCached(event.target.value)}
+              placeholder="Optional" /></label>
+            <label className="connect-field">Output price (USD per million tokens)<input type="number" min={0} step="any"
+              value={priceOutput} disabled={busy} onChange={event => setPriceOutput(event.target.value)}
+              placeholder="Optional" /></label>
+          </div>}
       </div>
     </details>
     <p className="connect-disclosure"><Icon name="shield" size={16} /><span>Connecting authorizes relevant transcript excerpts and sampled frames for reasoning. Original recordings stay on this device. You can revoke sharing in Settings.</span></p>

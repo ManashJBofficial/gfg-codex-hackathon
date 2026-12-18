@@ -95,7 +95,10 @@ def knowledge_context(store, sources, rows, speech, query, max_bytes, *, editori
     # budget keeps a short identifying overview for each authorized source before selecting claims.
     # Leave headroom for the answer instructions and question envelope on
     # normal conversational budgets while preserving the compact fixture budget.
-    data_budget = max_bytes - 2048 - (4096 if max_bytes >= 32_000 else 0)
+    reserve = 2048 + (4096 if max_bytes >= 32_000 else 0)
+    if 4096 < max_bytes < 32_000:
+        reserve = min(4096, max(2048, max_bytes // 2))
+    data_budget = max(0, max_bytes - reserve)
     if result[3] > data_budget:
         if serialize([], summaries)[3] > data_budget // 2:
             summaries_shortened = True

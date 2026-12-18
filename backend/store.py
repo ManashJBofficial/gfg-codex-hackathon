@@ -43,6 +43,10 @@ class Store:
                 db.execute("ALTER TABLE image ADD COLUMN is_thumbnail INTEGER NOT NULL DEFAULT 0")
             if not any(row["name"] == "dtype" for row in db.execute("PRAGMA table_info(embedding)")):
                 db.execute("ALTER TABLE embedding ADD COLUMN dtype TEXT NOT NULL DEFAULT 'f32'")
+            request_columns = {row["name"] for row in db.execute("PRAGMA table_info(provider_request)")}
+            for name, type_spec in (("request_bytes", "INTEGER"), ("latency_ms", "REAL")):
+                if name not in request_columns:
+                    db.execute(f"ALTER TABLE provider_request ADD COLUMN {name} {type_spec}")
 
             if not any(row["name"] == "context_key" for row in db.execute("PRAGMA table_info(observation)")):
                 db.execute("CREATE TEMP TABLE legacy_observation_vectors AS SELECT * FROM observation_embedding")

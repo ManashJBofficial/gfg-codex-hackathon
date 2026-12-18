@@ -36,6 +36,25 @@ def flash_cost(totals):
                 rates_usd_per_million=rates, basis="published_peak_rates", unreported_usage_excluded=True)
 
 
+def priced_cost(totals, prices, *, model, provider=None):
+    prices = prices if isinstance(prices, dict) else {}
+    if not any(isinstance(prices.get(name), (int, float)) and not isinstance(prices.get(name), bool)
+               for name in ("input", "cached_input", "output")):
+        return None
+    def rate(value):
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else 0.0
+    input_rate = rate(prices.get("input"))
+    cached_rate = rate(prices.get("cached_input") if prices.get("cached_input") is not None else input_rate)
+    output_rate = rate(prices.get("output"))
+    input_tokens = totals["reported_input_tokens"]
+    cached = min(input_tokens, totals["reported_cached_input_tokens"])
+    cost = (cached*cached_rate + (input_tokens-cached)*input_rate
+            + totals["reported_output_tokens"]*output_rate) / 1_000_000
+    return dict(model=model, provider=provider, reported_usage_estimate_usd=round(cost, 6),
+                rates_usd_per_million={"input": input_rate, "cached_input": cached_rate, "output": output_rate},
+                basis="provider_profile_prices", unreported_usage_excluded=True)
+
+
 def utc_day():
     return datetime.now(UTC).date().isoformat()
 
@@ -43,12 +62,11 @@ def utc_day():
 def reserve(store, settings, data):
     images = [part["image_url"]["url"] for message in data["messages"] if isinstance(message["content"], list)
               for part in message["content"] if part["type"] == "image_url"]
-    # Conservative admission estimate. Reconcile the reservation with provider usage when reported.
-    estimate = (len(json.dumps(data, ensure_ascii=False).encode()) - sum(len(url) for url in images)
-                + 8192 + 16384 * len(images) + data.get("max_tokens", data.get("max_completion_tokens", 0)))
+    raw = json.dumps(data, ensure_ascii=False)
+    request_bytes = len(raw.encode()) - sum(len(url) for url in images)
+    estimate = request_bytes + 8192 + 16384 * len(images) + data.get("max_tokens", data.get("max_completion_tokens", 0))
     day = utc_day()
     with store.connect() as db:
-        # Admission cannot consume the whole conversation deadline waiting for a writer.
         db.execute("PRAGMA busy_timeout=1500")
         db.execute("BEGIN IMMEDIATE")
         today = usage(db, day)
@@ -56,12 +74,13 @@ def reserve(store, settings, data):
                         ("reported_input_tokens", "reported_output_tokens", "reserved_unreported_tokens"))
         if today["attempts"] >= settings.provider_daily_requests or accounted + estimate > settings.provider_daily_tokens:
             raise ProviderBudgetExhausted("The daily workspace provider budget is exhausted. Check usage or wait for the UTC day to reset.")
-        return db.execute("""INSERT INTO provider_request(day,provider,model,reserved,frames)
-                              VALUES(?,?,?,?,?)""",
-                          (day, settings.provider, settings.reasoner_model, estimate, len(images))).lastrowid
+        return db.execute("""INSERT INTO provider_request(day,provider,model,reserved,frames,request_bytes)
+                              VALUES(?,?,?,?,?,?)""",
+                          (day, settings.provider, settings.reasoner_model, estimate, len(images),
+                           request_bytes)).lastrowid
 
 
-def reconcile(store, identifier, response, *, sent=True):
+def reconcile(store, identifier, response, *, sent=True, elapsed_ms=None):
     if not sent:
         with store.connect() as db:
             db.execute("DELETE FROM provider_request WHERE id=?", (identifier,))
@@ -84,9 +103,11 @@ def reconcile(store, identifier, response, *, sent=True):
     cache_input = known(info.get("prompt_cache_hit_tokens"))
     if cache_input is None and isinstance(details, dict):
         cache_input = known(details.get("cached_tokens"))
+    latency = round(elapsed_ms, 3) if isinstance(elapsed_ms, (int, float)) and elapsed_ms >= 0 else None
     with store.connect() as db:
-        db.execute("""UPDATE provider_request SET status=?,input_tokens=?,output_tokens=?,cache_input_tokens=?
-                      WHERE id=?""", (status, input_tokens, output_tokens, cache_input, identifier))
+        db.execute("""UPDATE provider_request SET status=?,input_tokens=?,output_tokens=?,cache_input_tokens=?,
+                      latency_ms=COALESCE(?,latency_ms) WHERE id=?""",
+                   (status, input_tokens, output_tokens, cache_input, latency, identifier))
 
 
 def mark_structured_outcome(store, identifier, status):

@@ -280,12 +280,29 @@ class SetupProgress(BaseModel):
     default_mode: Literal["auto", "local"] = "auto"
 
 
+class ProviderPrices(BaseModel):
+    input: float | None = Field(default=None, ge=0, le=10000)
+    cached_input: float | None = Field(default=None, ge=0, le=10000)
+    output: float | None = Field(default=None, ge=0, le=10000)
+
+
+class ProviderLimits(BaseModel):
+    context_window: int | None = Field(default=None, ge=1024, le=10_000_000)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=1_000_000)
+    prices_per_million: ProviderPrices | None = None
+
+
 class SetupProvider(BaseModel):
     source: Literal["managed", "environment", "local"]
     provider: Literal["openai-compatible", "deepseek"] = "openai-compatible"
     endpoint: str | None = Field(default=None, max_length=350)
     model: str | None = Field(default=None, max_length=200)
     api_key: SecretStr | None = Field(default=None, min_length=1, max_length=1000)
+    context_window: int | None = Field(default=None, ge=1024, le=10_000_000)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=1_000_000)
+    prices_per_million: ProviderPrices | None = None
+    prices: ProviderPrices | None = None
+    limits: ProviderLimits | None = None
 
 
 class SetupProbe(BaseModel):
@@ -493,6 +510,7 @@ def create_app(settings=None):
                                (candidate.provider, candidate.reasoner_url.rstrip("/"),
                                 candidate.reasoner_model, candidate.reasoner_version)).fetchone()
         active = local.settings
+        resolved = setup_profile.resolved_profile(profile, candidate)
         return {
             "step": row["step"], "completed": bool(row["completed"]), "default_mode": row["default_mode"],
             "default_cloud": setup_profile.default_cloud(local),
@@ -502,7 +520,8 @@ def create_app(settings=None):
                          "verified": setup_profile.verified(row, candidate) and not message, "problem": message,
                          "restart_required": setup_profile.identity(candidate) != setup_profile.identity(active)
                          or bool(candidate.cloud_enabled) != bool(active.cloud_enabled),
-                         "active_provider": active.provider, "active_model": active.reasoner_model},
+                         "active_provider": active.provider, "active_model": active.reasoner_model,
+                         "capabilities": resolved["capabilities"], "limits": resolved["limits"]},
             "privacy": json.loads(grant[0]) if grant else [],
             "presets": [{"provider": "deepseek", "endpoint": DEEPSEEK_URL, "model": DEEPSEEK_MODEL}],
         }
@@ -550,6 +569,8 @@ def create_app(settings=None):
                 probe.close()
             if result.get("compatible"):
                 setup_profile.mark_verified(local.store, row, candidate)
+                if candidate.provider != "deepseek" and isinstance(result.get("capabilities"), dict):
+                    setup_profile.store_capabilities(local.store, result["capabilities"])
                 setup_profile.apply_profile(local, request.app.state.environment)
         return result
 
@@ -654,16 +675,24 @@ def create_app(settings=None):
 
     @app.get("/api/system/provider-usage")
     def provider_usage(request: Request):
-        from .provider_usage import flash_cost, usage, utc_day
+        from .provider_usage import flash_cost, priced_cost, usage, utc_day
+        from .setup_profile import profile_for_store, profile_prices
 
         local = engine(request)
         day = utc_day()
         with local.store.connect() as db:
             totals = usage(db, day)
             estimate = flash_cost(usage(db, day, "deepseek", "deepseek-flash"))
+            provider_totals = usage(db, day, local.settings.provider, local.settings.reasoner_model)
+        profile = profile_for_store(local.store, local.settings)
+        provider_cost = None
+        if local.settings.provider == "openai-compatible":
+            provider_cost = priced_cost(provider_totals, profile_prices(profile),
+                                        model=local.settings.reasoner_model, provider=local.settings.provider)
         return totals | dict(day_utc=day, request_limit=local.settings.provider_daily_requests,
                              estimated_token_limit=local.settings.provider_daily_tokens,
-                             deepseek_flash_cost=estimate)
+                             deepseek_flash_cost=estimate, provider_cost=provider_cost,
+                             estimated_cost=provider_cost)
 
     @app.post("/api/system/provider-test")
     def provider_test(request: Request, body: ProviderTest):
