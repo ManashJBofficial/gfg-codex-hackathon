@@ -83,6 +83,12 @@ OBJECTIVE_QUESTION = re.compile(r"\b(?:objectives?|accomplish\w*|finish(?:es|ing
 COMPARISON = re.compile(r"\b(?:compar\w+|contrast\w+|between (?:the )?(?:two|both)|"
                         r"each (?:recording|session|video)|(?:other|next) recording|continu\w+ from|"
                         r"which (?:recording|session|video).{1,180}\band which)\b", re.I)
+WHOLE_SESSION_COMPARISON = re.compile(
+    r"\b(?:compar\w*|contrast\w*|differ(?:s|ed|ence|ences)?|versus|vs)\b\.?"
+    r"|\bbetween\s+(?:the\s+)?(?:two|both)\b", re.I)
+TERMINAL_COMPARISON = re.compile(
+    r"\b(?:final|last|closing)\s+(?:minutes?|seconds?|moments?|part|portion|section|ending)\b"
+    r"|\bend(?:s|ed|ing|ings)?\b", re.I)
 RECORDING_ORDINAL = re.compile(r"\b(first|second|third|fourth|fifth)\s+(?:video|recording|session|clip)\b", re.I)
 UNRESOLVED_SUBJECT = re.compile(
     r"\b(?:did|does|has|had|can|could|would|was|were)\s+(?:she|he|they|it)\s+"
@@ -184,6 +190,7 @@ WHILE_STATE = re.compile(r"\bwhile\s+((?:the|a|an|they|he|she|we|i)?\s*(?:[a-z]+
 
 
 VISUAL_SECONDS = 35
+LONGER_BUDGET_SECONDS = 60
 TIMESTAMP_REQUEST = re.compile(r"\b(?:time\s*stamps?|time\s*codes?|with (?:the )?times|include (?:the )?times)\b", re.I)
 
 
@@ -2014,9 +2021,11 @@ def targeted_neighbors(store, sources, rows, query, speech, budget):
     return additions
 
 
-def answer_limits(compact, editorial, query=""):
+def answer_limits(compact, editorial, query="", recordings=1):
     if compact and re.search(r"\b(?:short|brief|concise|quick)\s+(?:guide|overview|summary|recap)\b", query, re.I):
         return 4, 620
+    if compact and recordings >= 2:
+        return 10, 2000
     return (12, 2200) if editorial else (20, 4400) if compact else (12, 1550)
 
 
@@ -2025,6 +2034,12 @@ def progression_overview(query, sources, tool):
         r"\b(?:progress(?:ion|ed|es)?|chang(?:e|es|ed|ing)|evolv\w*|develop\w*|transition\w*)\b",
         query, re.I) and re.search(
         r"\b(?:between|from .{1,40} to|across|the next|each|separately)\b", query, re.I)))
+
+
+def comparison_overview_route(query, sources, tool):
+    return (tool == "overview" and len(sources) >= 2
+            and bool(WHOLE_SESSION_COMPARISON.search(query))
+            and not TERMINAL_COMPARISON.search(query))
 
 
 def overview_comparison_covered(claims, aliases, sources):
@@ -2674,7 +2689,7 @@ def provider_plan(offline_plan, tool, visual_location, compare_regions, sources,
 
 
 def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=None, persist=True, observe_packet=None,
-             observe_validation=None, require_ready=False, observe_retrieval=None):
+             observe_validation=None, require_ready=False, observe_retrieval=None, longer_budget=False):
     cloud_requested = cloud
     evaluation_trace = None
     if os.getenv("VIDEO_ACCEPTANCE_TRACE") == "1":
@@ -2687,7 +2702,10 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 previous_observer(stage, rows)
 
     started = perf_counter()
-    budget = Budget(started + engine.settings.query_seconds, cancelled)
+    budget_seconds = engine.settings.query_seconds
+    if longer_budget:
+        budget_seconds = min(LONGER_BUDGET_SECONDS, max(budget_seconds, LONGER_BUDGET_SECONDS))
+    budget = Budget(started + budget_seconds, cancelled)
     # Parse an explicit cut length, but do not let it choose the retrieval operation
     # before temporal, comparison and sequence intent has been resolved.
     parsed_clip = parse_clip_duration(query)
@@ -2843,11 +2861,14 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                                         elapsed_seconds=round(perf_counter()-started, 3), provider_usage=Profile().metrics())
 
         review_started = False
+        review_state = {"attempted": False, "outcome": "not_needed", "skipped": None}
+        answer_reserve_seconds = 0.0
+        answer_remaining_seconds = None
         editorial_repair_started = False
         synthesis_packets = []
 
         def invoke(prompt, schema, tokens, kind):
-            nonlocal attempts, review_started
+            nonlocal attempts, review_started, answer_reserve_seconds, answer_remaining_seconds
             if any(part in kind for part in ("review", "verification")):
                 progress("review")
             elif kind == "conversation_answer":
@@ -2857,18 +2878,30 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
             # Leave local retrieval time even when the remote planner is slow.
             plan_only = kind in {"conversation_plan", "predicate_requirements"}
             call_budget = (Budget(perf_counter() + min(5, budget.remaining()/2), cancelled) if plan_only else budget)
+            if kind == "conversation_claim_review" and not review_started:
+                if answer_reserve_seconds and budget.remaining() < answer_reserve_seconds:
+                    review_state["skipped"] = "answer_left_less_than_reserve"
+                    review_state["outcome"] = "skipped_deadline"
+                    raise QueryStopped(
+                        f"Answer synthesis left {budget.remaining():.3f}s, below the reserved "
+                        f"{answer_reserve_seconds:.3f}s needed for claim review.")
             if kind == "conversation_answer" and not review_started:
                 reserve = min(4, budget.remaining()/3)
+                answer_reserve_seconds = reserve
                 call_budget = Budget(budget.until-reserve, cancelled)
             normalize = {"conversation_answer": normalize_draft, "conversation_plan": normalize_plan_scope}.get(kind)
             with call_budget.use():
                 if kind == "conversation_claim_review":
                     review_started = True
+                    review_state["attempted"] = True
+                    review_state["outcome"] = "running"
                 attempts += 1
                 source, *rest = sources.values()
                 value = engine.reasoner.infer(source, prompt, schema, transcript=use_cloud_speech and not plan_only, limit=tokens,
                                              kind=kind, additional_sources=rest,
                                              normalize=normalize)
+                if kind == "conversation_answer" and not review_started:
+                    answer_remaining_seconds = budget.remaining()
                 if evaluation_trace is not None:
                     evaluation_trace["provider_prompts"][-1]["structured_output"] = value
                 budget.check()
@@ -3309,7 +3342,12 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
         speech_focus = tool == "speech"
         ordinal = plan[0]["video"]
         overview_sources = sources if not ordinal else dict(list(sources.items())[ordinal-1:ordinal])
-        compare_progression = full_scope and progression_overview(query, overview_sources, tool)
+        compare_progression = full_scope and (
+            progression_overview(query, overview_sources, tool)
+            or comparison_overview_route(query, overview_sources, tool))
+        route_name = ("comparison_progression" if compare_progression else
+                      "broad_overview" if full_scope and tool == "overview" else
+                      "broad_progression" if full_scope else tool)
         progression_complete = False
         if full_scope:
             terminal = playable_rows(engine.store,terminal_records(engine.store,overview_sources,speech),sources,speech)
@@ -4132,11 +4170,12 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                 available = False
                 notice = " ".join(filter(None, (notice, "No playable compact evidence fit the context budget.")))
         uncertainty, claims, claim_diagnostics = "", [], []
+        claim_budget, output_tokens, prompt_bytes = None, None, None
         provider_abstained = False
         if available and not ranking and tool != "reactions" and rows and budget.remaining() and not cancelled.is_set():
             correction = ""
             navigation = navigation_context(engine.store, overview_sources, use_cloud_speech) if full_scope and not compact_packet else []
-            claim_budget, output_tokens = answer_limits(compact, ranking, query)
+            claim_budget, output_tokens = answer_limits(compact, ranking, query, len(overview_sources))
             if compare_progression:
                 claim_budget = min(24, 3*len(overview_sources)+1)
                 output_tokens = min(2800, 500+350*len(overview_sources))
@@ -4308,6 +4347,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     if not aliases or len(prompt.encode("utf-8")) > limit:
                         notice = " ".join(filter(None, (notice, "No provider packet fit the context budget.")))
                         break
+                    prompt_bytes = len(prompt.encode("utf-8"))
                     if observe_retrieval is not None:
                         observe_retrieval("packet", list(aliases.values()))
                     if observe_packet is not None:
@@ -4325,6 +4365,13 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                                                 if set(current[key]) != set(previous[key]))))
                     reply = invoke(prompt, DRAFT, output_tokens, "conversation_answer")
                     synthesis_packets[-1]["response_received"] = True
+                    if (answer_reserve_seconds and not review_started
+                            and budget.remaining() < answer_reserve_seconds):
+                        review_state["skipped"] = "answer_left_less_than_reserve"
+                        review_state["outcome"] = "skipped_deadline"
+                        raise QueryStopped(
+                            f"Answer synthesis left {budget.remaining():.3f}s, below the reserved "
+                            f"{answer_reserve_seconds:.3f}s needed for claim review.")
                     proposed = (Operation.parse(reply["more"][0], len(sources))
                                 if not reply["claims"] and reply["more"] and step == 0 and tool == "search" else None)
                     if (proposed and proposed.tool == "search"
@@ -4344,6 +4391,10 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                                                                        max_review_bytes=engine.settings.conversation_context_bytes,
                                                                        targeted_speech=targeted_speech,
                                                                        allow_review=not review_started)
+                    if review_error:
+                        review_state["outcome"] = provider_failure(review_error, cancelled, "claim_review")["reason"]
+                    elif review_state["attempted"]:
+                        review_state["outcome"] = "completed"
                     claim_diagnostics.extend(item | {"draft_attempt": step+1} for item in rejected)
                     if not reply["claims"] and not (full_scope and selected):
                         # An empty draft is an abstention when the model declines to make a claim
@@ -4583,7 +4634,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                             correction = ("Use actual native passages to answer the question. Omit incomplete "
                                           "clauses and lines that only mention the topic. Cite packet IDs.")
                         continue
-                    notice = f"{provider_name} fallback (citation_validation). Showing the grounded local answer."
+                    notice = f"{provider_name} fallback (citation_validation)."
                     break
                 except (ModelError, ConfigurationError, QueryStopped) as error:
                     failure = provider_failure(error, cancelled, "synthesis")
@@ -4601,7 +4652,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                         else:
                             correction = "Return exact, cited extracts in the requested JSON envelope."
                         continue
-                    notice = f"{provider_name} fallback (" + failure["reason"] + "). Showing the grounded local answer."
+                    notice = f"{provider_name} fallback (" + failure["reason"] + ")."
                     break
         if ranking:
             from .editorial_concepts import (concept_rows, cut_identity, distinct_editorial, duration_batches,
@@ -4852,11 +4903,64 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                     outcome = "partial"
         if outcome is None and not selected and not claims:
             outcome = "insufficient_evidence"
+        synthesis_failure_reason = next(
+            (item.get("reason") for item in failures
+             if item.get("phase") == "synthesis" and item.get("reason") in {"deadline", "citation_validation"}),
+            None)
+        if synthesis_failure_reason and mode == "local":
+            if selected:
+                outcome = "partial"
+                notice = " ".join(filter(None, (notice,
+                    f"Local fallback ({synthesis_failure_reason}): showing the grounded local answer as a partial result.")))
+            else:
+                outcome = "insufficient_evidence"
+                answer = (f"Hybrid synthesis did not complete ({synthesis_failure_reason}) and no grounded local "
+                          "answer was available for this question.")
+                notice = " ".join(filter(None, (notice,
+                    f"Local fallback ({synthesis_failure_reason}): no grounded local answer was available.")))
+        call_diagnostics = []
+        for call in profile.calls:
+            usage = call.get("usage") if isinstance(call.get("usage"), dict) else {}
+            output_tokens_value = usage.get("completion_tokens")
+            input_tokens_value = usage.get("prompt_tokens")
+            call_diagnostics.append({
+                "kind": call.get("kind"),
+                "elapsed_ms": call.get("wall_ms"),
+                "output_tokens": output_tokens_value if type(output_tokens_value) is int else None,
+                "input_tokens": input_tokens_value if type(input_tokens_value) is int else None,
+                "finish_reason": call.get("finish"),
+            })
+        failure_last = failures[-1] if failures else None
+        metrics = profile.metrics()
+        diagnostics = {
+            "route": route_name,
+            "tool": tool,
+            "packet_bytes": (knowledge_metrics or {}).get("bytes") if isinstance(knowledge_metrics, dict) else None,
+            "context_bytes": (knowledge_metrics or {}).get("bytes") if isinstance(knowledge_metrics, dict) else None,
+            "prompt_bytes": prompt_bytes,
+            "claim_limit": claim_budget,
+            "token_limit": output_tokens,
+            "model_calls": call_diagnostics,
+            "review": dict(review_state),
+            "failure_phase": failure_last.get("phase") if failure_last else None,
+            "failure_reason": failure_last.get("reason") if failure_last else None,
+            "stages_ms": metrics.get("stages_ms", {}),
+            "budget": {
+                "query_seconds": budget_seconds,
+                "longer_budget": bool(longer_budget),
+                "reserve_seconds": round(answer_reserve_seconds, 3) if answer_reserve_seconds else None,
+                "answer_remaining_seconds": (round(answer_remaining_seconds, 3)
+                                             if answer_remaining_seconds is not None else None),
+                "remaining_seconds": round(budget.remaining(), 3),
+                "review_skipped": review_state.get("skipped"),
+                "phases_ms": metrics.get("stages_ms", {}),
+            },
+        }
         result = dict(query=query, answer=answer, findings=selected, ranges=ranges, uncertainty=uncertainty,
                       mode=mode, notice=notice, cached=False, tools=used_tools, attempts=attempts,
                       failures=failures, claim_diagnostics=claim_diagnostics, claims=[] if ranking else claims, ranking=ranking,
                       knowledge_context=knowledge_metrics, visual_investigation=visual_investigation, outcome=outcome,
-                      editorial_review=editorial_review,
+                      editorial_review=editorial_review, diagnostics=diagnostics,
                       evidence_plan=dict(tasks=[op.tool for op in typed_plan.operations],channels=typed_plan.channels,
                                          modalities=typed_plan.modalities,verification=typed_plan.verification,
                                          sufficiency=selection_state,
@@ -4874,7 +4978,7 @@ def converse(engine, project, ids, query, speech, cloud, cancelled, *, focus=Non
                       execution=answer_execution(engine.settings, cloud_requested, mode, profile.calls, failures),
                       reaction_verification=reaction_trace, synthesis_packets=synthesis_packets,
                       event_candidate_batches=event_candidate_batches,
-                      provider_usage=profile.metrics(), elapsed_seconds=round(perf_counter()-started, 3))
+                      provider_usage=metrics, elapsed_seconds=round(perf_counter()-started, 3))
         if tool == "occurrences" and outcome == "insufficient_evidence" and occurrence_inspection["shortlisted"] == 0 and not failures:
             result["completed_empty_visual_search"] = True
         if (persist and selected and outcome is None and not failures and not cancelled.is_set()

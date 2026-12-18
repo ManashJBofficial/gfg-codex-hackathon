@@ -952,6 +952,10 @@ class Task5Tests(unittest.TestCase):
             if len(packets) == 1:
                 raise httpx.ReadTimeout("Synthetic read timeout", request=request)
             prompt = payload["messages"][-1]["content"][0]["text"]
+            if "Independently check draft claims" in prompt:
+                return httpx.Response(200, json={"model": "fixture-model",
+                    "choices": [{"message": {"content": encode({"verdicts": [{"claim": 1, "status": "supported"}]})}}],
+                    "usage": {"prompt_tokens": 80, "completion_tokens": 10}})
             packet = json.loads(prompt.rsplit(" Evidence: ", 1)[1])
             label, evidence = next(iter(packet.items()))
             answer = {"claims": [{"type": "fact", "text": evidence["text"], "refs": [label]}],
@@ -984,33 +988,49 @@ class Task5Tests(unittest.TestCase):
             with httpx.Client(transport=httpx.MockTransport(provider)) as transport, patch.object(
                     engine.reasoner, "_client", transport):
                 engine.reasoner.infer.side_effect = Reasoner.infer.__get__(engine.reasoner)
-                error = event(client.post(old_route + stream, json=question), "error")
-                self.assertEqual(error["code"], "hybrid_unavailable")
-                diagnostics = error["diagnostics"]
-                self.assertEqual(diagnostics["tasks"], ["progression"])
-                self.assertIn({"phase": "synthesis", "reason": "deadline"}, diagnostics["failures"])
+                response = client.post(old_route + stream, json=question)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn("event: complete", response.text)
+                self.assertNotIn("event: error", response.text)
+                fallback = event(response, "complete")["turn"]
+                assistant = fallback["assistant"]
+                self.assertEqual(assistant["mode"], "local")
+                self.assertEqual(assistant["outcome"], "partial")
+                self.assertEqual(assistant["execution"]["requested_mode"], "hybrid")
+                self.assertIn("deadline", assistant["execution"]["fallback"])
+                self.assertIn("Local fallback (deadline)", assistant["notice"])
+                diagnostics = assistant["diagnostics"]
+                self.assertEqual(diagnostics["route"], "broad_progression")
+                self.assertEqual(diagnostics["tool"], "progression")
+                self.assertEqual(diagnostics["failure_phase"], "synthesis")
+                self.assertEqual(diagnostics["failure_reason"], "deadline")
+                self.assertTrue(any(item.get("phase") == "synthesis" and item.get("reason") == "deadline"
+                                    for item in assistant["failures"]))
                 self.assertGreater(diagnostics["stages_ms"]["provider_conversation_answer"], 0)
                 self.assertGreater(diagnostics["context_bytes"], 0)
                 self.assertNotIn(text, json.dumps(diagnostics))
+                self.assertEqual(len(packets), 1)
                 history = client.get(old_route).json()
-                self.assertEqual(len(history["turns"]), 1)
-                self.assertEqual(history["pending_request"]["failure_diagnostics"], diagnostics)
-                replay = event(client.post(old_route + stream, json=question), "error")
-                self.assertEqual(replay["diagnostics"], diagnostics)
+                self.assertEqual(len(history["turns"]), 2)
+                self.assertEqual(history["turns"][-1]["assistant"]["notice"], assistant["notice"])
+                self.assertIsNone(history["pending_request"])
+                replay = event(client.post(old_route + stream, json=question), "complete")["turn"]
+                self.assertEqual(replay["assistant"]["notice"], assistant["notice"])
                 self.assertEqual(len(packets), 1)
                 new_turn = event(client.post(new_route + stream, json={
                     "text": text, "cloud": True, "request_id": "fresh-analysis"}), "complete")["turn"]
-                retried = event(client.post(old_route + stream, json=question | {"retry_id": "approved-retry"}),
-                                "complete")["turn"]
-                self.assertEqual(len(packets), 3)
-                self.assertEqual(packets[0], packets[1])
-                self.assertEqual(packets[1], packets[2])
-                self.assertEqual(new_turn["assistant"]["ranges"], retried["assistant"]["ranges"])
-                self.assertEqual(retried["assistant"]["ranges"],
+                self.assertEqual(new_turn["assistant"]["mode"], "deepseek", new_turn["assistant"].get("failures"))
+                self.assertEqual(new_turn["assistant"]["ranges"],
                                  [dict(video_id=first, start=0, end=engine.store.source(first)["duration"])])
-                history = client.get(old_route).json()
-                self.assertEqual(len(history["turns"]), 2)
-                self.assertIsNone(history["pending_request"])
+                self.assertEqual(len(packets), 2)
+                self.assertEqual(packets[0], packets[1])
+                longer = event(client.post(new_route + stream, json={
+                    "text": "Walk me through how this recording develops from beginning to end.",
+                    "cloud": True, "request_id": "fresh-longer", "longer_budget": True}), "complete")["turn"]
+                self.assertEqual(longer["assistant"]["mode"], "deepseek", longer["assistant"].get("failures"))
+                self.assertTrue(longer["assistant"]["diagnostics"]["budget"]["longer_budget"])
+                self.assertEqual(longer["assistant"]["diagnostics"]["budget"]["query_seconds"], 60)
+                self.assertEqual(len(packets), 3)
 
     def test_chat_stream_progress_reconnect_stop_and_restart(self):
         from backend.config import key

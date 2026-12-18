@@ -26,7 +26,8 @@ export type Turn = { turn: number; request_id?: string | null; user: { text: str
     citations: Citation[]; recommendations?: Cut[] } }
 export type Session = Omit<Conversation, 'turns'> & { video_ids: string[]; include_speech: boolean; turns: Turn[];
   pending_request?: {
-    question: { text: string; cloud: boolean; anchor?: { turn: number; index: number }; request_id: string }
+    question: { text: string; cloud: boolean; anchor?: { turn: number; index: number }; request_id: string;
+      longer_budget?: boolean }
     state: 'running' | 'failed' | 'cancelled' | 'interrupted'; error?: string
   } | null; next_before: number | null }
 export type Seek = { sourceId: string; start: number; end?: number; play?: boolean }

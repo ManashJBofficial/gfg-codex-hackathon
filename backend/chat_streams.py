@@ -72,7 +72,9 @@ class ChatStreams:
 
     def _admit(self, project, conversation, question, live, retry):
         request_id = question["request_id"]
-        digest = key(question["text"], question["anchor"], question["cloud"])
+        longer_budget = bool(question.get("longer_budget"))
+        digest = (key(question["text"], question["anchor"], question["cloud"], True) if longer_budget
+                  else key(question["text"], question["anchor"], question["cloud"]))
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             convo = conversation_row(db, project, conversation)
@@ -181,7 +183,8 @@ class ChatStreams:
             with observe_progress(notify):
                 saved = Conversations(self.engine).send(
                     project, conversation, question["text"], question["anchor"], run.cancel,
-                    cloud=question["cloud"], require_ready=True, request_key=request_id, streaming=True, strict_cloud=True)
+                    cloud=question["cloud"], require_ready=True, request_key=request_id, streaming=True,
+                    strict_cloud=True, longer_budget=bool(question.get("longer_budget")))
             # A legacy request may have committed the same key while this stream was waiting.
             with self.store.connect() as db:
                 db.execute("""UPDATE conversation_stream_request SET state='complete',error=NULL,updated=CURRENT_TIMESTAMP

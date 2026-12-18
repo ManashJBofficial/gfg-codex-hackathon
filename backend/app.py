@@ -251,6 +251,7 @@ class ConversationMessage(BaseModel):
     anchor: ConversationAnchor | None = None
     cloud: bool | None = None
     request_id: str | None = Field(default=None, min_length=8, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")
+    longer_budget: bool = False
 
 
 class StreamingMessage(ConversationMessage):
@@ -965,7 +966,8 @@ def create_app(settings=None):
                                                  request_id=body.request_id, query=text)
                  if body.cloud is None else body.cloud)
         work = asyncio.create_task(asyncio.to_thread(local.providers.job(sessions.send, project_id, conversation_id, text,
-             anchor, cancelled, cloud=cloud, require_ready=True, request_key=body.request_id, strict_cloud=True)))
+             anchor, cancelled, cloud=cloud, require_ready=True, request_key=body.request_id, strict_cloud=True,
+             longer_budget=body.longer_budget)))
         try:
             while not work.done():
                 if await request.is_disconnected():
@@ -987,7 +989,7 @@ def create_app(settings=None):
                                                  request_id=body.request_id, query=text)
                  if body.cloud is None else body.cloud)
         question = dict(text=text, anchor=body.anchor.model_dump() if body.anchor else None,
-                        cloud=cloud, request_id=body.request_id)
+                        cloud=cloud, request_id=body.request_id, longer_budget=bool(body.longer_budget))
 
         def contract(result):
             return contracted(request, result, result["scope_source_ids"], project=project_id, conversation=conversation_id)

@@ -102,7 +102,7 @@ class Settings:
     context_frames: int = 7
     context_workers: int = 2
     query_workers: int = 2
-    query_seconds: int = 15
+    query_seconds: int = 32
     conversation_context_bytes: int = 135_000
     query_thinking: bool = False
     provider_daily_requests: int = 1200
@@ -249,7 +249,7 @@ class Settings:
             context_frames=int(os.getenv("VIDEO_CONTEXT_FRAMES", "7")),
             context_workers=int(os.getenv("VIDEO_CONTEXT_WORKERS", "2")),
             query_workers=int(os.getenv("VIDEO_QUERY_WORKERS", "2")),
-            query_seconds=int(os.getenv("VIDEO_QUERY_SECONDS", "15")),
+            query_seconds=int(os.getenv("VIDEO_QUERY_SECONDS", "32")),
             conversation_context_bytes=int(os.getenv("VIDEO_CONVERSATION_CONTEXT_BYTES", "135000")),
             query_thinking=os.getenv("VIDEO_QUERY_THINKING", "0") == "1",
             provider_daily_requests=int(os.getenv("VIDEO_PROVIDER_DAILY_REQUESTS", "1200")),

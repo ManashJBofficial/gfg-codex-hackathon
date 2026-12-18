@@ -50,9 +50,10 @@ function CiteTile({ cite, seek, follow, focused, tileRef }: {
   </div>
 }
 
-function ChatTurn({ turn, anchor, seek, focus, activity, reveal, names }: {
+function ChatTurn({ turn, anchor, seek, focus, activity, reveal, names, retryLonger, retryLongerDisabled }: {
   turn: Turn; anchor?: Anchor; seek: (target: Seek) => void; focus: (anchor: Anchor) => void; activity?: ReactNode;
-  reveal: (node: HTMLElement | null) => void; names: Map<string, string>
+  reveal: (node: HTMLElement | null) => void; names: Map<string, string>;
+  retryLonger?: () => void; retryLongerDisabled?: boolean
 }) {
   const [expanded, setExpanded] = useState(false)
   const [copyStatus, setCopyStatus] = useState('')
@@ -70,6 +71,8 @@ function ChatTurn({ turn, anchor, seek, focus, activity, reveal, names }: {
   const clips = assistant.stale ? [] : assistant.recommendations ?? []
   const execution = assistant.execution
   const hybrid = execution?.mode === 'hybrid' || (!execution && ['deepseek', 'openai-compatible'].includes(assistant.mode ?? ''))
+  const localFallback = !activity && execution?.mode === 'local' && execution?.requested_mode === 'hybrid'
+    && execution?.fallback?.some(reason => reason === 'deadline' || reason === 'citation_validation')
   return <article className="chat-turn">
     <p className="user-question">{turn.user.text}</p>
     {activity}
@@ -81,6 +84,7 @@ function ChatTurn({ turn, anchor, seek, focus, activity, reveal, names }: {
         return citation ? { title: 'Jump to ' + citation.filename + ' at ' + clock(citation.start),
           open: () => seek({ sourceId: citation.video_id, start: citation.start }) } : undefined
       }} /></div>
+      {localFallback && assistant.notice && <p className="workspace-note" role="status">{assistant.notice}</p>}
       {assistant.stale && <p className="workspace-note">Historical answer. Its evidence has changed.</p>}
       {!!clips.length && <div className="recommendations">{clips.map(clip => {
         const proof = contract?.suggested_cuts?.find(item =>
@@ -152,6 +156,8 @@ function ChatTurn({ turn, anchor, seek, focus, activity, reveal, names }: {
             .then(() => setCopyStatus('Copied'), () => setCopyStatus('Could not copy'))}>
           <Icon name={copyStatus === 'Copied' ? 'check' : 'copy'} size={15} /></button></Tooltip>}
         <span className="copy-status" role="status">{copyStatus}</span>
+        {localFallback && retryLonger && <button className="studio-button" type="button" disabled={retryLongerDisabled}
+          onClick={retryLonger}>Retry with longer budget</button>}
       {(execution || assistant.mode) && <details className="answer-limits">
         <summary>{hybrid ? 'Hybrid reasoning' : 'Local search'}{execution?.requested_mode === 'hybrid' && !hybrid ? ' · local fallback' : ''}</summary>
         <p>{citations.length} evidence {citations.length === 1 ? 'citation' : 'citations'}
@@ -321,6 +327,29 @@ export function ChatWorkspace({ project, id, title, onChange, cloudAccess, chatW
     } finally { setResolvingPending(false) }
   }
 
+  function retryLonger(question: string) {
+    if (!ready || running || resolvingPending || pending) return
+    setError('')
+    queueQuestion(project.id, id, question, true, undefined, true)
+    followLatest.current = true
+    void runChatRequest(project.id, id)
+  }
+
+  async function retryLongerPending() {
+    if (!pending || running || resolvingPending || !ready || pending.creation) return
+    setResolvingPending(true)
+    setError('')
+    try {
+      await dismissChatRequest(project.id, id)
+      queueQuestion(project.id, id, pending.question.text, pending.question.cloud, pending.question.anchor, true)
+      followLatest.current = true
+      void runChatRequest(project.id, id)
+    } catch (error) {
+      setError(errorMessage(error))
+      history.refresh()
+    } finally { setResolvingPending(false) }
+  }
+
   async function stop() {
     try { await stopChatRequest(project.id, id) }
     catch (error) { setError(errorMessage(error)) }
@@ -387,7 +416,9 @@ export function ChatWorkspace({ project, id, title, onChange, cloudAccess, chatW
           {!history.loading && !history.error && !turns.length && !pending &&
             <Empty icon="chat" title="Start the conversation"><p>Ask a question about this footage to see the answer and its sources.</p></Empty>}
           {turns.map(turn => <ChatTurn key={turn.turn} turn={turn} anchor={anchor} seek={showEvidence}
-            focus={useCitation} reveal={reveal} names={names} />)}
+            focus={useCitation} reveal={reveal} names={names}
+            retryLonger={() => retryLonger(turn.user.text)}
+            retryLongerDisabled={running || Boolean(pending) || resolvingPending} />)}
           {pending && <ChatTurn turn={{
             turn: (latest ?? 0) + 1, user: { text: pending.question.text }, contract: preview?.contract,
             assistant: { answer: preview?.answer ?? '', citations: preview?.citations ?? [],
@@ -406,6 +437,9 @@ export function ChatWorkspace({ project, id, title, onChange, cloudAccess, chatW
                     disabled={resolvingPending || (!pending.creation && !session)} onClick={retry}>Retry message</button>}
                   {pending.question.cloud && !pending.creation && <button className="studio-button" type="button"
                     disabled={!ready || resolvingPending} onClick={() => void retryLocally()}>Retry with Local search</button>}
+                  {pending.question.cloud && !pending.creation && pending.retryable !== false &&
+                    <button className="studio-button" type="button" disabled={!ready || resolvingPending}
+                      onClick={() => void retryLongerPending()}>Retry with longer budget</button>}
                   <button className="studio-button" type="button" disabled={resolvingPending}
                     onClick={() => void dismiss()}>Dismiss pending message</button>
                 </div>

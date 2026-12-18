@@ -518,8 +518,9 @@ $env:HF_HUB_OFFLINE = '1'
 ### Mixed questions in one persistent conversation
 
 Saved request diagnostics showed that the older conversation's negative visual
-search reached the 15-second deadline with hybrid reasoning enabled and no
-citation anchor. Original-frame decoding accounted for 9.75 s. The fresh
+search reached the then-default 15-second deadline (now 32 seconds by default)
+with hybrid reasoning enabled and no citation anchor. Original-frame decoding
+accounted for 9.75 s. The fresh
 conversation completed both candidate checks in 13.91 s, so the observed
 difference was the completed verification work within the deadline. The
 recorded requests do not identify what caused decoding to take longer.

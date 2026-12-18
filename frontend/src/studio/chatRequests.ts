@@ -5,7 +5,7 @@ import type { Citation, Conversation, Cut, ResultMetadata, Session, Turn } from 
 import { streamChat, StreamFailure } from './chatStream'
 
 export type Anchor = { turn: number; index: number }
-type Question = { text: string; cloud: boolean; anchor?: Anchor; request_id: string }
+type Question = { text: string; cloud: boolean; anchor?: Anchor; request_id: string; longer_budget?: boolean }
 type Creation = { name: string; scope: 'video' | 'selected'; video_ids: string[] }
 type Pending = { project: string; id: string; question: Question; creation?: Creation; error?: string; retryable?: boolean }
 type Preview = { answer: string; activities: string[]; citations: Citation[]; recommendations: Cut[]; contract?: ResultMetadata }
@@ -100,19 +100,23 @@ export function rememberReasoning(project: string, id: string, choice: boolean) 
   localStorage.setItem('studio-chat-mode:' + project + ':' + id, choice ? 'hybrid' : 'local')
 }
 
-export function beginChat(project: string, videoIds: string[], text: string, cloud: boolean, explicitMode?: boolean) {
+export function beginChat(project: string, videoIds: string[], text: string, cloud: boolean, explicitMode?: boolean,
+  longerBudget = false) {
   const previous = pendingCreation(project)
   if (previous) return previous.id
   const id = crypto.randomUUID().replaceAll('-', '')
   if (explicitMode !== undefined) rememberReasoning(project, id, explicitMode)
-  storeRequest(id, { project, id, question: { text, cloud, request_id: crypto.randomUUID() },
+  storeRequest(id, { project, id, question: { text, cloud, request_id: crypto.randomUUID(),
+    ...(longerBudget ? { longer_budget: true } : {}) },
     creation: { name: title(text), scope: videoIds.length === 1 ? 'video' : 'selected', video_ids: videoIds } })
   return id
 }
 
-export function queueQuestion(project: string, id: string, text: string, cloud: boolean, anchor?: Anchor) {
+export function queueQuestion(project: string, id: string, text: string, cloud: boolean, anchor?: Anchor,
+  longerBudget = false) {
   if (requests.has(id) || active.has(id)) return
-  storeRequest(id, { project, id, question: { text, cloud, anchor, request_id: crypto.randomUUID() } })
+  storeRequest(id, { project, id, question: { text, cloud, anchor, request_id: crypto.randomUUID(),
+    ...(longerBudget ? { longer_budget: true } : {}) } })
 }
 
 const streamPath = (project: string, id: string) => chatPath(project, id) + '/messages/stream'

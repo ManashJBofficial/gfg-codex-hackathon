@@ -60,22 +60,43 @@ class TurnChanged(RuntimeError):
     pass
 
 
+SYNTHESIS_FALLBACK_REASONS = {"deadline", "citation_validation"}
+
+
+def synthesis_fallback(result):
+    return any(item.get("phase") == "synthesis" and item.get("reason") in SYNTHESIS_FALLBACK_REASONS
+               for item in result.get("failures") or [])
+
+
 class HybridUnavailable(RuntimeError):
     def __init__(self, execution, result):
         self.execution = execution
         profile = result.get("provider_usage") or {}
+        diagnostics = result.get("diagnostics") or {}
         calls = []
         for call in profile.get("model_calls", []):
             usage = call.get("usage")
             safe_usage = {field: usage[field] for field in ("prompt_tokens", "completion_tokens")
                           if isinstance(usage, dict) and type(usage.get(field)) is int and usage[field] >= 0}
-            calls.append({field: call.get(field) for field in ("kind", "frames", "wall_ms", "finish")} | safe_usage)
+            calls.append({field: call.get(field) for field in ("kind", "frames", "wall_ms", "finish")} | safe_usage
+                         | {"elapsed_ms": call.get("wall_ms"), "finish_reason": call.get("finish"),
+                            "output_tokens": safe_usage.get("completion_tokens")})
         self.diagnostics = {
             "elapsed_seconds": result.get("elapsed_seconds"),
             "attempts": result.get("attempts"),
             "tasks": result.get("tools", []),
+            "tool": diagnostics.get("tool"),
+            "route": diagnostics.get("route"),
             "ranges": [{field: bounds[field] for field in ("start", "end")} for bounds in result.get("ranges", [])],
             "context_bytes": (result.get("knowledge_context") or {}).get("bytes"),
+            "packet_bytes": diagnostics.get("packet_bytes"),
+            "prompt_bytes": diagnostics.get("prompt_bytes"),
+            "claim_limit": diagnostics.get("claim_limit"),
+            "token_limit": diagnostics.get("token_limit"),
+            "review": diagnostics.get("review"),
+            "failure_phase": diagnostics.get("failure_phase"),
+            "failure_reason": diagnostics.get("failure_reason"),
+            "budget": diagnostics.get("budget"),
             "stages_ms": profile.get("stages_ms", {}),
             "failures": [{field: item[field] for field in ("phase", "reason", "validation") if field in item}
                          for item in result.get("failures", [])],
@@ -827,14 +848,17 @@ class Conversations:
                                next_before=rows[limit-1]["turn"] if len(rows) > limit else None)
 
     def send(self, project, conversation, text, anchor, cancelled, *, cloud=False, require_ready=False,
-             request_key=None, streaming=False, strict_cloud=False):
+             request_key=None, streaming=False, strict_cloud=False, longer_budget=False):
         if request_key is not None:
             lock = self.engine.conversation_locks[hash(conversation) % len(self.engine.conversation_locks)]
             with lock:
-                return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, request_key, streaming, strict_cloud)
-        return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, None, streaming, strict_cloud)
+                return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, request_key,
+                                  streaming, strict_cloud, longer_budget)
+        return self._send(project, conversation, text, anchor, cancelled, cloud, require_ready, None, streaming,
+                          strict_cloud, longer_budget)
 
-    def _send(self, project, conversation, text, anchor, cancelled, cloud, require_ready, request_key, streaming, strict_cloud):
+    def _send(self, project, conversation, text, anchor, cancelled, cloud, require_ready, request_key, streaming,
+              strict_cloud, longer_budget=False):
         from .conversational import FOLLOWUP, UNRESOLVED_SUBJECT, converse
         from .conversation_context import whole_recording_request
         from .intent import requested_clock, requested_interval, visual_only
@@ -846,7 +870,7 @@ class Conversations:
             progress("planning")
             snapshot = coverage_snapshot(db, convo)
             if request_key:
-                request_digest = key(text, anchor, cloud)
+                request_digest = key(text, anchor, cloud, True) if longer_budget else key(text, anchor, cloud)
                 prior_request = db.execute("SELECT * FROM conversation_turn WHERE conversation=? AND request_key=?",
                                            (conversation, request_key)).fetchone()
                 if prior_request:
@@ -972,12 +996,14 @@ class Conversations:
                         effective_query = contextual_query(previous_topic, text)
                 result = converse(self.engine, project, convo["video_ids"] or None, effective_query,
                                   convo["include_speech"], cloud, cancelled, focus=focus,
-                                  observe_validation=checks.append, require_ready=require_ready)
+                                  observe_validation=checks.append, require_ready=require_ready,
+                                  longer_budget=longer_budget)
                 grounded_abstention = (result.get("outcome") == "insufficient_evidence"
                                        and not result.get("failures"))
                 if (strict_cloud and cloud and not grounded_abstention
                         and result.get("outcome") != "clarification_required"
                         and not result.get("completed_empty_visual_search")
+                        and not synthesis_fallback(result)
                         and (execution := result.get("execution")) and execution["mode"] == "local"):
                     raise HybridUnavailable(execution, result)
                 message, items, links, mode = result["answer"], result["findings"], [], result["mode"]
@@ -985,7 +1011,7 @@ class Conversations:
                                                       "provider_usage", "elapsed_seconds", "failures",
                                                       "claim_diagnostics", "ranking", "knowledge_context", "outcome",
                                                       "editorial_review", "evidence_plan", "synthesis_packets",
-                                                      "event_candidate_batches", "execution")
+                                                      "event_candidate_batches", "execution", "diagnostics")
                           if key in result}
                 extras["cited_points"] = [dict(text=claim["text"], labels=[ref[1:] for ref in claim["refs"]])
                                           for claim in result.get("claims", [])]

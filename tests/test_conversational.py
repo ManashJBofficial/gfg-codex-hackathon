@@ -970,3 +970,152 @@ class ConversationalTests(unittest.TestCase):
                                      None, Event(), cloud=True, strict_cloud=True)
         self.assertEqual(grounded["assistant"]["execution"]["mode"], "local")
         self.assertEqual(grounded["assistant"]["outcome"], "insufficient_evidence")
+
+    def test_explicit_multi_recording_comparison_routes_to_bounded_digest(self):
+        self.store.set_workspace_cloud_consent(self.settings, {"context", "frames", "transcripts"})
+        self.draft_claims = [dict(text="The final scene shows the repaired brass beacon.", refs=["@brass beacon"])]
+        query = "Compare what happens across both recordings and explain how the two sessions differ."
+        result = self.ask(query, ids=None, speech=True, cloud=True)
+        self.assertEqual(result["mode"], "deepseek", result.get("failures"))
+        diagnostics = result["diagnostics"]
+        self.assertEqual(diagnostics["route"], "comparison_progression")
+        self.assertEqual(diagnostics["tool"], "overview")
+        self.assertLessEqual(diagnostics["packet_bytes"], 19_000)
+        self.assertEqual(diagnostics["claim_limit"], 7)
+        self.assertEqual(diagnostics["token_limit"], 1200)
+        self.assertEqual(diagnostics["review"]["outcome"], "completed")
+        self.assertTrue(all({"elapsed_ms", "output_tokens", "finish_reason"} <= set(call)
+                            for call in diagnostics["model_calls"]))
+        self.assertTrue(result["findings"])
+
+    def test_slow_answer_leaves_review_reserve_and_returns_local_fallback(self):
+        from time import sleep
+        self.store.set_workspace_cloud_consent(self.settings, {"context", "frames", "transcripts"})
+        object.__setattr__(self.engine.settings, "query_seconds", 4)
+        object.__setattr__(self.engine.reasoner.settings, "query_seconds", 4)
+
+        def slow(request):
+            data = json.loads(request.content)
+            prompt = data["messages"][-1]["content"][0]["text"]
+            if "Independently check draft claims" in prompt:
+                raise AssertionError("Review call was sent without its reserved time.")
+            if " Evidence: " in prompt:
+                sleep(2.8)
+            return self.provider(request)
+
+        self.engine.reasoner.close()
+        self.engine.reasoner._client = httpx.Client(transport=httpx.MockTransport(slow))
+        sessions = Conversations(self.engine)
+        convo = sessions.create(self.project, "Slow compare", "project", [], True)
+        query = "Compare what happens across both recordings and explain how the two sessions differ."
+        turn = sessions.send(self.project, convo["id"], query, None, Event(), cloud=True, strict_cloud=True)
+        assistant = turn["assistant"]
+        self.assertEqual(assistant["mode"], "local")
+        self.assertEqual(assistant["outcome"], "partial")
+        self.assertEqual(assistant["execution"]["requested_mode"], "hybrid")
+        self.assertIn("deadline", assistant["execution"]["fallback"])
+        self.assertIn("Local fallback (deadline)", assistant["notice"])
+        self.assertIn("grounded local answer", assistant["notice"])
+        diagnostics = assistant["diagnostics"]
+        self.assertEqual(diagnostics["route"], "comparison_progression")
+        self.assertEqual(diagnostics["tool"], "overview")
+        self.assertEqual(diagnostics["failure_phase"], "synthesis")
+        self.assertEqual(diagnostics["failure_reason"], "deadline")
+        self.assertEqual(diagnostics["review"]["outcome"], "skipped_deadline")
+        self.assertEqual(diagnostics["review"]["skipped"], "answer_left_less_than_reserve")
+        self.assertLess(diagnostics["budget"]["answer_remaining_seconds"],
+                        diagnostics["budget"]["reserve_seconds"])
+        self.assertFalse(diagnostics["budget"]["longer_budget"])
+        self.assertGreater(diagnostics["packet_bytes"], 0)
+        self.assertEqual(diagnostics["claim_limit"], 7)
+        self.assertEqual(diagnostics["token_limit"], 1200)
+        answer_calls = [call for call in diagnostics["model_calls"] if call["kind"] == "conversation_answer"]
+        self.assertEqual(len(answer_calls), 1)
+        self.assertEqual(answer_calls[0]["finish_reason"], "stop")
+        self.assertEqual(answer_calls[0]["output_tokens"], 36)
+        self.assertGreaterEqual(answer_calls[0]["elapsed_ms"], 2000)
+        self.assertFalse(any(call["kind"] == "conversation_claim_review"
+                             for call in diagnostics["model_calls"]))
+
+    def test_failed_review_returns_local_fallback_with_review_diagnostics(self):
+        self.store.set_workspace_cloud_consent(self.settings, {"context", "frames", "transcripts"})
+        calls = []
+
+        def handler(request):
+            data = json.loads(request.content)
+            prompt = data["messages"][-1]["content"][0]["text"]
+            if "Independently check draft claims" in prompt:
+                calls.append("review")
+                raise httpx.ReadTimeout("Synthetic review timeout.", request=request)
+            if " Evidence: " in prompt:
+                calls.append("answer")
+                packet = json.loads(prompt.rsplit(" Evidence: ", 1)[1])
+                alias = next((name for name, row in packet.items()
+                              if "brass beacon" in str(row.get("text", ""))), next(iter(packet)))
+                answer = dict(claims=[dict(type="fact", text="The journey finishes at the repaired brass beacon.",
+                                           refs=[alias])], uncertainty="", more=[])
+                return httpx.Response(200, json=dict(model="deepseek-flash",
+                    usage=dict(prompt_tokens=120, completion_tokens=36),
+                    choices=[dict(finish_reason="stop", message=dict(content=encode(answer)))]))
+            return self.provider(request)
+
+        self.engine.reasoner.close()
+        self.engine.reasoner._client = httpx.Client(transport=httpx.MockTransport(handler))
+        sessions = Conversations(self.engine)
+        convo = sessions.create(self.project, "Failed review", "project", [], True)
+        query = "Compare what happens across both recordings and explain how the two sessions differ."
+        turn = sessions.send(self.project, convo["id"], query, None, Event(), cloud=True, strict_cloud=True)
+        assistant = turn["assistant"]
+        self.assertEqual(calls, ["answer", "review"])
+        self.assertEqual(assistant["mode"], "local")
+        self.assertEqual(assistant["outcome"], "partial")
+        self.assertEqual(assistant["execution"]["requested_mode"], "hybrid")
+        self.assertIn("citation_validation", assistant["execution"]["fallback"])
+        self.assertIn("Local fallback (citation_validation)", assistant["notice"])
+        diagnostics = assistant["diagnostics"]
+        self.assertTrue(diagnostics["review"]["attempted"])
+        self.assertEqual(diagnostics["review"]["outcome"], "deadline")
+        self.assertEqual(diagnostics["failure_phase"], "synthesis")
+        self.assertEqual(diagnostics["failure_reason"], "citation_validation")
+        self.assertEqual(diagnostics["route"], "comparison_progression")
+        self.assertTrue(any(item["phase"] == "claim_review" and item["reason"] == "deadline"
+                            for item in assistant["failures"]))
+
+    def test_synthesis_fallback_without_local_evidence_returns_clear_message(self):
+        self.store.set_workspace_cloud_consent(self.settings, {"context", "frames", "transcripts"})
+        self.engine.reasoner.close()
+        self.engine.reasoner._client = httpx.Client(
+            transport=httpx.MockTransport(lambda request: (_ for _ in ()).throw(
+                httpx.ReadTimeout("Synthetic synthesis timeout.", request=request))))
+        sessions = Conversations(self.engine)
+        convo = sessions.create(self.project, "No local fallback", "video", ["first"], True)
+        with patch("backend.conversational.coverage_reply", return_value=("", [])):
+            turn = sessions.send(self.project, convo["id"], "Summarize this recording from beginning to end.",
+                                 None, Event(), cloud=True, strict_cloud=True)
+        assistant = turn["assistant"]
+        self.assertEqual(assistant["mode"], "local")
+        self.assertEqual(assistant["outcome"], "insufficient_evidence")
+        self.assertEqual(assistant["citations"], [])
+        self.assertIn("no grounded local answer was available", assistant["answer"])
+        self.assertIn("Local fallback (deadline)", assistant["notice"])
+        self.assertEqual(assistant["diagnostics"]["failure_phase"], "synthesis")
+
+    def test_hybrid_diagnostics_and_longer_budget_flag_are_persisted(self):
+        self.store.set_workspace_cloud_consent(self.settings, {"context", "frames", "transcripts"})
+        self.draft_claims = [dict(text="The final scene shows the repaired brass beacon.", refs=["@brass beacon"])]
+        self.engine.reasoner.close()
+        self.engine.reasoner._client = httpx.Client(transport=httpx.MockTransport(self.provider))
+        sessions = Conversations(self.engine)
+        convo = sessions.create(self.project, "Diagnostics", "video", ["first"], True)
+        turn = sessions.send(self.project, convo["id"], "Describe the ending.", None, Event(),
+                             cloud=True, strict_cloud=True, longer_budget=True)
+        assistant = turn["assistant"]
+        self.assertEqual(assistant["mode"], "deepseek", assistant.get("failures"))
+        diagnostics = assistant["diagnostics"]
+        self.assertTrue(diagnostics["budget"]["longer_budget"])
+        self.assertEqual(diagnostics["budget"]["query_seconds"], 60)
+        self.assertEqual(diagnostics["review"]["outcome"], "completed")
+        self.assertIsNone(diagnostics["failure_phase"])
+        self.assertTrue(diagnostics["model_calls"])
+        self.assertTrue(all({"elapsed_ms", "output_tokens", "finish_reason"} <= set(call)
+                            for call in diagnostics["model_calls"]))

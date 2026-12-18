@@ -9981,6 +9981,11 @@
               }
             ],
             "title": "Request Id"
+          },
+          "longer_budget": {
+            "type": "boolean",
+            "title": "Longer Budget",
+            "default": false
           }
         },
         "type": "object",
@@ -11414,6 +11419,11 @@
             "minLength": 8,
             "pattern": "^[A-Za-z0-9._-]+$",
             "title": "Request Id"
+          },
+          "longer_budget": {
+            "type": "boolean",
+            "title": "Longer Budget",
+            "default": false
           },
           "retry_id": {
             "anyOf": [
