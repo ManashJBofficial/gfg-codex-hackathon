@@ -64,6 +64,10 @@ def whisper_dir() -> Path | None:
     return path.resolve()
 
 
+def speech_settings() -> Path:
+    return _resolve("VIDEO_SPEECH_SETTINGS", data_root() / "settings" / "transcription.json")
+
+
 def database_path() -> Path:
     return _resolve("VIDEO_DB", data_root() / "workspaces" / "library.sqlite3")
 

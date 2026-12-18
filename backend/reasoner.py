@@ -253,6 +253,9 @@ class Reasoner:
                     budget.check()
                 admitted = True
             response = self._client.post(url, json=data, headers=self._headers, **options)
+            # Keep the ledger row attached so structured validation can distinguish
+            # an HTTP-200 response from a valid structured generation.
+            response.provider_request_id = reservation
             if response.status_code == 402 and self.settings.provider == "deepseek":
                 self._set_account_blocked(True)
                 raise ProviderAccountUnavailable()
@@ -589,7 +592,7 @@ class Reasoner:
                     with self._rate_lock:
                         self._rate_until = max(self._rate_until, monotonic() + delay)
                     raise RateLimited(delay) from None
-                if error.response.status_code in {408, 500, 502, 503, 504}:
+                if error.response.status_code in {408, 500, 502, 503, 504, 529}:
                     raise TemporaryProviderError(
                         f"Model provider temporarily unavailable (HTTP {error.response.status_code}).") from None
                 if self.settings.provider == "deepseek":
@@ -610,7 +613,14 @@ class Reasoner:
         finally:
             self._lock.release()
         wall_ms = (perf_counter() - started) * 1000
+        reservation = getattr(response, "provider_request_id", None) if self.settings.cloud else None
         with stage("structured_validation"):
+            from .provider_usage import mark_structured_outcome
+
+            def mark(outcome):
+                if reservation is not None:
+                    mark_structured_outcome(self.store, reservation, outcome)
+
             try:
                 payload = response.json()
                 if not isinstance(payload, dict):
@@ -633,8 +643,15 @@ class Reasoner:
                 result = structured_content(content)
                 if normalize is not None:
                     result = normalize(result)
+                if field := invalid_field(result, schema):
+                    raise InvalidModelOutput(f"Model output failed the structured evidence contract at {field}.")
+            except StructuredOutputLimit:
+                mark("truncated")
+                raise
+            except InvalidModelOutput:
+                mark("invalid")
+                raise
             except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+                mark("invalid")
                 raise InvalidModelOutput("Model returned an unreadable structured result.") from error
-            if field := invalid_field(result, schema):
-                raise InvalidModelOutput(f"Model output failed the structured evidence contract at {field}.")
         return result

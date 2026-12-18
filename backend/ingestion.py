@@ -11,6 +11,7 @@ from .context import audio_pass, context_pass, observation_total
 from .hardware import nvdec_incompatibility
 from .media import ACCELERATED, assert_original
 from .multimodal import build_multimodal
+from .overview import overview_runtime
 from .reasoner import RateLimited, TemporaryProviderError
 from .store import db_asset
 
@@ -541,9 +542,17 @@ class Ingestion:
                 return "waiting_authorization"
             self.stage(source_id, "overview", "running")
             try:
-                saved_overview = self.engine.ensure_overview(current)
+                def report_overview(info):
+                    self.stage(source_id, "overview", "running", progress=info)
+
+                with overview_runtime(stopped=self.stopped, progress=report_overview):
+                    saved_overview = self.engine.ensure_overview(current)
             except TemporaryProviderError as error:
-                self.stage(source_id, "overview", "retry_pending", str(error))
+                if self.stopped():
+                    self.stage(source_id, "overview", "pending",
+                               "Overview was interrupted; completed checkpoints were saved.")
+                else:
+                    self.stage(source_id, "overview", "retry_pending", str(error))
                 raise
             except ConfigurationError as error:
                 state = "waiting_authorization" if self.authorize(current, {"context"}) else "error"

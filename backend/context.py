@@ -54,7 +54,9 @@ def audio_pass(store, source, settings, stopped, *, progress=None):
     try:
         transcribe(store, source, settings, stopped, progress=progress)
     except ValueError as error:
-        if settings.whisper is not None:
+        from .speech_models import configured
+
+        if configured(settings):
             raise
         store.update(source["id"], audio_status="disabled",
                      audio_error=SPEECH_DISABLED + " " + str(error))

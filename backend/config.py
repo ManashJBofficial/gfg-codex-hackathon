@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from .paths import (
     CLIP_CACHE, DATA_ROOT, DATABASE, DIST_ROOT, MEDIA_ROOT, MODEL_ROOT,
-    RESEARCH_ROOT, ROOT, SEMANTIC_MODEL, US, WHISPER_DIR,
+    RESEARCH_ROOT, ROOT, SEMANTIC_MODEL, US, WHISPER_DIR, speech_settings,
 )
 
 PIPELINE = "visual-pts-v2"
@@ -107,6 +107,7 @@ class Settings:
     query_thinking: bool = False
     provider_daily_requests: int = 1200
     provider_daily_tokens: int = 12_000_000
+    speech_preferences: Path | None = None
 
     def __post_init__(self):
         if self.native_ocr not in {"off","stream","adaptive"}:
@@ -253,4 +254,5 @@ class Settings:
             query_thinking=os.getenv("VIDEO_QUERY_THINKING", "0") == "1",
             provider_daily_requests=int(os.getenv("VIDEO_PROVIDER_DAILY_REQUESTS", "1200")),
             provider_daily_tokens=int(os.getenv("VIDEO_PROVIDER_DAILY_TOKENS", "12000000")),
+            speech_preferences=speech_settings(),
         )

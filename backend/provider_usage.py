@@ -9,8 +9,13 @@ class ProviderBudgetExhausted(RuntimeError):
 
 def usage(db, day, provider=None, model=None):
     return dict(db.execute("""SELECT COUNT(*) AS attempts,
-        COALESCE(SUM(status='ok'),0) AS successes, COALESCE(SUM(status='failed'),0) AS failures,
+        COALESCE(SUM(status='ok'),0) AS successes,
+        COALESCE(SUM(status IN ('failed','invalid','truncated')),0) AS failures,
         COALESCE(SUM(status='pending'),0) AS pending,
+        COALESCE(SUM(status IN ('ok','invalid','truncated')),0) AS http_successes,
+        COALESCE(SUM(status='failed'),0) AS http_failures,
+        COALESCE(SUM(status='invalid'),0) AS invalid_responses,
+        COALESCE(SUM(status='truncated'),0) AS truncated_responses,
         COALESCE(SUM(frames),0) AS sampled_frames_attempted,
         COALESCE(SUM(input_tokens),0) AS reported_input_tokens,
         COALESCE(SUM(output_tokens),0) AS reported_output_tokens,
@@ -82,3 +87,12 @@ def reconcile(store, identifier, response, *, sent=True):
     with store.connect() as db:
         db.execute("""UPDATE provider_request SET status=?,input_tokens=?,output_tokens=?,cache_input_tokens=?
                       WHERE id=?""", (status, input_tokens, output_tokens, cache_input, identifier))
+
+
+def mark_structured_outcome(store, identifier, status):
+    """Distinguish validated structured output from HTTP-200 truncated/invalid output."""
+    if not identifier or status not in {"ok", "invalid", "truncated"}:
+        return
+    with store.connect() as db:
+        db.execute("UPDATE provider_request SET status=? WHERE id=? AND status IN ('ok','pending')",
+                   (status, identifier))

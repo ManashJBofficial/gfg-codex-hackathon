@@ -32,6 +32,28 @@
 .setup-completion-summary > div:last-child { border-bottom: 0; }
 .setup-config { padding: 10px; max-width: min(580px, 80vw); overflow: auto; border: 1px solid var(--line); }
 .setup-mcp-recordings { display: grid; gap: 6px; max-height: 150px; overflow: auto; }
+.transcription-setup { width: 100%; }
+.transcription-models { display: grid; gap: 8px; width: 100%; margin: 0; padding: 0; list-style: none; }
+.transcription-model {
+  display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 10px 12px;
+  padding: 12px; border: 1px solid transparent; border-radius: var(--radius); background: var(--surface);
+}
+.transcription-model[data-active] { border-color: var(--accent-line); }
+.transcription-model > svg { color: var(--accent); }
+.transcription-model[data-downloading] > svg { animation: spin .9s linear infinite; }
+.transcription-badge[data-kind="light"] { background: var(--raised); color: var(--muted); }
+.transcription-model strong, .transcription-model small { display: block; overflow-wrap: anywhere; }
+.transcription-model strong { font-size: 14px; }
+.transcription-model small { color: var(--quiet); font-size: 12px; line-height: 1.5; margin-top: 2px; }
+.transcription-model .transcription-error { color: var(--warn); }
+.transcription-badge { display: inline-block; margin-left: 8px; padding: 2px 6px; border-radius: 5px; vertical-align: 1px;
+  background: var(--accent-surface); color: var(--accent); font-size: 10.5px; font-weight: 600; }
+.transcription-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.transcription-actions .settings-status { white-space: nowrap; }
+@media (max-width: 570px) {
+  .transcription-model { grid-template-columns: 18px minmax(0, 1fr); }
+  .transcription-actions { grid-column: 2; justify-content: flex-start; }
+}
 @media (max-width: 570px) {
   .setup-rail ol { width: 100%; gap: 9px 12px; }
   .setup-rail li { gap: 4px; font-size: 11px; }

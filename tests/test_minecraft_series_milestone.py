@@ -70,25 +70,34 @@ class OverviewRecoveryTests(unittest.TestCase):
                                                 dict(id="ending", start=1_000_000, end=2_000_000, body=body)]
         self.reasoner = Mock(settings=SimpleNamespace(provider="deepseek", reasoner_model="deepseek-flash"))
 
-    def test_length_retry_keeps_all_observations_and_persists_the_ending(self):
+    def test_length_failure_switches_to_smaller_batches_and_preserves_ending(self):
+        def digest(number):
+            return dict(title="Segment", overview="A scene changes", activities=[],
+                        chapters=[dict(end_observation=number, title="Scene",
+                                       description="A change is visible", activities=[],
+                                       highlights=[number], uncertainty="")],
+                        notable=[number], uncertainties=[], questions=[])
+
         valid = dict(title="Overview", overview="A scene changes", activities=[],
                      chapters=[dict(end_observation=2, title="Scene", description="A change is visible",
                                     activities=[], highlights=[2], uncertainty="")],
                      notable=[2], uncertainties=[], questions=[])
-        self.reasoner.infer.side_effect = [StructuredOutputLimit(), valid]
+        self.reasoner.infer.side_effect = [StructuredOutputLimit(), digest(1), digest(2), valid]
         result = generate_overview(self.store, self.reasoner, self.source)
         calls = self.reasoner.infer.call_args_list
-        self.assertEqual([call.kwargs["limit"] for call in calls], [4400, 7200])
-        self.assertEqual(calls[0].args[1].split("Observation data: ")[1],
-                         calls[1].args[1].split("Observation data: ")[1])
+        self.assertEqual([call.kwargs["kind"] for call in calls],
+                         ["structured_overview", "overview_batch", "overview_batch", "overview_final"])
+        self.assertEqual([call.kwargs["limit"] for call in calls], [4400, 2800, 2800, 4400])
         self.assertEqual([row["id"] for row in result["chapters"][0]["observations"]], ["early", "ending"])
         self.store.save_overview.assert_called_once()
 
     def test_truncation_and_validation_retries_are_bounded(self):
-        for error, expected in ((StructuredOutputLimit, 3), (InvalidModelOutput, 2)):
+        from backend.overview import OverviewRecoveryError
+
+        for error, expected in ((StructuredOutputLimit, 2), (InvalidModelOutput, 4)):
             self.reasoner.infer.reset_mock(side_effect=True)
             self.reasoner.infer.side_effect = error
-            with self.assertRaises(error):
+            with self.assertRaises(OverviewRecoveryError):
                 generate_overview(self.store, self.reasoner, self.source)
             self.assertEqual(self.reasoner.infer.call_count, expected)
         self.store.save_overview.assert_not_called()

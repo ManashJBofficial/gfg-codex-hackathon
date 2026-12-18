@@ -211,8 +211,36 @@ export function processingCaption(recording: Recording, job?: ProcessingSnapshot
   if (error && !job) return ready?.ready ? 'Ready to chat' : 'Status unavailable'
   const active = job?.state === 'processing' ? job.active_stages ?? [] : []
   const intelligence = job?.intelligence
-  if (ready?.ready && (!job || job.state === 'ready' || intelligence?.requested))
-    return intelligence?.state ? intelligenceCaption(intelligence) : 'Ready to chat'
+  if (ready?.ready && (!job || job.state === 'ready' || intelligence?.requested)) {
+    if (!intelligence?.state) return 'Ready to chat'
+    const stages = job?.stages ?? {}
+    const overview = stages.overview
+    const fusion = stages.fusion
+    const progress = overview?.progress as { phase?: string } | undefined
+    const phase = typeof progress?.phase === 'string' ? progress.phase : ''
+    if (intelligence.state === 'failed') return 'Enhancement failed'
+    if (intelligence.state === 'blocked') return 'Enhancement needs attention'
+    if (intelligence.state === 'paused') return 'Enhancement paused'
+    if (intelligence.state === 'ready') return 'Enhanced ready'
+    if (overview?.state === 'retry_pending' || overview?.state === 'rate_limited') return 'Retrying overview…'
+    if (fusion?.state === 'retry_pending' || fusion?.state === 'rate_limited') return 'Retrying episode intelligence…'
+    if (job?.state === 'retry_scheduled' && overview?.state !== 'ready') return 'Retrying overview…'
+    if (phase === 'final_merge' || phase === 'final_retry' || phase === 'final_fallback') return 'Finalizing intelligence…'
+    if (/retry|split/.test(phase)) return 'Retrying overview…'
+    if (intelligence.state === 'queued') return 'Local ready · enhancement queued'
+    if (intelligence.state === 'running') {
+      if (overview?.state === 'running' || (stages.semantic?.state === 'ready' && overview?.state !== 'ready'))
+        return 'Preparing overview…'
+      if (fusion?.state === 'running') {
+        const fusionRatio = ratio(job?.fusion_progress?.completed, job?.fusion_progress?.total)
+        return 'Building episode intelligence' + (fusionRatio === undefined ? '…' : ' · ' + Math.floor(fusionRatio * 100) + '%')
+      }
+      if (overview?.state === 'ready' && fusion?.state !== 'ready') return 'Finalizing intelligence…'
+      const done = intelligence.observations, total = intelligence.planned_observations
+      return 'Building semantic intelligence' + (done !== undefined && total ? ' · ' + Math.floor(Math.min(1, done / total) * 100) + '%' : '…')
+    }
+    return intelligenceCaption(intelligence)
+  }
   if (!active.length) {
     if (ready?.blockers[0]?.stage === 'knowledge' && (!job || job.state === 'blocked')) return 'Preparing search'
     return job ? stateNames[job.state] : ready ? 'Preparing recording' : 'Checking status'

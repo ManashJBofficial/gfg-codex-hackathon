@@ -4,7 +4,7 @@ import { api, errorMessage } from '../api'
 import type { Project } from '../api'
 import { PRODUCT_NAME } from '../branding'
 import { useResource } from './data'
-import { Diagnostics, MCPSetup, PrivacySetup, ProviderSetup } from './Setup'
+import { Diagnostics, MCPSetup, PrivacySetup, ProviderSetup, TranscriptionSetup } from './Setup'
 import type { SetupState } from './Setup'
 import { Icon, Problem, Select, SkeletonRows } from './ui'
 import type { IconName } from './ui'
@@ -88,7 +88,7 @@ export function Settings({ state, error: loadError, projects, capabilities, refr
     : <SkeletonRows label="Reading settings" rows={2} />
   return <div className="studio-page management-page settings-page">
     <header className="page-heading"><div><h1>Settings</h1><p>Manage how this workspace runs and shares evidence.</p></div></header>
-    <Tabs.Root defaultValue="general" orientation={wideRail ? 'vertical' : 'horizontal'} className="settings-layout">
+    <Tabs.Root defaultValue={new URLSearchParams(location.search).get('tab') === 'models' ? 'models' : 'general'} orientation={wideRail ? 'vertical' : 'horizontal'} className="settings-layout">
       <Tabs.List aria-label="Settings categories" className="settings-tabs">
         {sections.map(section => <Tabs.Trigger className="settings-tab" value={section.id} key={section.id}>
           <Icon name={section.icon} size={17} />{section.name}
@@ -121,6 +121,8 @@ export function Settings({ state, error: loadError, projects, capabilities, refr
           </div>
           <ProviderSetup state={state} changed={refresh} />
         </> : waitForSetup}
+        <div><h3>Speech transcription</h3><p className="settings-description">Faster Whisper transcribes speech on this computer. Audio never leaves this device.</p></div>
+        <TranscriptionSetup />
       </Tabs.Content>
       <Tabs.Content value="privacy" className="settings-panel">
         <div><h2>Privacy</h2><p className="settings-description">Choose which evidence can leave this device.</p></div>

@@ -42,6 +42,7 @@ export type SetupPrivacy = { "cloud": boolean; "transcripts"?: boolean; "frames"
 export type SetupProbe = { "authorize_network"?: boolean; "approve_paid_inference"?: boolean };
 export type SetupProgress = { "step": number; "completed"?: boolean; "default_mode"?: "auto" | "local" };
 export type SetupProvider = { "source": "managed" | "environment" | "local"; "provider"?: "openai-compatible" | "deepseek"; "endpoint"?: string | null; "model"?: string | null; "api_key"?: string | null };
+export type SetupSpeechModel = { "model": "large-v3-turbo" | "small"; "activate"?: boolean };
 export type SourceSummary = { "id": string; "filename": string; "display_name"?: string | null; "duration": number; "status": string; "audio_status": string; "context_status": string; [key: string]: unknown };
 export type SpeechConsent = { "endpoint": string; "model": string; "version": string };
 export type StreamingMessage = { "text": string; "anchor"?: ConversationAnchor | null; "cloud"?: boolean | null; "request_id": string; "retry_id"?: string | null };

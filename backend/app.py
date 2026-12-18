@@ -27,7 +27,7 @@ from .contracts import (AnswerEnvelope, Chapters, ErrorEnvelope, KnowledgeSnapsh
                         Processing, Readiness, SourceSummary, TranscriptPage, answer_contract, processing)
 from .conversations import Conversations, HybridUnavailable, TurnChanged
 from .chat_streams import ChatStreams
-from . import credential_vault, setup_mcp, setup_profile
+from . import credential_vault, setup_mcp, setup_profile, speech_models
 from .conversational import converse
 from .engine import BusyError, Engine, SourceChangedError
 from .evidence import evidence_record
@@ -295,6 +295,11 @@ class SetupProbe(BaseModel):
 class SetupConnect(SetupProvider):
     authorize_sharing: bool = False
     approve_paid_inference: bool = False
+
+
+class SetupSpeechModel(BaseModel):
+    model: Literal["large-v3-turbo", "small"]
+    activate: bool = False
 
 
 class SetupPrivacy(BaseModel):
@@ -576,6 +581,29 @@ def create_app(settings=None):
             readable = bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='source'").fetchone())
         return info | {"database_ready": readable, "ffmpeg": bool(which("ffmpeg") and which("ffprobe")),
                        "cpu_threads": os.cpu_count(), "mcp_sdk": find_spec("mcp") is not None}
+
+    @app.get("/api/system/setup/transcription")
+    def setup_transcription(request: Request):
+        return speech_models.overview(engine(request).settings)
+
+    @app.put("/api/system/setup/transcription")
+    def select_transcription(body: SetupSpeechModel, request: Request):
+        require_own_origin(request, browser_only=True)
+        settings = engine(request).settings
+        with setup_lock:
+            if speech_models.locate(body.model, settings) is None:
+                raise HTTPException(409, speech_models.CATALOG[body.model]["label"]
+                                    + " is not installed. Download it before selecting it.")
+            speech_models.write_preference(settings, body.model)
+        return setup_transcription(request)
+
+    @app.post("/api/system/setup/transcription/download", status_code=202)
+    def download_transcription(body: SetupSpeechModel, request: Request):
+        require_own_origin(request, browser_only=True)
+        settings = engine(request).settings
+        with setup_lock:
+            speech_models.DOWNLOADS.start(settings, body.model, body.activate)
+        return setup_transcription(request)
 
     @app.get("/api/system/setup/mcp")
     def setup_mcp_state(request: Request):

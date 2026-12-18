@@ -13,6 +13,7 @@ from .config import US, encode
 from .media import assert_original
 from .retrieval import STOP_WORDS, reformulate, token_variants, tokens
 from .semantic import encoder
+from .speech_models import speech_label, transcriber
 from .store import add_text, db_asset, invalidate_speech_context, revise
 from .telemetry import progress
 
@@ -136,12 +137,10 @@ def transcribe(store, source, settings, stopped, requested=None, limit=None, pro
         if full_selection and end_at == asset.duration and source["audio_status"] != "complete":
             store.update(source_id, audio_status="complete", audio_error=None)
         return
-    if settings.whisper is None or not all((settings.whisper / name).is_file() for name in
-                                          ("model.bin", "config.json", "tokenizer.json")):
-        raise ValueError("Set VIDEO_WHISPER_DIR to the existing offline Faster Whisper Small snapshot.")
+    speech_model = transcriber(settings)
 
     store.update(source_id, audio_status="working", audio_error=None)
-    processor = SpeechProcessor(settings.whisper, batch=settings.audio_batch, device=settings.audio_device)
+    processor = SpeechProcessor(speech_model["path"], batch=settings.audio_batch, device=settings.audio_device)
     dense = None
     started = perf_counter()
     total = sum(len(missing) for _, missing in pending.values())
@@ -196,7 +195,8 @@ def transcribe(store, source, settings, stopped, requested=None, limit=None, pro
                                duplicate_skipped_seconds=detected if duplicate is not None or covered_mix else 0,
                                submitted_seconds=0, model_seconds=0, inference_seconds=0, device=None,
                                vad_seconds=vad_seconds, decode_seconds=decode_seconds,
-                               decoded_audio_seconds=decoded_audio_seconds)
+                               decoded_audio_seconds=decoded_audio_seconds,
+                               speech_model=speech_model["name"])
                 decode_seconds = decoded_audio_seconds = 0
                 if status == "transcribed":
                     clips = [dict(start=0, end=len(signal))] if force else spans
@@ -269,6 +269,14 @@ def audio_state(store, source):
                 checkpoints=checkpoints)
 
 
+def speech_windows(db, source):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='speech_checkpoint'").fetchone() is None:
+        return []
+    return [(row[0], row[1], row[2], row[3]) for row in db.execute(
+        """SELECT track,start,end,json_extract(details,'$.speech_model') FROM speech_checkpoint
+           WHERE source=? AND status='transcribed'""", (source,))]
+
+
 def speech_findings(db, source, query, limit=6, *, bounds=None, observe_channels=None, semantic_quota=0,
                     lexical_only=False, overlap=False):
     cleaned = re.sub(
@@ -328,6 +336,7 @@ def speech_findings(db, source, query, limit=6, *, bounds=None, observe_channels
     weight = {base: 1 + log((len(matched) + 1) / (count + 1)) for base, count in frequency.items()}
     results = []
     dense = []
+    windows = speech_windows(db, source)
     for row in rows:
         hits = matched.get(row["id"], set())
         score = (float((np.frombuffer(row["vector"], dtype="<f4") @ queries.T).max())
@@ -343,7 +352,7 @@ def speech_findings(db, source, query, limit=6, *, bounds=None, observe_channels
         evidence = {name: row[name] for name in ("id", "track", "start", "end", "text")}
         results.append(((-len(hits), -score, -strength, lexical.get(row["id"], 101)),
                         evidence | dict(kind="transcript", verdict="indexed", match="direct" if hits else "related",
-                                        model="Faster Whisper Small", answer=row["text"],
+                                        model=speech_label(windows, row["track"], row["start"]), answer=row["text"],
                                         search_hits=len(hits), search_strength=round(strength, 4),
                                         search_dense=round(score, 4),
                                         evidence=[evidence | {"kind": "transcript"}])))

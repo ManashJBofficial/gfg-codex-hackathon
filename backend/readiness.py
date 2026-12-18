@@ -1,5 +1,6 @@
 """Contract for whole-scope conversational access, independent of partial search."""
 from .config import US
+from .speech_models import configured
 from .conversations import TurnChanged
 
 
@@ -19,7 +20,7 @@ def conversation_readiness(engine, source, job, overview, fusion, knowledge_read
     blockers = []
     coverage = source["coverage"]
     speech = coverage["transcript_segments"]
-    audio_applicable = bool(speech or engine.settings.whisper and
+    audio_applicable = bool(speech or configured(engine.settings) and
                             any(stream.get("codec_type") == "audio" for stream in source["streams"]))
     stages = (job or {}).get("stages", {})
 

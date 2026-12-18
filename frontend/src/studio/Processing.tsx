@@ -28,6 +28,8 @@ const stageStateLabels: Record<StageState, string> = {
   done: 'done', active: 'in progress', paused: 'paused', attention: 'needs attention', pending: 'pending', skipped: 'skipped',
 }
 
+const settingsModels = (project: string) => page('settings', project) + '?tab=models'
+
 function deviceLabel(mode: string) {
   if (mode.toLowerCase() === 'cpu') return 'CPU'
   if (mode.toLowerCase().startsWith('cuda')) return 'CUDA GPU'
@@ -263,7 +265,9 @@ function JobRow({ recording, project, enhancement, enhance }: {
         : intelligence.observations !== undefined && intelligence.planned_observations
           ? intelligence.observations + ' of ' + intelligence.planned_observations + ' scene windows' : state ?? 'pending') })
   }
-  const enhanceable = Boolean(enhancement?.available) && canEnhance(intelligence)
+  const localReady = Boolean(readiness?.ready)
+  const enhanceable = localReady && canEnhance(intelligence)
+  const enhanceFailed = enhanceable && intelligence?.state === 'failed'
   const enhancing = intelligence?.state === 'running' || intelligence?.state === 'queued' || intelligence?.state === 'paused'
   const visualHardware = job?.stages.visual?.hardware as Hardware | undefined
   const speechHardware = job?.stages.speech?.hardware as Hardware | undefined
@@ -356,9 +360,17 @@ function JobRow({ recording, project, enhancement, enhance }: {
     finally { setPendingAction('') }
   }
 
+  const enhanceLabel = enhanceFailed ? 'Retry enhancement' : 'Enhance'
+  const enhanceAction = !enhanceable ? null : enhancement?.available ? (
+    <button type="button" className="queue-action" disabled={busy} title="Build enhanced intelligence from the completed local index"
+      onClick={() => enhance([recording.id])}><Icon name={enhanceFailed ? 'retry' : 'spark'} size={14} />{enhanceLabel}</button>
+  ) : (
+    <a className="queue-action" href={settingsModels(project)} title={enhancement?.reason || 'Connect an AI provider in Settings to enable Enhanced processing.'}>
+      <Icon name="spark" size={14} />{enhanceLabel}</a>
+  )
   const primaryAction = statusFailure ? (
     <button type="button" className="queue-action" onClick={refresh}><Icon name="retry" size={14} />Retry status</button>
-  ) : canPause ? (
+  ) : enhanceFailed ? enhanceAction : canPause ? (
     <button type="button" className="queue-action" disabled={busy} data-pending={pendingAction ? 'true' : undefined}
       onClick={() => void action('/ingestion/pause', 'Pause requested', 'Requesting pause…')}>
       <Icon name={pendingAction ? 'activity' : 'pause'} size={14} />Pause</button>
@@ -366,7 +378,8 @@ function JobRow({ recording, project, enhancement, enhance }: {
     <button type="button" className="queue-action" disabled={busy} data-pending={pendingAction ? 'true' : undefined}
       onClick={() => void action('/resume', retry ? 'Retry requested' : 'Resume requested', retry ? 'Requesting retry…' : 'Requesting resume…')}>
       <Icon name={pendingAction ? 'activity' : retry ? 'retry' : 'play'} size={14} />{retry ? 'Retry' : 'Resume'}</button>
-  ) : readiness?.ready && (!job || status === 'ready') ? (
+  ) : enhanceAction
+  const chatAction = localReady && !statusFailure ? (
     <a className="queue-action" href={page('chat', project)} title="Start a conversation"><Icon name="chat" size={14} />Chat</a>
   ) : null
 
@@ -411,6 +424,7 @@ function JobRow({ recording, project, enhancement, enhance }: {
         </div>
         <div className="queue-row-actions">
           {primaryAction}
+          {chatAction}
           <details className="chat-actions queue-menu"
             onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }}
             onKeyDown={event => {
@@ -423,10 +437,6 @@ function JobRow({ recording, project, enhancement, enhance }: {
               <a href={page('recording', project, recording.id)} onClick={event => {
                 event.currentTarget.closest('details')?.removeAttribute('open')
               }}>Open recording</a>
-              {enhanceable && <button type="button" disabled={busy || Boolean(statusFailure)} onClick={event => {
-                event.currentTarget.closest('details')?.removeAttribute('open')
-                enhance([recording.id])
-              }}>{intelligence?.state === 'failed' ? 'Retry enhancement' : 'Enhance'}</button>}
               {canCancel && <button type="button" className="danger-text" disabled={busy || Boolean(statusFailure)}
                 onClick={event => {
                   const menu = event.currentTarget.closest('details')
@@ -527,18 +537,25 @@ export function Processing({ project, target, registered, importWarning, dismiss
   const sizeValues = all.map(video => numberValue(jobs[video.id]?.size_bytes) ?? numberValue(video.size))
     .filter((value): value is number => value !== undefined)
   const totalSize = sizeValues.length ? sizeValues.reduce((total, value) => total + value, 0) : undefined
-  const eligible = all.filter(video => canEnhance(jobs[video.id]?.intelligence)).map(video => video.id)
+  const eligible = all.filter(video => canEnhance(jobs[video.id]?.intelligence) && chatReadiness(video, jobs[video.id])?.ready)
+    .map(video => video.id)
+  const providerMissing = Boolean(enhancement.status && !enhancement.status.available)
   return <div className="studio-page processing-page">
     <header className="page-heading row spread wrap processing-heading">
       <div><h1>Recording Status</h1>
         <p>Indexing, intelligence and chat readiness for {project.name}.</p></div>
       <div className="row wrap processing-heading-actions">
-        {enhancement.status?.available && eligible.length > 0 && <button type="button" className="studio-button"
-          onClick={() => enhance(eligible)} title="Build enhanced intelligence for recordings that are not enhanced yet">
-          <Icon name="spark" size={16} />{eligible.length === 1 ? 'Enhance recording' : 'Enhance ' + eligible.length + ' recordings'}</button>}
+        {eligible.length > 0 && (providerMissing
+          ? <a className="studio-button" href={settingsModels(project.id)} title={enhancement.status?.reason}>
+            <Icon name="spark" size={16} />Enhance all ({eligible.length})</a>
+          : <button type="button" className="studio-button" disabled={!enhancement.status}
+            onClick={() => enhance(eligible)} title="Build enhanced intelligence for Local-ready recordings in this project">
+            <Icon name="spark" size={16} />Enhance all ({eligible.length})</button>)}
         <button type="button" className="studio-button primary" onClick={add}><Icon name="plus" size={17} />Add recordings</button>
       </div>
     </header>
+    {providerMissing && eligible.length > 0 && <p className="workspace-note processing-provider-note">
+      {enhancement.status?.reason} <a href={settingsModels(project.id)}>Open AI &amp; Models settings</a></p>}
     {enhanceError && <Problem message={enhanceError} />}
     {enhancement.dialog}
     {importWarning && <section className="import-warning" aria-label="Files that could not be imported">

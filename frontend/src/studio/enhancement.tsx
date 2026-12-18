@@ -61,7 +61,7 @@ export function intelligenceCaption(intelligence?: Intelligence, fallback = 'Rea
     const done = intelligence?.observations, total = intelligence?.planned_observations
     return 'Building intelligence' + (done !== undefined && total ? ' · ' + Math.floor(Math.min(1, done / total) * 100) + '%' : '')
   }
-  if (state === 'queued') return 'Enhancement queued'
+  if (state === 'queued') return 'Local ready · enhancement queued'
   if (state === 'paused') return 'Enhancement paused'
   if (state === 'failed') return 'Enhancement failed'
   if (state === 'blocked') return 'Enhancement needs attention'

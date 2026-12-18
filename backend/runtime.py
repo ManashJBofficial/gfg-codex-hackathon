@@ -6,6 +6,7 @@ from os import access, name, W_OK
 from shutil import disk_usage, which
 
 from .config import ConfigurationError
+from .speech_models import active
 
 
 @contextmanager
@@ -31,12 +32,14 @@ def workspace_owner(database):
 
 def capabilities(engine):
     settings = engine.settings
-    whisper_files = ("model.bin", "config.json", "tokenizer.json")
-    whisper = bool(settings.whisper and all((settings.whisper / name).is_file() for name in whisper_files))
+    speech = active(settings)
+    whisper = speech["installed"]
     grant = engine.reasoner.workspace_modalities() if settings.cloud else set()
     deps = {name: find_spec(name) is not None for name in ("av", "fastembed", "faster_whisper", "onnxruntime")}
     issues = []
-    if not whisper:
+    if not whisper and speech["source"] == "selected":
+        issues.append(speech["label"] + " is selected for transcription but is not installed. Download it in Settings.")
+    elif not whisper:
         issues.append("Set VIDEO_WHISPER_DIR to an installed Faster Whisper snapshot to enable automatic transcription.")
     if settings.cloud_enabled and not grant:
         issues.append("Cloud is enabled but the current provider has no matching workspace authorization.")

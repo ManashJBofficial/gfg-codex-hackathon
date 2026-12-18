@@ -7,6 +7,11 @@ import sqlite3
 from .config import encode, key
 
 
+def overview_checkpoint_key(version):
+    """Derived key storing resumable overview progress in the existing table."""
+    return f"{version or ''}:overview-checkpoint"
+
+
 class Store:
     def __init__(self, path):
         self.path = path
@@ -164,6 +169,22 @@ class Store:
             overview["uncertainties"] = [item for item in overview["uncertainties"] if not untranscribed.search(item)]
         return overview | {"basis": "visual"}
 
+    def overview_checkpoint(self, source_id, version):
+        with self.connect() as db:
+            row = db.execute("SELECT body FROM overview WHERE source=? AND context_key=?",
+                             (source_id, overview_checkpoint_key(version))).fetchone()
+        return json.loads(row["body"]) if row else None
+
+    def save_overview_checkpoint(self, source_id, version, body):
+        checkpoint_key = overview_checkpoint_key(version)
+        with self.connect() as db:
+            db.execute("""INSERT INTO overview VALUES (?,?,?)
+                ON CONFLICT(source,context_key) DO UPDATE SET body=excluded.body WHERE body<>excluded.body""",
+                       (source_id, checkpoint_key, encode(body)))
+            # A new context version must not accumulate stale partial checkpoints.
+            db.execute("DELETE FROM overview WHERE source=? AND context_key LIKE '%:overview-checkpoint' "
+                       "AND context_key<>?", (source_id, checkpoint_key))
+
     def save_overview(self, source_id, version, body, *, summary=None):
         with self.connect() as db:
             changed = db.execute("""INSERT INTO overview VALUES (?,?,?)
@@ -179,6 +200,8 @@ class Store:
                               ON CONFLICT(id) DO UPDATE SET body=excluded.body,root=1""",
                            (key(source_id, version, "structured-overview"), source_id, 1, 0, end,
                             encode(summary), 1, end))
+            db.execute("DELETE FROM overview WHERE source=? AND context_key=?",
+                       (source_id, overview_checkpoint_key(version)))
 
     def semantic_usage(self, source_id, version):
         with self.connect() as db:

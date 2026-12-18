@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api, errorMessage } from '../api'
 import type { Project, ProjectDetails } from '../api'
 import { projectPath, recordingName, useResource } from './data'
@@ -36,6 +36,78 @@ export function Diagnostics() {
   ]
   return <dl className="setup-checks">{rows.map(([label, value]) =>
     <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+}
+
+type SpeechModel = {
+  name: string; label: string; short_label: string; summary: string; recommended: boolean; size_bytes: number
+  installed: boolean; active: boolean
+  download: { status: 'idle' | 'downloading' | 'ready' | 'failed'; error?: string | null }
+}
+type Transcription = {
+  active: { name: string | null; label: string | null; source: 'selected' | 'launcher' | 'none'; installed: boolean }
+  selected: string | null; recommended: string; models: SpeechModel[]
+}
+const gigabytes = (bytes: number) => (bytes / 1e9).toFixed(bytes < 1e9 ? 2 : 1) + ' GB'
+
+export function TranscriptionSetup() {
+  const [watch, setWatch] = useState(false)
+  const info = useResource<Transcription>(endpoint + '/transcription', watch ? 1500 : 0)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const downloading = Boolean(info.data?.models.some(model => model.download.status === 'downloading'))
+  useEffect(() => setWatch(downloading), [downloading])
+  async function choose(model: SpeechModel) {
+    setBusy(model.name)
+    setError('')
+    setNotice('')
+    try {
+      if (model.installed) {
+        await api(endpoint + '/transcription', { model: model.name }, 'PUT')
+        setNotice(model.label + ' will be used for new transcription work.')
+      } else {
+        await api(endpoint + '/transcription/download', { model: model.name, activate: true }, 'POST')
+        setNotice('Downloading ' + model.label + '. It will be used once the download completes.')
+      }
+      info.refresh()
+    } catch (error) { setError(errorMessage(error)) }
+    finally { setBusy('') }
+  }
+  if (info.loading) return <SkeletonRows label="Checking transcription models" rows={2} />
+  if (!info.data) return <><Problem message={info.error || 'Transcription settings are unavailable.'} />
+    <button className="studio-button" type="button" onClick={info.refresh}>Retry</button></>
+  const current = info.data.active
+  return <div className="setup-fields transcription-setup">
+    <ul className="transcription-models">{info.data.models.map(model => {
+      const job = model.download
+      const status = model.active ? 'In use' : job.status === 'downloading' ? 'Downloading ' + model.short_label + '…'
+        : job.status === 'failed' ? 'Download failed' : model.installed ? 'Installed' : 'Not downloaded · ' + gigabytes(model.size_bytes)
+      return <li key={model.name} className="transcription-model" data-active={model.active || undefined}
+        data-downloading={job.status === 'downloading' || undefined} aria-busy={job.status === 'downloading' || undefined}>
+        <Icon name={job.status === 'downloading' ? 'activity' : 'cpu'} size={18} />
+        <div>
+          <strong>{model.label}<span className="transcription-badge" data-kind={model.recommended ? 'recommended' : 'light'}>{model.recommended ? 'Recommended' : 'Lightweight'}</span></strong>
+          <small>{model.summary}</small>
+          {job.status === 'failed' && job.error && <small className="transcription-error">{job.error}</small>}
+        </div>
+        <div className="transcription-actions">
+          <span className="settings-status" data-ready={model.active}>{status}</span>
+          {!model.active && job.status !== 'downloading' && <button className="studio-button" type="button"
+            disabled={Boolean(busy)} aria-busy={busy === model.name || undefined} onClick={() => void choose(model)}>
+            {model.installed ? 'Use this model' : job.status === 'failed' ? 'Retry download' : 'Download & use'}</button>}
+        </div>
+      </li>
+    })}</ul>
+    {current.source === 'selected' && !current.installed && <p className="workspace-note">{current.label} is selected but its files
+      are missing. Transcription stops with an error until it is downloaded again or another model is chosen.</p>}
+    {current.source === 'launcher' && !info.data.models.some(model => model.active) && <p className="workspace-note">Using the
+      Faster Whisper model configured by your launcher.</p>}
+    {current.source === 'none' && <p className="workspace-note">No transcription model is installed. Speech stays unindexed until one is downloaded.</p>}
+    <p className="workspace-note">Applies to transcription that runs from now on, including recordings still being transcribed.
+      Existing transcripts are kept, and nothing is transcribed again automatically.</p>
+    <Problem message={error || info.error} />
+    {notice && <p role="status" className="workspace-note">{notice}</p>}
+  </div>
 }
 
 export function ProviderSetup({ state, changed, onConnected }: {
@@ -264,7 +336,7 @@ export function Setup({ state, error, retry, close, changed, reopening }: {
         {!state ? error ? <><Problem message={error} /><button className="studio-button" onClick={retry}>Retry connecting</button></>
           : <SkeletonRows label="Connecting to the workspace" /> : <>
           {step === 0 && <p className="studio-muted">Search your recordings, ask questions, and jump to the evidence. Local search works without a provider. Hybrid reasoning can synthesize indexed context with your permission.</p>}
-          {step === 1 && <Diagnostics />}
+          {step === 1 && <><Diagnostics /><TranscriptionSetup /></>}
           {step === 2 && <ProviderSetup state={state} changed={changed} onConnected={() => void go(3, false, 'auto')} />}
           {step === 3 && <dl className="setup-checks setup-completion-summary">
             <div><dt>Default chat mode</dt><dd>{state.default_cloud ? 'Hybrid reasoning' : 'Local search'}</dd></div>
