@@ -25,6 +25,17 @@ type Changed = () => void
 const endpoint = '/system/setup'
 const steps = ['Welcome', 'System Check', 'Connect AI', 'Complete']
 
+function CheckFix({ fix }: { fix: string }) {
+  const [copied, setCopied] = useState(false)
+  return <div className="check-fix">
+    <code>{fix}</code>
+    <button type="button" className="studio-button check-copy" aria-label="Copy fix"
+      onClick={() => void navigator.clipboard.writeText(fix)
+        .then(() => setCopied(true), () => setCopied(false))}>
+      <Icon name={copied ? 'check' : 'copy'} size={14} />{copied ? 'Copied' : 'Copy'}</button>
+  </div>
+}
+
 export function Diagnostics() {
   const check = useResource<{ database_ready: boolean; ffmpeg: boolean; cpu_threads: number;
     dependencies: Record<string, boolean>; models: Record<string, boolean>;
@@ -34,17 +45,34 @@ export function Diagnostics() {
     <button className="studio-button" type="button" onClick={check.refresh}>Retry system check</button></>
   const { database_ready, ffmpeg, cpu_threads, dependencies, models, admission } = check.data
   const gpu = admission?.gpu_probe
-  const rows: [string, string][] = [
-    ['Backend', 'Connected'], ['Workspace database', database_ready ? 'Ready' : 'Unavailable'],
-    ['FFmpeg and FFprobe', ffmpeg ? 'Available' : 'Missing'], ['CPU', cpu_threads ? cpu_threads + ' logical cores' : 'Unavailable'],
-    ['GPU', gpu?.total_mib ? gpu.total_mib + ' MiB detected' : 'No compatible GPU reported'],
-    ['Required dependencies', Object.values(dependencies).every(Boolean) ? 'Available' :
-      Object.keys(dependencies).filter(name => !dependencies[name]).join(', ') + ' missing'],
-    ['Faster Whisper files', models.whisper_snapshot ? 'Found' : 'Missing'],
-    ['CLIP cache directory', models.clip_cache_directory ? 'Found' : 'Missing'],
+  const requiredModels = models.required_models_installed ?? Boolean(models.clip_cache_directory)
+  const whisperFiles = Boolean(models.whisper_snapshot || models.whisper_files_installed)
+  const whisperValue = models.whisper_snapshot ? 'Found'
+    : models.whisper_files_installed ? 'Found, not active' : 'Missing'
+  const missingDeps = Object.keys(dependencies).filter(name => !dependencies[name])
+  const rows: { label: string; value: string; ok: boolean; fix?: string; retry?: boolean }[] = [
+    { label: 'Backend', value: 'Connected', ok: true },
+    { label: 'Workspace database', value: database_ready ? 'Ready' : 'Unavailable', ok: database_ready,
+      retry: true, fix: 'Check that the workspace folder is writable, then retry the system check.' },
+    { label: 'FFmpeg and FFprobe', value: ffmpeg ? 'Available' : 'Missing', ok: ffmpeg,
+      fix: 'winget install --id Gyan.FFmpeg -e' },
+    { label: 'CPU', value: cpu_threads ? cpu_threads + ' logical cores' : 'Unavailable', ok: Boolean(cpu_threads),
+      retry: true, fix: 'Restart the backend, then retry the system check.' },
+    { label: 'GPU (optional)', value: gpu?.total_mib ? gpu.total_mib + ' MiB detected' : 'No compatible GPU reported', ok: true },
+    { label: 'Required dependencies', value: missingDeps.length ? missingDeps.join(', ') + ' missing' : 'Available',
+      ok: !missingDeps.length, fix: '.\\.venv\\Scripts\\python.exe -m pip install -r requirements.txt' },
+    { label: 'Faster Whisper files', value: whisperValue, ok: whisperFiles,
+      fix: '.\\.venv\\Scripts\\python.exe scripts\\download_models.py --whisper' },
+    { label: 'Required models', value: requiredModels ? 'Found' : 'Missing', ok: requiredModels,
+      fix: '.\\.venv\\Scripts\\python.exe scripts\\download_models.py --clip' },
   ]
-  return <dl className="setup-checks">{rows.map(([label, value]) =>
-    <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+  return <dl className="setup-checks">{rows.map(row =>
+    <div key={row.label} data-missing={!row.ok || undefined}><dt>{row.label}</dt><dd>
+      <span>{row.value}</span>
+      {!row.ok && (row.retry
+        ? <button type="button" className="studio-button check-copy" onClick={check.refresh}>Retry check</button>
+        : row.fix ? <CheckFix fix={row.fix} /> : null)}
+    </dd></div>)}</dl>
 }
 
 type SpeechModel = {
@@ -54,13 +82,13 @@ type SpeechModel = {
 }
 type Transcription = {
   active: { name: string | null; label: string | null; source: 'selected' | 'launcher' | 'none'; installed: boolean }
-  selected: string | null; recommended: string; models: SpeechModel[]
+  selected: string | null; recommended: string; preselected: string | null; models: SpeechModel[]
 }
 const gigabytes = (bytes: number) => (bytes / 1e9).toFixed(bytes < 1e9 ? 2 : 1) + ' GB'
 
-export function TranscriptionSetup() {
+export function TranscriptionSetup({ revision = 0, changed }: { revision?: number; changed?: () => void }) {
   const [watch, setWatch] = useState(false)
-  const info = useResource<Transcription>(endpoint + '/transcription', watch ? 1500 : 0)
+  const info = useResource<Transcription>(endpoint + '/transcription', watch ? 1500 : 0, String(revision))
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -78,7 +106,8 @@ export function TranscriptionSetup() {
         await api(endpoint + '/transcription/download', { model: model.name, activate: true }, 'POST')
         setNotice('Downloading ' + model.label + '. It will be used once the download completes.')
       }
-      info.refresh()
+      if (changed) changed()
+      else info.refresh()
     } catch (error) { setError(errorMessage(error)) }
     finally { setBusy('') }
   }
@@ -86,34 +115,174 @@ export function TranscriptionSetup() {
   if (!info.data) return <><Problem message={info.error || 'Transcription settings are unavailable.'} />
     <button className="studio-button" type="button" onClick={info.refresh}>Retry</button></>
   const current = info.data.active
+  const preselected = info.data.preselected
   return <div className="setup-fields transcription-setup">
     <ul className="transcription-models">{info.data.models.map(model => {
       const job = model.download
+      const selected = preselected === model.name && !model.active
+      const action = job.status === 'failed' ? 'Retry download'
+        : model.name === 'small' ? 'Use Small instead' : model.installed ? 'Use this model' : 'Download & use'
       const status = model.active ? 'In use' : job.status === 'downloading' ? 'Downloading ' + model.short_label + '…'
         : job.status === 'failed' ? 'Download failed' : model.installed ? 'Installed' : 'Not downloaded · ' + gigabytes(model.size_bytes)
       return <li key={model.name} className="transcription-model" data-active={model.active || undefined}
+        data-preselected={selected || undefined}
         data-downloading={job.status === 'downloading' || undefined} aria-busy={job.status === 'downloading' || undefined}>
         <Icon name={job.status === 'downloading' ? 'activity' : 'cpu'} size={18} />
         <div>
-          <strong>{model.label}<span className="transcription-badge" data-kind={model.recommended ? 'recommended' : 'light'}>{model.recommended ? 'Recommended' : 'Lightweight'}</span></strong>
+          <strong>{model.label}<span className="transcription-badge" data-kind={model.recommended ? 'recommended' : 'light'}>{model.recommended ? 'Recommended' : 'Lightweight'}</span>
+            {selected && <span className="transcription-badge" data-kind="preselected">Preselected</span>}</strong>
           <small>{model.summary}</small>
           {job.status === 'failed' && job.error && <small className="transcription-error">{job.error}</small>}
         </div>
         <div className="transcription-actions">
           <span className="settings-status" data-ready={model.active}>{status}</span>
-          {!model.active && job.status !== 'downloading' && <button className="studio-button" type="button"
+          {!model.active && job.status !== 'downloading' && <button className={'studio-button' + (selected ? ' primary' : '')} type="button"
             disabled={Boolean(busy)} aria-busy={busy === model.name || undefined} onClick={() => void choose(model)}>
-            {model.installed ? 'Use this model' : job.status === 'failed' ? 'Retry download' : 'Download & use'}</button>}
+            {action}</button>}
         </div>
       </li>
     })}</ul>
+    {current.installed && current.name && <p className="workspace-note transcription-active" data-active-model={current.name}>
+      Active transcription model: <strong>{current.label}</strong>.</p>}
     {current.source === 'selected' && !current.installed && <p className="workspace-note">{current.label} is selected but its files
       are missing. Transcription stops with an error until it is downloaded again or another model is chosen.</p>}
     {current.source === 'launcher' && !info.data.models.some(model => model.active) && <p className="workspace-note">Using the
       Faster Whisper model configured by your launcher.</p>}
-    {current.source === 'none' && <p className="workspace-note">No transcription model is installed. Speech stays unindexed until one is downloaded.</p>}
+    {current.source === 'none' && <p className="workspace-note">{info.data.models.some(model => model.installed)
+      ? 'No transcription model is selected. Choose an installed model or download one.'
+      : 'No transcription model is installed. Speech stays unindexed until one is downloaded.'}</p>}
     <p className="workspace-note">Applies to transcription that runs from now on, including recordings still being transcribed.
       Existing transcripts are kept, and nothing is transcribed again automatically.</p>
+    <Problem message={error || info.error} />
+    {notice && <p role="status" className="workspace-note">{notice}</p>}
+  </div>
+}
+
+type RequiredModel = {
+  name: string; label: string; repository: string; revision: string; size_bytes: number;
+  installed: boolean; location?: string | null
+}
+type RequiredModels = {
+  installed: boolean; size_bytes: number; models: RequiredModel[];
+  download: { status: 'idle' | 'downloading' | 'ready' | 'failed'; error?: string | null }
+}
+
+export function RequiredModelsSetup({ revision = 0, changed }: { revision?: number; changed?: () => void }) {
+  const [watch, setWatch] = useState(false)
+  const info = useResource<RequiredModels>(endpoint + '/required-models', watch ? 1500 : 0, String(revision))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const downloading = info.data?.download.status === 'downloading'
+  useEffect(() => setWatch(downloading), [downloading])
+  async function download() {
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await api(endpoint + '/required-models/download', {}, 'POST')
+      setNotice('Downloading required models. Indexing uses them once all files are installed.')
+      if (changed) changed()
+      else info.refresh()
+    } catch (error) { setError(errorMessage(error)) }
+    finally { setBusy(false) }
+  }
+  if (info.loading && !info.data) return <SkeletonRows label="Checking required models" rows={2} />
+  if (!info.data) return <><Problem message={info.error || 'Required model settings are unavailable.'} />
+    <button className="studio-button" type="button" onClick={info.refresh}>Retry</button></>
+  const current = info.data
+  const job = current.download
+  const status = current.installed ? 'Installed' : job.status === 'downloading' ? 'Downloading required models.'
+    : job.status === 'failed' ? 'Download failed' : 'Not downloaded'
+  return <div className="setup-fields transcription-setup required-models-setup">
+    <ul className="transcription-models"><li className="transcription-model" data-active={current.installed || undefined}
+      data-downloading={job.status === 'downloading' || undefined} aria-busy={job.status === 'downloading' || undefined}>
+      <Icon name={job.status === 'downloading' ? 'activity' : 'cpu'} size={18} />
+      <div>
+        <strong>Required models<span className="transcription-badge" data-kind="light">CLIP + MiniLM</span></strong>
+        <small>CLIP ViT-B/32 vision and text plus MiniLM for visual and semantic indexing.
+          {' '}Download size {gigabytes(current.size_bytes)}; existing model caches are reused.</small>
+        {job.status === 'downloading' && <small>Download in progress. Remaining time is indeterminate; keep this window open.</small>}
+        {job.status === 'failed' && job.error && <small className="transcription-error">{job.error}</small>}
+      </div>
+      <div className="transcription-actions">
+        <span className="settings-status" data-ready={current.installed}>{status}</span>
+        {!current.installed && job.status !== 'downloading' && <button className="studio-button" type="button"
+          disabled={busy} aria-busy={busy || undefined} onClick={() => void download()}>
+          {busy ? 'Starting.' : job.status === 'failed' ? 'Retry download' : 'Download'}</button>}
+      </div>
+    </li></ul>
+    <p className="workspace-note">The CLIP and MiniLM snapshots download only when requested. Indexing needs these models;
+      existing snapshots in the configured model cache are reused.</p>
+    <Problem message={error || info.error} />
+    {notice && <p role="status" className="workspace-note">{notice}</p>}
+  </div>
+}
+
+type RecommendedModelsState = {
+  required: RequiredModels; transcription: Transcription; select_turbo: boolean
+}
+const stateLabel = (state: string) => state === 'done' ? 'Done' : state === 'downloading' ? 'Downloading'
+  : state === 'failed' ? 'Failed' : 'Not downloaded'
+
+export function RecommendedModelsSetup({ revision = 0, changed }: { revision?: number; changed?: () => void }) {
+  const [watch, setWatch] = useState(false)
+  const info = useResource<RecommendedModelsState>(endpoint + '/recommended-models', watch ? 1500 : 0, String(revision))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const required = info.data?.required
+  const transcription = info.data?.transcription
+  const turbo = transcription?.models.find(model => model.name === transcription.recommended)
+  const requiredJob = required?.download
+  const turboJob = turbo?.download
+  const downloading = requiredJob?.status === 'downloading' || turboJob?.status === 'downloading'
+  useEffect(() => setWatch(downloading), [downloading])
+  async function download() {
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await api(endpoint + '/recommended-models/download', {}, 'POST')
+      setNotice('Downloading required models and Faster Whisper Large-v3-Turbo. Installed items are skipped.')
+      if (changed) changed()
+      else info.refresh()
+    } catch (error) { setError(errorMessage(error)) }
+    finally { setBusy(false) }
+  }
+  if (info.loading && !info.data) return <SkeletonRows label="Checking recommended models" rows={2} />
+  if (!info.data || !required || !transcription) return <><Problem message={info.error || 'Recommended model settings are unavailable.'} />
+    <button className="studio-button" type="button" onClick={info.refresh}>Retry</button></>
+  const requiredState = required.installed ? 'done' : requiredJob?.status === 'downloading' ? 'downloading'
+    : requiredJob?.status === 'failed' ? 'failed' : 'idle'
+  const turboState = turbo?.installed ? 'done' : turboJob?.status === 'downloading' ? 'downloading'
+    : turboJob?.status === 'failed' ? 'failed' : 'idle'
+  const totalSize = required.size_bytes + (turbo?.size_bytes ?? 0)
+  return <div className="setup-fields recommended-models-setup">
+    <ul className="transcription-models"><li className="transcription-model" data-active={(required.installed && turbo?.active) || undefined}
+      data-downloading={downloading || undefined} aria-busy={downloading || undefined}>
+      <Icon name={downloading ? 'activity' : 'spark'} size={18} />
+      <div>
+        <strong>Recommended models<span className="transcription-badge" data-kind="light">{gigabytes(totalSize)}</span></strong>
+        <small>Required CLIP and MiniLM indexing models plus Faster Whisper Large-v3-Turbo for speech.
+          {' '}Installed items are skipped.</small>
+        <ul className="recommended-items">
+          <li data-state={requiredState}><span>Required models</span>
+            <span className="settings-status" data-ready={required.installed} data-state={requiredState}>{stateLabel(requiredState)}</span></li>
+          <li data-state={turboState}><span>Faster Whisper Large-v3-Turbo</span>
+            <span className="settings-status" data-ready={Boolean(turbo?.installed)} data-state={turboState}>{stateLabel(turboState)}</span></li>
+        </ul>
+        {requiredState === 'failed' && requiredJob?.error && <small className="transcription-error">{requiredJob.error}</small>}
+        {turboState === 'failed' && turboJob?.error && <small className="transcription-error">{turboJob.error}</small>}
+        {turbo?.active && <small>Turbo is selected for new transcription work.</small>}
+      </div>
+      <div className="transcription-actions">
+        <button className="studio-button primary" type="button" disabled={busy || downloading}
+          aria-busy={busy || downloading || undefined} onClick={() => void download()}>Download recommended models</button>
+      </div>
+    </li></ul>
+    <p className="workspace-note">Downloads only when clicked. Existing caches are reused; Faster Whisper Small stays
+      available as the lightweight option below.</p>
     <Problem message={error || info.error} />
     {notice && <p role="status" className="workspace-note">{notice}</p>}
   </div>
@@ -214,6 +383,11 @@ export function ProviderSetup({ state, changed, onConnected }: {
         setAdvanced(!selected)
       }} options={[{ id: 'openai-compatible', name: 'OpenAI-compatible API' },
         ...state.presets.map(item => ({ id: item.provider, name: item.provider === 'deepseek' ? 'DeepSeek' : item.provider }))]} /></div>
+      {provider === 'openai-compatible' && <label className="connect-field">Base URL
+        <input value={url} disabled={busy} onChange={event => setUrl(event.target.value)} spellCheck={false}
+          aria-label="Base URL" placeholder="https://provider.example/v1" />
+        <small className="connect-hint">Use the provider's OpenAI-compatible HTTPS endpoint, usually ending in /v1.</small>
+      </label>}
       <label className="connect-field">API key<input type="password" autoComplete="off" disabled={busy} value={secret}
         onChange={event => setSecret(event.target.value)} placeholder={savedKeyAvailable ? 'Saved key · enter only to replace' : 'Enter provider key'} /></label>
       <label className="connect-field">Model<input value={model} disabled={busy}
@@ -223,9 +397,6 @@ export function ProviderSetup({ state, changed, onConnected }: {
     <details className="connect-advanced" open={advanced} onToggle={event => setAdvanced(event.currentTarget.open)}>
       <summary>Advanced configuration</summary>
       <div className="setup-fields">
-        {source === 'managed' && !state.presets.some(item => item.provider === provider) &&
-          <label className="connect-field">HTTPS base URL<input value={url} disabled={busy}
-            onChange={event => setUrl(event.target.value)} spellCheck={false} placeholder="https://provider.example/v1" /></label>}
         {state.secure_storage && <Checkbox checked={source === 'environment'}
           onChange={value => setSource(value ? 'environment' : 'managed')}>Use launcher configuration</Checkbox>}
         {provider === 'deepseek'
@@ -366,6 +537,8 @@ export function Setup({ state, error, retry, close, changed, reopening }: {
   const [step, setStep] = useState(reopening ? 0 : lastStep)
   const [problem, setProblem] = useState('')
   const [busy, setBusy] = useState(false)
+  const [modelsRevision, setModelsRevision] = useState(0)
+  function modelsChanged() { setModelsRevision(value => value + 1) }
   async function go(next: number, complete = false, choice?: 'local' | 'auto') {
     if (!state || busy) return
     if (reopening) {
@@ -399,7 +572,9 @@ export function Setup({ state, error, retry, close, changed, reopening }: {
         {!state ? error ? <><Problem message={error} /><button className="studio-button" onClick={retry}>Retry connecting</button></>
           : <SkeletonRows label="Connecting to the workspace" /> : <>
           {step === 0 && <p className="studio-muted">Search your recordings, ask questions, and jump to the evidence. Local search works without a provider. Hybrid reasoning can synthesize indexed context with your permission.</p>}
-          {step === 1 && <><Diagnostics /><TranscriptionSetup /></>}
+          {step === 1 && <><Diagnostics /><RecommendedModelsSetup revision={modelsRevision} changed={modelsChanged} />
+            <RequiredModelsSetup revision={modelsRevision} changed={modelsChanged} />
+            <TranscriptionSetup revision={modelsRevision} changed={modelsChanged} /></>}
           {step === 2 && <ProviderSetup state={state} changed={changed} onConnected={() => void go(3, false, 'auto')} />}
           {step === 3 && <dl className="setup-checks setup-completion-summary">
             <div><dt>Default chat mode</dt><dd>{state.default_cloud ? 'Hybrid reasoning' : 'Local search'}</dd></div>

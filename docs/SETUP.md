@@ -55,7 +55,7 @@ The script is idempotent:
 Options:
 
 - `-DownloadModels` — download CLIP ViT-B/32 vision/text, MiniLM and Faster
-  Whisper Small into `models/`.
+  Whisper Large-v3-Turbo (recommended) into `models/`.
 - `-Cuda` — install optional NVIDIA Python libraries.
 - `-SkipMcp` — do not install the MCP SDK.
 - `-SkipFrontend` — skip npm install/build.
@@ -74,7 +74,11 @@ Weights are never committed. The migrated catalog validation used:
   `48ca1db27cb4063eb311ec2aa7f087a808112876`)
 - `models/clip/models--Qdrant--all-MiniLM-L6-v2-onnx` (snapshot
   `d13954661f83248295ba75c1ed411eef3b7b936e`)
-- Faster Whisper Small, retained at the approved external snapshot
+- Faster Whisper Large-v3-Turbo (recommended), downloaded to
+  `models/whisper/large-v3-turbo` (snapshot
+  `0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf`).
+- Faster Whisper Small, optional lightweight model retained at the approved
+  external snapshot
   `%USERPROFILE%\.cache\huggingface\hub\models--Systran--faster-whisper-small\snapshots\536b0662742c02347bc0e980a01041f333bce120`
   for existing-catalog context compatibility.
 
@@ -166,10 +170,12 @@ $env:VIDEO_CLOUD_ENABLED = '0'
 
 **Cloud reasoning (explicit opt-in)**
 
-Set `VIDEO_CLOUD_ENABLED=1`, provide `DEEPSEEK_API_KEY` in the environment or a
-local `.env` read by `scripts/deepseek.ps1`, and record per-workspace consent in
-the application. No consent or secret is created automatically. The provider
-and model identity strings must remain unchanged for existing grants.
+Configure DeepSeek or any OpenAI-compatible provider in Settings; API keys are
+stored in Windows secure storage. Record per-workspace consent in the
+application. `VIDEO_CLOUD_ENABLED=1` and `DEEPSEEK_API_KEY` remain optional
+environment overrides for launcher-configured providers. No consent is created
+automatically. The provider and model identity strings must remain unchanged
+for existing grants.
 
 **Optional local llama.cpp**
 

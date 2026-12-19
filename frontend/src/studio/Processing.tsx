@@ -540,6 +540,7 @@ export function Processing({ project, target, registered, importWarning, dismiss
   const eligible = all.filter(video => canEnhance(jobs[video.id]?.intelligence) && chatReadiness(video, jobs[video.id])?.ready)
     .map(video => video.id)
   const providerMissing = Boolean(enhancement.status && !enhancement.status.available)
+  const requiredModels = useResource<{ installed: boolean }>('/system/setup/required-models')
   return <div className="studio-page processing-page">
     <header className="page-heading row spread wrap processing-heading">
       <div><h1>Recording Status</h1>
@@ -556,6 +557,9 @@ export function Processing({ project, target, registered, importWarning, dismiss
     </header>
     {providerMissing && eligible.length > 0 && <p className="workspace-note processing-provider-note">
       {enhancement.status?.reason} <a href={settingsModels(project.id)}>Open AI &amp; Models settings</a></p>}
+    {requiredModels.data && !requiredModels.data.installed && <p className="workspace-note processing-required-models" role="status">
+      Indexing needs these models. <a href={page('settings', project.id) + '?tab=system'}>Download required models in Settings → System</a>.
+    </p>}
     {enhanceError && <Problem message={enhanceError} />}
     {enhancement.dialog}
     {importWarning && <section className="import-warning" aria-label="Files that could not be imported">

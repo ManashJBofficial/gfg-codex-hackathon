@@ -114,6 +114,10 @@ def configured(settings):
     return bool(settings.whisper is not None or read_preference(settings))
 
 
+def recommended_activation(settings):
+    return not configured(settings)
+
+
 def transcriber(settings):
     model = active(settings)
     if model["source"] == "selected" and not model["installed"]:
@@ -190,7 +194,7 @@ def overview(settings, downloads=DOWNLOADS):
     return dict(active=dict(name=current["name"], label=current["label"], source=current["source"],
                             installed=current["installed"]),
                 selected=read_preference(settings), recommended=RECOMMENDED, device=settings.audio_device,
-                models=models)
+                preselected=RECOMMENDED if recommended_activation(settings) else None, models=models)
 
 
 def speech_label(windows, track, start):

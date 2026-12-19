@@ -31,6 +31,9 @@ try {
             $env:VIDEO_WHISPER_DIR = $approved
         }
     }
+    if (-not $env:VIDEO_WHISPER_DIR -and (Test-Path (Join-Path $root 'models/whisper/large-v3-turbo/model.bin'))) {
+        $env:VIDEO_WHISPER_DIR = Join-Path $root 'models/whisper/large-v3-turbo'
+    }
     $server = @('-B', '-m', 'uvicorn', 'backend.app:app', '--host', '127.0.0.1', '--port', $Port)
     if ($Reload) { $server += @('--reload', '--reload-dir', (Join-Path $root 'backend')) }
     & $python @server

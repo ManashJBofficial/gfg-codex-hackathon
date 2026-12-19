@@ -270,3 +270,6 @@
   .studio-page { padding: 18px 10px; gap: 11px; }
   .discovery-grid { grid-template-columns: minmax(0, 1fr); }
 }
+.import-models-warning { display: flex; align-items: flex-start; gap: 7px; margin: 2px 0 4px; }
+.import-models-warning svg { flex: none; color: var(--warn); margin-top: 2px; }
+.processing-required-models { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }

@@ -6,7 +6,8 @@ from os import access, name, W_OK
 from shutil import disk_usage, which
 
 from .config import ConfigurationError
-from .speech_models import active
+from .required_models import installed as required_models_installed
+from .speech_models import CATALOG, active, locate
 
 
 @contextmanager
@@ -34,11 +35,14 @@ def capabilities(engine):
     settings = engine.settings
     speech = active(settings)
     whisper = speech["installed"]
+    whisper_files = any(locate(name, settings) is not None for name in CATALOG)
     grant = engine.reasoner.workspace_modalities() if settings.cloud else set()
     deps = {name: find_spec(name) is not None for name in ("av", "fastembed", "faster_whisper", "onnxruntime")}
     issues = []
     if not whisper and speech["source"] == "selected":
         issues.append(speech["label"] + " is selected for transcription but is not installed. Download it in Settings.")
+    elif not whisper and whisper_files:
+        issues.append("No transcription model is selected. Choose an installed model in Settings to enable automatic transcription.")
     elif not whisper:
         issues.append("Set VIDEO_WHISPER_DIR to an installed Faster Whisper snapshot to enable automatic transcription.")
     if settings.cloud_enabled and not grant:
@@ -52,7 +56,9 @@ def capabilities(engine):
         "cloud_enabled": settings.cloud_enabled, "workspace_authorized": bool(grant),
         "native_recording_picker": name == "nt" and bool(which("powershell.exe")),
         "authorized_modalities": sorted(grant or ()), "credentials_configured": bool(settings.api_key),
-        "dependencies": deps, "models": {"whisper_snapshot": whisper, "clip_cache_directory": settings.clip_cache.is_dir()},
+        "dependencies": deps, "models": {"whisper_snapshot": whisper, "whisper_files_installed": whisper_files,
+                                          "clip_cache_directory": settings.clip_cache.is_dir(),
+                                          "required_models_installed": required_models_installed(settings)},
         "gpu_probe_tool": bool(which("nvidia-smi")), "admission": asdict(engine.ingestion.resources),
         "storage": {"writable": access(settings.database.parent, W_OK), "free_bytes": disk_usage(settings.database.parent).free},
         "issues": issues,

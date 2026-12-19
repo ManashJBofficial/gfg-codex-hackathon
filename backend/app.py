@@ -27,7 +27,7 @@ from .contracts import (AnswerEnvelope, Chapters, ErrorEnvelope, KnowledgeSnapsh
                         Processing, Readiness, SourceSummary, TranscriptPage, answer_contract, processing)
 from .conversations import Conversations, HybridUnavailable, TurnChanged
 from .chat_streams import ChatStreams
-from . import credential_vault, setup_mcp, setup_profile, speech_models
+from . import credential_vault, recommended_models, required_models, setup_mcp, setup_profile, speech_models
 from .conversational import converse
 from .engine import BusyError, Engine, SourceChangedError
 from .evidence import evidence_record
@@ -626,6 +626,32 @@ def create_app(settings=None):
         with setup_lock:
             speech_models.DOWNLOADS.start(settings, body.model, body.activate)
         return setup_transcription(request)
+
+    @app.get("/api/system/setup/required-models")
+    @app.get("/api/system/setup/models")
+    def setup_required_models(request: Request):
+        return required_models.overview(engine(request).settings)
+
+    @app.post("/api/system/setup/required-models/download", status_code=202)
+    @app.post("/api/system/setup/models/download", status_code=202)
+    def download_required_models(request: Request):
+        require_own_origin(request, browser_only=True)
+        settings = engine(request).settings
+        with setup_lock:
+            required_models.DOWNLOADS.start(settings)
+        return setup_required_models(request)
+
+    @app.get("/api/system/setup/recommended-models")
+    def setup_recommended_models(request: Request):
+        return recommended_models.overview(engine(request).settings)
+
+    @app.post("/api/system/setup/recommended-models/download", status_code=202)
+    def download_recommended_models(request: Request):
+        require_own_origin(request, browser_only=True)
+        settings = engine(request).settings
+        with setup_lock:
+            recommended_models.start(settings)
+        return setup_recommended_models(request)
 
     @app.get("/api/system/setup/mcp")
     def setup_mcp_state(request: Request):

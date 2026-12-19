@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, errorMessage } from '../api'
-import { clock, mediaPath, projectPath, recordingName } from './data'
+import { clock, mediaPath, projectPath, recordingName, useResource } from './data'
 import type { Recording } from './data'
 import { Checkbox, Dialog, Icon, Problem, Skeleton } from './ui'
 import { chatReadiness, processingCaption, recordingPhase, useProcessing } from './processingState'
@@ -83,6 +83,7 @@ export function ImportDialog({ project, projectName, onClose, nativePicker = tru
   project: string; projectName?: string; onClose: () => void; nativePicker?: boolean
 }) {
   const { startFiles, startLegacyPicker } = useImportTasks()
+  const requiredModels = useResource<{ installed: boolean }>('/system/setup/required-models')
   const [paths, setPaths] = useState('')
   const [hold, setHold] = useState(false)
   const enhancement = useEnhancement()
@@ -142,6 +143,9 @@ export function ImportDialog({ project, projectName, onClose, nativePicker = tru
   return <Dialog title="Add footage" onClose={onClose} busy={picking}>
     <p className="studio-muted">{projectName ? 'Import into ' + projectName + '. ' : ''}
       Select recordings from this computer. They stay in their original location, and verification continues in the background after this dialog closes.</p>
+    {requiredModels.data && !requiredModels.data.installed && <p className="workspace-note import-models-warning" role="status">
+      <Icon name="alert" size={15} /> Indexing needs these models. <a href={page('settings', project) + '?tab=system'}>Download required models in Settings → System</a>.
+    </p>}
     <p className="import-privacy"><Icon name="shield" size={15} />
       <span>Each file is read locally to check for duplicates and verify a full SHA-256 fingerprint and its video stream.</span></p>
     {nativePicker && <button className={'studio-button primary import-browse' + (picking ? ' busy' : '')} type="button"

@@ -73,16 +73,17 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Model download failed.' }
     } else {
         $clip = Join-Path $root 'models/clip/models--Qdrant--clip-ViT-B-32-vision'
+        $turbo = Join-Path $root 'models/whisper/large-v3-turbo/model.bin'
         $whisper = Join-Path $root 'models/whisper/model.bin'
         if (-not (Test-Path $clip)) {
             Write-Warning 'CLIP/MiniLM cache is absent. Run .\Setup.ps1 -DownloadModels or set VIDEO_CLIP_CACHE to an existing offline cache.'
         }
-        if (-not (Test-Path $whisper)) {
+        if (-not (Test-Path $turbo) -and -not (Test-Path $whisper)) {
             $external = Join-Path $env:USERPROFILE '.cache/huggingface/hub/models--Systran--faster-whisper-small/snapshots/536b0662742c02347bc0e980a01041f333bce120'
             if (Test-Path (Join-Path $external 'model.bin')) {
                 Write-Host 'Approved external Faster Whisper snapshot detected; Start.ps1 will use it without copying.'
             } else {
-                Write-Warning 'Faster Whisper model is absent. Speech indexing stays disabled unless VIDEO_WHISPER_DIR points to a snapshot. Start.ps1 also detects the approved Hugging Face cache automatically.'
+                Write-Warning 'Faster Whisper model is absent. Use the setup wizard or .\Setup.ps1 -DownloadModels, or set VIDEO_WHISPER_DIR to an existing snapshot.'
             }
         }
     }

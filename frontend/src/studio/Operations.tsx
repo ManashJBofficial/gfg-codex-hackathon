@@ -4,7 +4,7 @@ import { api, errorMessage } from '../api'
 import type { Project } from '../api'
 import { PRODUCT_NAME } from '../branding'
 import { useResource } from './data'
-import { Diagnostics, MCPSetup, PrivacySetup, ProviderSetup, TranscriptionSetup } from './Setup'
+import { Diagnostics, MCPSetup, PrivacySetup, ProviderSetup, RequiredModelsSetup, TranscriptionSetup } from './Setup'
 import type { SetupState } from './Setup'
 import { Icon, Problem, Select, SkeletonRows } from './ui'
 import type { IconName } from './ui'
@@ -95,9 +95,11 @@ export function Settings({ state, error: loadError, projects, capabilities, refr
   const waitForSetup = loadError ? <><Problem message={loadError} />
     <button type="button" className="studio-button" onClick={refresh}>Retry settings</button></>
     : <SkeletonRows label="Reading settings" rows={2} />
+  const requestedTab = new URLSearchParams(location.search).get('tab')
+  const initialTab = sections.some(section => section.id === requestedTab) ? requestedTab ?? 'general' : 'general'
   return <div className="studio-page management-page settings-page">
     <header className="page-heading"><div><h1>Settings</h1><p>Manage how this workspace runs and shares evidence.</p></div></header>
-    <Tabs.Root defaultValue={new URLSearchParams(location.search).get('tab') === 'models' ? 'models' : 'general'} orientation={wideRail ? 'vertical' : 'horizontal'} className="settings-layout">
+    <Tabs.Root defaultValue={initialTab} orientation={wideRail ? 'vertical' : 'horizontal'} className="settings-layout">
       <Tabs.List aria-label="Settings categories" className="settings-tabs">
         {sections.map(section => <Tabs.Trigger className="settings-tab" value={section.id} key={section.id}>
           <Icon name={section.icon} size={17} />{section.name}
@@ -144,6 +146,8 @@ export function Settings({ state, error: loadError, projects, capabilities, refr
       <Tabs.Content value="system" className="settings-panel">
         <div><h2>System</h2><p className="settings-description">Check the tools and models used for local processing.</p></div>
         <Diagnostics />
+        <div><h3>Required models</h3><p className="settings-description">CLIP vision and text plus MiniLM run locally for visual and semantic indexing.</p></div>
+        <RequiredModelsSetup />
       </Tabs.Content>
       <Tabs.Content value="usage" className="settings-panel"><ProviderUsage model={capabilities?.model} /></Tabs.Content>
       <Tabs.Content value="about" className="settings-panel">

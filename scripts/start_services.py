@@ -1,7 +1,6 @@
 """Run both Windows development services in separate, supervised console groups."""
 import argparse
 from pathlib import Path
-import signal
 import subprocess
 from time import sleep
 
@@ -12,16 +11,13 @@ ROOT = Path(__file__).resolve().parents[1]
 def stop(processes):
     for process in processes:
         if process.poll() is None:
-            try:
-                process.send_signal(signal.CTRL_BREAK_EVENT)
-            except OSError:
-                pass
+            subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
+                           check=False, capture_output=True, timeout=10)
     for process in processes:
         try:
-            process.wait(timeout=8)
+            process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
-                           check=False, capture_output=True, timeout=6)
+            pass
 
 
 def main():
