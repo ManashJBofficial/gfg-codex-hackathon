@@ -5,6 +5,8 @@ from typing import Protocol
 
 import numpy as np
 
+from .required_models import clip_snapshot
+
 
 class VisualEncoder(Protocol):
     @property
@@ -39,15 +41,9 @@ class ClipEncoder:
         self._text = None
 
     def snapshot(self, name):
-        repository = self.cache / ("models--" + name.replace("/", "--"))
-        ref = repository / "refs/main"
-        if ref.is_file():
-            snapshot = repository / "snapshots" / ref.read_text(encoding="utf-8").strip()
-            if (snapshot / "model.onnx").is_file():
-                return snapshot
-        snapshots = sorted(path.parent for path in (repository / "snapshots").glob("*/model.onnx"))
-        if len(snapshots) == 1:
-            return snapshots[0]
+        snapshot = clip_snapshot(self.cache, name)
+        if snapshot is not None:
+            return snapshot
         raise RuntimeError(f"Could not resolve the offline {name} snapshot. Check VIDEO_CLIP_CACHE.")
 
     @property

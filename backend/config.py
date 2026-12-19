@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from .paths import (
     CLIP_CACHE, DATA_ROOT, DATABASE, DIST_ROOT, MEDIA_ROOT, MODEL_ROOT,
-    RESEARCH_ROOT, ROOT, SEMANTIC_MODEL, US, WHISPER_DIR, speech_settings,
+    RESEARCH_ROOT, ROOT, SEMANTIC_MODEL, US, WHISPER_DIR, clip_cache, speech_settings,
 )
 
 PIPELINE = "visual-pts-v2"
@@ -218,7 +218,7 @@ class Settings:
             chunk_seconds=int(os.getenv("VIDEO_CHUNK_SECONDS", "30")),
             change_seconds=float(os.getenv("VIDEO_CHANGE_SECONDS", "0.25")),
             change_threshold=float(os.getenv("VIDEO_CHANGE_THRESHOLD", "0.16")),
-            clip_cache=Path(os.getenv("VIDEO_CLIP_CACHE", str(CLIP_CACHE))),
+            clip_cache=clip_cache(),
             whisper=Path(whisper).resolve() if whisper else None,
             audio_batch=os.getenv("VIDEO_AUDIO_BATCH", "0") == "1",
             reasoner_url=DEEPSEEK_URL if deepseek else os.getenv("VIDEO_MODEL_URL", "http://127.0.0.1:8081/v1"),

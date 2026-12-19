@@ -9,7 +9,7 @@ then answers questions with evidence-linked citations.
 **Windows 10/11 only.**
 
 ```powershell
-git clone https://github.com/<owner>/askyourfootage.git
+git clone https://github.com/ManashJBofficial/gfg-codex-hackathon.git askyourfootage
 cd askyourfootage
 .\start.cmd
 ```

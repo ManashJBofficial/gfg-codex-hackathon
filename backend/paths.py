@@ -46,10 +46,10 @@ def clip_cache() -> Path:
     return _resolve("VIDEO_CLIP_CACHE", model_root() / "clip")
 
 
-def semantic_model() -> Path:
+def semantic_model(cache: Path | None = None) -> Path:
     return _resolve(
         "VIDEO_SEMANTIC_MODEL",
-        clip_cache() / "models--Qdrant--all-MiniLM-L6-v2-onnx"
+        (clip_cache() if cache is None else cache) / "models--Qdrant--all-MiniLM-L6-v2-onnx"
         / "snapshots" / "d13954661f83248295ba75c1ed411eef3b7b936e",
     )
 

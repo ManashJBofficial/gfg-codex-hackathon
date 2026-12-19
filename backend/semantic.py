@@ -1,10 +1,8 @@
 """Offline semantic embeddings for timestamped observation records."""
 from functools import lru_cache
 from threading import Lock
-import os
-from pathlib import Path
 
-from .config import SEMANTIC_MODEL
+from .required_models import file_signature, semantic_snapshot
 
 
 _MODEL_LOCK = Lock()
@@ -12,17 +10,23 @@ _MODEL_LOCK = Lock()
 
 def encoder():
     with _MODEL_LOCK:
-        return _load_encoder()
+        path = semantic_snapshot()
+        if path is None:
+            _load_encoder.cache_clear()
+            return None
+        try:
+            signature = tuple(file_signature(path / name) for name in ("model.onnx", "tokenizer.json"))
+        except OSError:
+            _load_encoder.cache_clear()
+            return None
+        return _load_encoder(path, signature)
 
 
 @lru_cache(maxsize=1)
-def _load_encoder():
+def _load_encoder(path, signature):
     from src.retrieval import Encoder
 
-    path = Path(os.getenv("VIDEO_SEMANTIC_MODEL", str(SEMANTIC_MODEL)))
-    if (path / "model.onnx").is_file() and (path / "tokenizer.json").is_file():
-        return Encoder(path)
-    return None
+    return Encoder(path)
 
 
 def observation_text(body):

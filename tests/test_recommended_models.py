@@ -15,12 +15,13 @@ from backend.app import create_app
 from backend.config import Settings
 from backend.engine import Engine
 from test_ingestion import Encoder
+from test_required_models import mock_model_hashes
 
 
 def make_model(path, files):
     path.mkdir(parents=True, exist_ok=True)
     for name in files:
-        (path / name).write_text("x", encoding="utf-8")
+        (path / name).write_text("{}" if name.endswith(".json") else "x", encoding="utf-8")
     return path
 
 
@@ -37,6 +38,7 @@ def wait_all(required_downloads, speech_downloads, timeout=10):
 
 class RecommendedModelTests(TestCase):
     def setUp(self):
+        self.enterContext(mock_model_hashes())
         self.root = Path(tempfile.mkdtemp())
         self.env = patch.dict(os.environ, {
             "VIDEO_MODEL_DIR": str(self.root / "models"),

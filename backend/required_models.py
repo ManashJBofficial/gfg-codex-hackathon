@@ -1,9 +1,13 @@
-import os
+from contextlib import ExitStack
+from functools import lru_cache
+from hashlib import file_digest
+import json
 import shutil
 from pathlib import Path
+from tempfile import mkdtemp
 from threading import Lock, Thread
 
-from .paths import ROOT
+from .paths import clip_cache, semantic_model
 
 REQUIRED = (
     "clip-vision",
@@ -17,6 +21,7 @@ SNAPSHOTS = {
         revision="e0c24ed0fa57fa3e4f97f30de74c51d944036ace",
         files=("config.json", "model.onnx", "preprocessor_config.json"),
         size_bytes=351_686_194,
+        sha256="c68d3d9a200ddd2a8c8a5510b576d4c94d1ae383bf8b36dd8c084f94e1fb4d63",
     ),
     "clip-text": dict(
         label="CLIP ViT-B/32 text",
@@ -25,6 +30,7 @@ SNAPSHOTS = {
         files=("config.json", "model.onnx", "special_tokens_map.json", "tokenizer_config.json",
                "tokenizer.json"),
         size_bytes=254_102_519,
+        sha256="4dbe762b11e36488304471e439cde89da053ad7acaddbf9e096745d142ec8d8b",
     ),
     "minilm": dict(
         label="MiniLM text embeddings",
@@ -33,13 +39,42 @@ SNAPSHOTS = {
         files=("config.json", "model.onnx", "special_tokens_map.json", "tokenizer_config.json",
                "tokenizer.json"),
         size_bytes=90_387_630,
+        sha256="bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5",
     ),
 }
 TOTAL_SIZE = sum(spec["size_bytes"] for spec in SNAPSHOTS.values())
 
 
-def complete(path, files):
-    return bool(path) and all((Path(path) / name).is_file() for name in files)
+def file_signature(path):
+    stat = path.stat()
+    return stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino
+
+
+@lru_cache(maxsize=64)
+def _valid_file(path, signature, expected_hash):
+    # Reuse validation while the file is unchanged, including during setup polling.
+    if expected_hash:
+        with path.open("rb") as stream:
+            return file_digest(stream, "sha256").hexdigest() == expected_hash
+    if path.suffix == ".json":
+        json.loads(path.read_text(encoding="utf-8"))
+    return True
+
+
+def complete(path, files, expected_hash=None):
+    if not path:
+        return False
+    try:
+        for name in files:
+            file = Path(path) / name
+            if not file.is_file():
+                return False
+            signature = file_signature(file)
+            if not signature[0] or not _valid_file(file, signature, expected_hash if name == "model.onnx" else None):
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def repo_dir(settings, spec):
@@ -50,31 +85,46 @@ def target_dir(settings, spec):
     return repo_dir(settings, spec) / "snapshots" / spec["revision"]
 
 
-def candidates(settings, name):
-    spec = SNAPSHOTS[name]
-    repo = repo_dir(settings, spec)
-    result = [target_dir(settings, spec)]
-    ref = repo / "refs" / "main"
-    try:
-        result.append(repo / "snapshots" / ref.read_text(encoding="utf-8").strip())
-    except OSError:
-        pass
+def clip_snapshot(cache, repository):
+    """Select the same usable CLIP snapshot for diagnostics and the encoder."""
+    spec = next(spec for spec in SNAPSHOTS.values() if spec["repo"] == repository)
+    repo = Path(cache) / ("models--" + repository.replace("/", "--"))
     snapshots = repo / "snapshots"
-    if snapshots.is_dir():
-        result.extend(sorted(item for item in snapshots.iterdir() if item.is_dir()))
-    if name == "minilm":
-        configured = os.getenv("VIDEO_SEMANTIC_MODEL")
-        if configured:
-            path = Path(configured).expanduser()
-            if not path.is_absolute():
-                path = ROOT / path
-            result.append(path.resolve())
-    return result
+    pinned = snapshots / spec["revision"]
+
+    def usable(path):
+        return complete(path, spec["files"], spec["sha256"] if path == pinned else None)
+
+    try:
+        revision = (repo / "refs" / "main").read_text(encoding="utf-8").strip()
+        if revision and Path(revision).name == revision and revision not in (".", ".."):
+            selected = snapshots / revision
+            if usable(selected):
+                return selected
+    except (OSError, ValueError):
+        pass
+    if usable(pinned):
+        return pinned
+    candidates = [path for path in snapshots.glob("*") if path != pinned and usable(path)]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def semantic_snapshot(cache=None):
+    cache = clip_cache() if cache is None else Path(cache)
+    path = semantic_model(cache)
+    spec = SNAPSHOTS["minilm"]
+    pinned = (cache / ("models--" + spec["repo"].replace("/", "--")) /
+              "snapshots" / spec["revision"]).resolve()
+    # An explicit runtime override only needs the two files used by Encoder.
+    if path == pinned:
+        return path if complete(path, spec["files"], spec["sha256"]) else None
+    return path if complete(path, ("model.onnx", "tokenizer.json")) else None
 
 
 def locate(name, settings):
-    spec = SNAPSHOTS[name]
-    return next((path for path in candidates(settings, name) if complete(path, spec["files"])), None)
+    if name == "minilm":
+        return semantic_snapshot(settings.clip_cache)
+    return clip_snapshot(settings.clip_cache, SNAPSHOTS[name]["repo"])
 
 
 def installed(settings):
@@ -98,56 +148,95 @@ class Downloads:
         Thread(target=self.run, args=(settings,), name="required-models-download", daemon=True).start()
 
     def run(self, settings):
-        cache = Path(settings.clip_cache)
-        staged, placed = [], []
+        cache = Path(settings.clip_cache).resolve()
         try:
-            cache.mkdir(parents=True, exist_ok=True)
-            missing = [name for name in REQUIRED if locate(name, settings) is None]
-            for name in missing:
-                spec = SNAPSHOTS[name]
-                target = target_dir(settings, spec)
-                if target.exists():
-                    raise ValueError("A different folder already exists at " + str(target) + ".")
-                staging = cache / ("." + name + ".partial")
-                staged.append((name, staging, target))
-                from huggingface_hub import snapshot_download
+            from filelock import FileLock
 
-                snapshot_download(repo_id=spec["repo"], revision=spec["revision"],
-                                  local_dir=str(staging), allow_patterns=list(spec["files"]))
-                if not complete(staging, spec["files"]):
-                    raise ValueError("The download finished without all required model files.")
-            for name, staging, target in staged:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if target.exists():
-                    raise ValueError("A different folder already exists at " + str(target) + ".")
-                repo = target.parents[1]
-                ref = repo / "refs" / "main"
-                previous = ref.read_bytes() if ref.is_file() else None
-                staging.replace(target)
-                ref.parent.mkdir(parents=True, exist_ok=True)
-                temporary = ref.with_name("main.tmp")
-                temporary.write_text(SNAPSHOTS[name]["revision"], encoding="utf-8")
-                temporary.replace(ref)
-                placed.append((target, ref, previous))
-            if not installed(settings):
-                raise ValueError("The downloaded models are incomplete.")
+            cache.mkdir(parents=True, exist_ok=True)
+            with FileLock(str(cache / ".required-models.lock")):
+                self.install(settings, cache)
             with self.lock:
                 self.jobs["required"] = dict(status="ready", error=None)
         except Exception as error:
-            for target, ref, previous in reversed(placed):
-                shutil.rmtree(target, ignore_errors=True)
-                if previous is None:
-                    ref.unlink(missing_ok=True)
-                else:
-                    ref.write_bytes(previous)
-            for _, staging, _ in staged:
-                shutil.rmtree(staging, ignore_errors=True)
             message = str(error).splitlines()[0][:300] if str(error) else type(error).__name__
             with self.lock:
                 self.jobs["required"] = dict(status="failed", error="Download failed: " + message)
+
+    def install(self, settings, cache):
+        from huggingface_hub import snapshot_download
+
+        missing = [name for name in REQUIRED if locate(name, settings) is None]
+        if not missing:
+            return
+        if "minilm" in missing and semantic_model(cache) != target_dir(settings, SNAPSHOTS["minilm"]).resolve():
+            raise ValueError("VIDEO_SEMANTIC_MODEL points to an incomplete custom model. Correct or unset it before downloading.")
+
+        transaction = Path(mkdtemp(prefix=".required-models-", dir=cache))
+        downloads = transaction / "downloads"
+        previous = transaction / "previous"
+        try:
+            for name in missing:
+                spec = SNAPSHOTS[name]
+                staging = downloads / name
+                snapshot_download(repo_id=spec["repo"], revision=spec["revision"],
+                                  local_dir=str(staging), allow_patterns=list(spec["files"]))
+                if not complete(staging, spec["files"], spec["sha256"]):
+                    raise ValueError("The download finished without all required model files or failed integrity validation.")
+
+            with ExitStack() as rollback:
+                for name in missing:
+                    # Another installation may have completed while downloading.
+                    if locate(name, settings) is not None:
+                        continue
+                    spec = SNAPSHOTS[name]
+                    target = target_dir(settings, spec)
+                    ref = target.parents[1] / "refs" / "main"
+                    for path in (target.parent, ref.parent):
+                        if not path.resolve().is_relative_to(cache):
+                            raise ValueError("Model cache path is outside the configured cache: " + str(path))
+                        path.mkdir(parents=True, exist_ok=True)
+                    if target.is_symlink() or target.is_junction() or (target.exists() and not target.is_dir()):
+                        raise ValueError("Cannot safely repair the model path: " + str(target))
+                    if ref.is_symlink() or (ref.exists() and not ref.is_file()):
+                        raise ValueError("Cannot safely update the model reference: " + str(ref))
+
+                    if target.exists():
+                        if complete(target, spec["files"], spec["sha256"]):
+                            continue
+                        # Preserve user files and the pre-repair state, even on successful repair.
+                        previous.mkdir(exist_ok=True)
+                        backup = previous / name
+                        target.rename(backup)
+                        rollback.callback(backup.rename, target)
+                    staging = downloads / name
+                    staging.rename(target)
+                    rollback.callback(target.rename, staging)
+
+                    previous_ref = ref.read_bytes() if ref.is_file() else None
+                    if previous_ref is not None:
+                        previous.mkdir(exist_ok=True)
+                        restore = previous / (name + ".ref")
+                        restore.write_bytes(previous_ref)
+                    temporary = transaction / (name + ".ref")
+                    temporary.write_text(spec["revision"], encoding="utf-8")
+                    temporary.replace(ref)
+                    if previous_ref is None:
+                        rollback.callback(ref.unlink, missing_ok=True)
+                    else:
+                        rollback.callback(restore.replace, ref)
+                if not installed(settings):
+                    raise ValueError("The downloaded models are incomplete.")
+                rollback.pop_all()
         finally:
-            for _, staging, _ in staged:
-                shutil.rmtree(staging, ignore_errors=True)
+            # Only delete disposable files created by this installation. Existing
+            # incomplete snapshots remain in the recovery directory after repair.
+            shutil.rmtree(downloads, ignore_errors=True)
+            for path in transaction.glob("*.ref*"):
+                path.unlink(missing_ok=True)
+            if previous.is_dir() and not any(previous.iterdir()):
+                previous.rmdir()
+            if not any(transaction.iterdir()):
+                transaction.rmdir()
 
     def status(self, name="required"):
         with self.lock:

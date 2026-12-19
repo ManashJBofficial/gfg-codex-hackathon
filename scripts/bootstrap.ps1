@@ -60,22 +60,37 @@ function Get-Sha256Text {
     }
 }
 
-function Get-RequirementsHash {
-    $files = @('requirements.txt', 'requirements-mcp.txt', 'requirements-gpu.txt', 'requirements.lock') |
-        Where-Object { Test-Path (Join-Path $root $_) }
+function Get-SetupHash {
+    param([string]$RepositoryRoot)
+    $prefix = [System.IO.Path]::GetFullPath($RepositoryRoot).TrimEnd('\', '/') + '\'
+    $files = @('requirements.txt', 'requirements-mcp.txt', 'requirements-gpu.txt', 'requirements.lock',
+        'frontend/package.json', 'frontend/package-lock.json', 'frontend/index.html')
+    $frontend = Join-Path $RepositoryRoot 'frontend'
+    if (Test-Path -LiteralPath $frontend -PathType Container) {
+        $files += @(Get-ChildItem -LiteralPath $frontend -File -Force |
+            Where-Object { $_.Name -like 'vite.config.*' -or $_.Name -like 'tsconfig*.json' } |
+            ForEach-Object { 'frontend/' + $_.Name })
+    }
+    foreach ($directory in @('frontend/src', 'frontend/public')) {
+        $path = Join-Path $RepositoryRoot $directory
+        if (Test-Path -LiteralPath $path -PathType Container) {
+            $files += @(Get-ChildItem -LiteralPath $path -File -Recurse -Force |
+                ForEach-Object { $_.FullName.Substring($prefix.Length).Replace('\', '/') })
+        }
+        $files += $directory
+    }
     $parts = foreach ($file in $files) {
-        $path = Join-Path $root $file
-        $stream = [System.IO.File]::OpenRead($path)
-        $sha = [System.Security.Cryptography.SHA256]::Create()
-        try {
-            $hash = ([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant()
-        } finally {
-            $stream.Dispose()
-            $sha.Dispose()
+        $path = Join-Path $RepositoryRoot $file
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        } elseif (Test-Path -LiteralPath $path -PathType Container) {
+            $hash = 'directory'
+        } else {
+            $hash = 'missing'
         }
         $file + ':' + $hash
     }
-    return Get-Sha256Text ($parts -join "`n")
+    return 'v2:' + (Get-Sha256Text (($parts | Sort-Object) -join "`n"))
 }
 
 function Test-BackendReady {
@@ -127,7 +142,7 @@ try {
     $nodeModules = Join-Path $root 'frontend/node_modules'
     $distIndex = Join-Path $root 'frontend/dist/index.html'
     $hashFile = Join-Path $root 'runtime/setup-requirements.sha256'
-    $requirementsHash = Get-RequirementsHash
+    $setupHash = Get-SetupHash $root
     $setupReason = $null
     if (-not (Test-Path -LiteralPath $pythonExe -PathType Leaf)) {
         $setupReason = 'Python environment is missing'
@@ -140,8 +155,8 @@ try {
         if (Test-Path -LiteralPath $hashFile -PathType Leaf) {
             $storedHash = (Get-Content -LiteralPath $hashFile -Raw).Trim()
         }
-        if ($storedHash -ne $requirementsHash) {
-            $setupReason = 'requirements changed'
+        if ($storedHash -ne $setupHash) {
+            $setupReason = 'setup inputs changed'
         }
     }
 
@@ -159,7 +174,7 @@ try {
             throw "Setup.ps1 failed (exit code $LASTEXITCODE). Fix: check your internet connection and the error above, then run start.cmd again."
         }
         New-Item -ItemType Directory -Force (Split-Path -Parent $hashFile) | Out-Null
-        Set-Content -LiteralPath $hashFile -Value $requirementsHash -NoNewline
+        Set-Content -LiteralPath $hashFile -Value $setupHash -NoNewline
         Write-Host 'Environment setup complete.'
     } else {
         Write-Host 'Environment is already ready; skipping setup.'
@@ -167,7 +182,7 @@ try {
 
     Write-Host "[3/4] Starting AskYourFootage..."
     $startScript = Join-Path $root 'Start.ps1'
-    $service = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $startScript, '-Preview') `
+    $service = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $startScript), '-Preview') `
         -WorkingDirectory $root -NoNewWindow -PassThru
     $deadline = (Get-Date).AddSeconds(120)
     $ready = $false
