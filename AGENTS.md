@@ -3,12 +3,10 @@
 ## Scope and provenance
 
 AskYourFootage is the consolidated production repository for the local-first
-video intelligence application. The backend and API were migrated from
-`gfg-pre/dashboard`; the reusable media, clock and retrieval primitives are
-vendored from the earlier `test2/src` prototype. Historical research trees are
-not part of this repository and must not be required for normal operation.
-
-Mirage is out of scope. Do not install, enable or integrate it.
+video intelligence application. The backend, API and reusable media, clock and
+retrieval primitives are maintained in this repository. Historical research
+trees are not part of this repository and must not be required for normal
+operation.
 
 ## Source and data preservation
 
@@ -60,8 +58,7 @@ Mirage is out of scope. Do not install, enable or integrate it.
   frameworks, migrations, reindexing and provider calls.
 - Keep the backend package flat; it is intentionally a single FastAPI
   application, not a microservice set.
-- Keep frontend behaviour API-compatible. The next product milestone is the
-  production frontend; do not replace the backend contract to enable it.
+- Keep frontend behaviour API-compatible; do not replace the backend contract.
 - At handoff, state the confirmed cause, implementation, affected files,
   copy-paste-ready commands, expected results and remaining limitations. Use
   actual execution results for claims about tests, performance or correctness.

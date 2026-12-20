@@ -19,9 +19,9 @@ flowchart LR
 ## Backend
 
 `backend/` is a flat Python package. The production modules are reachable from
-`backend.app` or `backend.mcp_server`; `perception.py` is the unreachable Mirage
-adapter and remains out of scope. Keeping the package flat preserves the large
-conversation/retrieval orchestrators and their import graph.
+`backend.app`, `backend.mcp_server` and `backend.desktop_runtime`; keeping the
+package flat preserves the large conversation/retrieval orchestrators and their
+import graph.
 
 Primary layers:
 
@@ -75,13 +75,12 @@ configured research root. Normal operation does not require it.
 
 ## Frontend
 
-`frontend/` is the existing React/Vite development UI. `index.html` loads
-`/src/main.tsx`; Vite proxies `/api` to `ASKYOURFOOTAGE_API_URL`, with
+`frontend/` is the React/Vite Studio UI. `index.html` loads
+`/src/studio/main.tsx`; Vite proxies `/api` to `ASKYOURFOOTAGE_API_URL`, with
 `DASHBOARD_BACKEND` retained as a compatibility name. The default proxy target
-is `http://127.0.0.1:4281`. Vite serves the frontend on port 4280.
-`npm run build` writes `frontend/dist`, which Vite serves with `-Preview`.
-The next product milestone is a production
-frontend; this migration only relocates and preserves the current one.
+is `http://127.0.0.1:4281`. Vite serves the frontend on port 4280 during
+development and preview. `npm run build` writes `frontend/dist`, which the
+FastAPI application serves in desktop/packaged mode.
 
 ## Security and authorization
 

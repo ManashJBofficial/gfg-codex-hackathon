@@ -345,7 +345,7 @@ Run from the consolidated repository. These tests use temporary databases,
 synthetic videos and mocked provider transports.
 
 ```powershell
-Set-Location 'D:\Projects\gfg\askyourfootage'
+Set-Location .
 $env:PYTHONPATH = (Resolve-Path .\tests).Path
 Remove-Item Env:VIDEO_ACCEPTANCE_LEDGER -ErrorAction SilentlyContinue
 $python = '.\.venv\Scripts\python.exe'
@@ -415,7 +415,7 @@ and conversation scope, FTS, origin protection, lifecycle and recovery,
 recommendation responses and mocked provider revocation.
 
 ```powershell
-Set-Location 'D:\Projects\gfg\askyourfootage'
+Set-Location .
 $env:PYTHONPATH = (Resolve-Path .\tests).Path
 Remove-Item Env:VIDEO_ACCEPTANCE_LEDGER -ErrorAction SilentlyContinue
 $python = '.\.venv\Scripts\python.exe'
