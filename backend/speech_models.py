@@ -1,8 +1,11 @@
 import json
 import os
 from pathlib import Path
+import shutil
 from threading import Lock, Thread
+from uuid import uuid4
 
+from . import required_models
 from .paths import model_root
 
 REQUIRED = ("config.json", "model.bin", "tokenizer.json")
@@ -13,6 +16,7 @@ CATALOG = {
         repo="mobiuslabsgmbh/faster-whisper-large-v3-turbo", revision="0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
         files=("config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"),
         size=1_621_665_983,
+        sha256="e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da",
         summary="More accurate names, specialist terms and language detection. "
                 "Uses about 1.3 GB of GPU memory and runs slower on CPU-only machines."),
     "small": dict(
@@ -20,6 +24,7 @@ CATALOG = {
         repo="Systran/faster-whisper-small", revision="536b0662742c02347bc0e980a01041f333bce120",
         files=("config.json", "model.bin", "tokenizer.json", "vocabulary.txt"),
         size=486_212_372,
+        sha256="3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671",
         summary="Smaller download and faster on CPU-only machines, with lower accuracy."),
 }
 
@@ -71,8 +76,16 @@ def candidates(name, settings):
 
 
 def locate(name, settings):
-    files = CATALOG[name]["files"]
-    return next((path for path in candidates(name, settings) if complete(path, files)), None)
+    spec = CATALOG[name]
+    for path in candidates(name, settings):
+        if path == download_dir(name) or path.name == spec["revision"]:
+            valid = required_models.complete(path, spec["files"], spec["sha256"], "model.bin")
+        else:
+            # Existing launcher-configured/legacy models retain their supported layout.
+            valid = complete(path, spec["files"])
+        if valid:
+            return path
+    return None
 
 
 def read_preference(settings):
@@ -93,9 +106,12 @@ def write_preference(settings, name):
         raise ValueError("Transcription preferences are unavailable for this workspace.")
     path = Path(settings.speech_preferences)
     path.parent.mkdir(parents=True, exist_ok=True)
-    staged = path.with_name(path.name + ".tmp")
-    staged.write_text(json.dumps({"model": name}), encoding="utf-8")
-    staged.replace(path)
+    staged = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+    try:
+        staged.write_text(json.dumps({"model": name}), encoding="utf-8")
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def active(settings):
@@ -133,7 +149,7 @@ class Downloads:
         self.lock = Lock()
         self.jobs = {}
 
-    def start(self, settings, name, activate=False):
+    def start(self, settings, name, activate=False, source=None):
         if name not in CATALOG:
             raise ValueError("Choose a supported transcription model.")
         with self.lock:
@@ -146,27 +162,57 @@ class Downloads:
                     write_preference(settings, name)
                 return
             self.jobs[name] = dict(status="downloading", error=None, activate=activate)
-        Thread(target=self.run, args=(settings, name), name="speech-model-download", daemon=True).start()
+        Thread(target=self.run, args=(settings, name, source), name="speech-model-download", daemon=True).start()
 
-    def run(self, settings, name):
+    def run(self, settings, name, source=None):
         spec = CATALOG[name]
         target = download_dir(name)
-        staging = target.with_name("." + name + ".partial")
+        staging = target.with_name(".import-" + name + "-" + uuid4().hex if source else "." + name + ".partial")
         try:
+            from filelock import FileLock
             from huggingface_hub import snapshot_download
 
-            snapshot_download(repo_id=spec["repo"], revision=spec["revision"], local_dir=staging,
-                              allow_patterns=list(spec["files"]))
-            if not complete(staging, spec["files"]):
-                raise ValueError("The download finished without all required model files.")
-            if target.exists():
-                raise ValueError("A different folder already exists at " + str(target) + ".")
-            staging.replace(target)
-            with self.lock:
-                activate = self.jobs[name]["activate"]
-                self.jobs[name] = dict(status="ready", error=None, activate=False)
-            if activate:
-                write_preference(settings, name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with FileLock(str(target.parent / ("." + name + ".lock"))):
+                if locate(name, settings) is None:
+                    if staging.is_symlink() or staging.is_junction() or target.is_symlink() or target.is_junction():
+                        raise ValueError("Cannot install into a linked transcription model folder.")
+                    with self.lock:
+                        self.jobs[name]["staging"] = staging
+                        self.jobs[name]["operation"] = "copy" if source else "download"
+                    if source is None:
+                        snapshot_download(repo_id=spec["repo"], revision=spec["revision"], local_dir=staging,
+                                          allow_patterns=list(spec["files"]))
+                    else:
+                        root = Path(source)
+                        extra = [root / name, root / "whisper" / name, root / "models" / "whisper" / name]
+                        if name == "small":
+                            extra.extend((root / "whisper", root / "models" / "whisper"))
+                        existing = required_models.offline_snapshot(root, spec, extra=extra, weight_name="model.bin")
+                        staging.mkdir(parents=True, exist_ok=True)
+                        for file in spec["files"]:
+                            shutil.copy2(existing / file, staging / file)
+                    if not required_models.complete(staging, spec["files"], spec["sha256"], "model.bin"):
+                        # Preserve a failed transfer outside the active snapshot so a retry starts fresh.
+                        if staging.is_dir():
+                            staging.rename(target.with_name(".failed-" + name + "-" + uuid4().hex))
+                        raise ValueError("The downloaded transcription model is incomplete or failed integrity validation.")
+                    backup = None
+                    if target.exists():
+                        if not target.is_dir():
+                            raise ValueError("Cannot safely repair the transcription model path.")
+                        backup = target.with_name(".previous-" + name + "-" + uuid4().hex)
+                        target.rename(backup)
+                    try:
+                        staging.rename(target)
+                    except OSError:
+                        if backup is not None:
+                            backup.rename(target)
+                        raise
+                with self.lock:
+                    if self.jobs[name]["activate"]:
+                        write_preference(settings, name)
+                    self.jobs[name] = dict(status="ready", error=None, activate=False)
         except Exception as error:
             message = str(error).splitlines()[0][:300] if str(error) else type(error).__name__
             with self.lock:
@@ -175,6 +221,11 @@ class Downloads:
     def status(self, name):
         with self.lock:
             job = dict(self.jobs.get(name) or {})
+        staging = job.pop("staging", None)
+        if staging is not None and job.get("status") == "downloading":
+            files = CATALOG[name]["files"]
+            job["progress"] = dict(completed=sum((staging / file).is_file() for file in files),
+                                   total=len(files), operation=job.pop("operation", "download"))
         return job
 
 
@@ -187,10 +238,13 @@ def overview(settings, downloads=DOWNLOADS):
     for name, spec in CATALOG.items():
         job = downloads.status(name)
         location = locate(name, settings)
+        download = dict(status=job.get("status", "idle"), error=job.get("error"))
+        if job.get("progress"):
+            download["progress"] = job["progress"]
         models.append(dict(name=name, label=spec["label"], short_label=spec["short"], summary=spec["summary"],
                            recommended=name == RECOMMENDED, size_bytes=spec["size"], installed=location is not None,
                            active=current["name"] == name and current["installed"],
-                           download=dict(status=job.get("status", "idle"), error=job.get("error"))))
+                           download=download))
     return dict(active=dict(name=current["name"], label=current["label"], source=current["source"],
                             installed=current["installed"]),
                 selected=read_preference(settings), recommended=RECOMMENDED, device=settings.audio_device,

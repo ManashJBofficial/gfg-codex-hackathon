@@ -16,9 +16,8 @@
 .studio-brand strong { font-size: 15px; font-weight: 680; letter-spacing: -.035em; white-space: nowrap; }
 .studio-mark {
   display: grid; place-items: center; width: 26px; height: 26px; flex: none;
-  border-radius: var(--radius-control); background: var(--accent); color: var(--accent-ink);
 }
-.studio-mark svg { width: 14px; height: 14px; fill: currentColor; }
+.studio-mark img { display: block; width: 100%; height: 100%; }
 .nav-link, .studio-button, .icon-button, .studio-select, .prompt-card, .source-tab, .recording-tile {
   transition: background-color var(--speed), border-color var(--speed), color var(--speed), box-shadow var(--speed);
 }

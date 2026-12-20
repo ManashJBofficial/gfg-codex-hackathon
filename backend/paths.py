@@ -8,10 +8,19 @@ environment names; the defaults keep all mutable state inside this checkout.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1])).resolve()
 US = 1_000_000
+
+
+def frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def install_root() -> Path:
+    return Path(sys.executable).resolve().parent if frozen() else ROOT
 
 
 def _resolve(name: str, default: Path) -> Path:
@@ -23,26 +32,50 @@ def _resolve(name: str, default: Path) -> Path:
 
 
 def research_root() -> Path:
+    if frozen():
+        return ROOT
     return _resolve("VIDEO_RESEARCH_DIR", ROOT / "backend" / "primitives")
 
 
 def model_root() -> Path:
+    if frozen() or os.getenv("ASKYOURFOOTAGE_DATA_DIR"):
+        return data_root() / "models"
     return _resolve("VIDEO_MODEL_DIR", ROOT / "models")
 
 
 def data_root() -> Path:
+    override = os.getenv("ASKYOURFOOTAGE_DATA_DIR")
+    if frozen():
+        local = os.getenv("LOCALAPPDATA")
+        if not override and not local:
+            raise RuntimeError("LOCALAPPDATA is unavailable. Set ASKYOURFOOTAGE_DATA_DIR to a writable folder.")
+        path = Path(override).expanduser() if override else Path(local) / "AskYourFootage"
+        protected = [install_root()]
+        protected.extend(Path(value).resolve() for name in ("ProgramFiles", "ProgramFiles(x86)")
+                         if (value := os.getenv(name)))
+        if not path.is_absolute() or any(path.resolve().is_relative_to(folder) for folder in protected):
+            raise RuntimeError("Choose an absolute AskYourFootage data folder outside the installation.")
+        return path.resolve()
+    if override:
+        return _resolve("ASKYOURFOOTAGE_DATA_DIR", ROOT / "runtime")
     return _resolve("VIDEO_DATA_DIR", ROOT / "runtime")
 
 
 def dist_root() -> Path:
+    if frozen():
+        return ROOT / "frontend" / "dist"
     return _resolve("VIDEO_DIST_DIR", ROOT / "frontend" / "dist")
 
 
 def media_root() -> Path:
+    if frozen() or os.getenv("ASKYOURFOOTAGE_DATA_DIR"):
+        return data_root() / "media"
     return _resolve("VIDEO_MEDIA_DIR", ROOT / "media")
 
 
 def clip_cache() -> Path:
+    if frozen():
+        return model_root() / "clip"
     return _resolve("VIDEO_CLIP_CACHE", model_root() / "clip")
 
 
@@ -65,15 +98,21 @@ def whisper_dir() -> Path | None:
 
 
 def speech_settings() -> Path:
+    if frozen():
+        return data_root() / "settings" / "transcription.json"
     return _resolve("VIDEO_SPEECH_SETTINGS", data_root() / "settings" / "transcription.json")
 
 
 def database_path() -> Path:
+    if frozen():
+        return data_root() / "workspaces" / "library.sqlite3"
     return _resolve("VIDEO_DB", data_root() / "workspaces" / "library.sqlite3")
 
 
 def research_dir() -> Path:
     """Research package root, honoring the one-release legacy alias."""
+    if frozen():
+        return research_root()
     configured = os.getenv("VIDEO_RESEARCH_DIR")
     if configured:
         path = Path(configured).expanduser()

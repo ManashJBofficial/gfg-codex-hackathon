@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from hashlib import file_digest, sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -39,9 +40,9 @@ def probe(path, asset_key=None, *, timeout=None):
     before = path.stat()
     revision = file_hash(path)
     info = json.loads(subprocess.check_output([
-        "ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json",
+        os.getenv("ASKYOURFOOTAGE_FFPROBE_EXE", "ffprobe"), "-v", "error", "-show_streams", "-show_format", "-of", "json",
         str(path)
-    ], stdin=subprocess.DEVNULL, timeout=timeout))
+    ], stdin=subprocess.DEVNULL, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
     after = path.stat()
     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
         raise ValueError("Source changed during probe")

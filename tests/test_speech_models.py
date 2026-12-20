@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import time
+from hashlib import sha256
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
@@ -13,8 +14,15 @@ from backend.config import Settings
 def make_model(path, files):
     path.mkdir(parents=True, exist_ok=True)
     for name in files:
-        (path / name).write_text("x", encoding="utf-8")
+        (path / name).write_text("{}" if name.endswith(".json") else "x", encoding="utf-8")
     return path
+
+
+def mock_speech_hashes():
+    return patch.dict(speech_models.CATALOG, {
+        name: dict(spec, sha256=sha256(b"x").hexdigest())
+        for name, spec in speech_models.CATALOG.items()
+    })
 
 
 def wait(downloads, name):
@@ -26,6 +34,7 @@ def wait(downloads, name):
 
 class SpeechModelTests(TestCase):
     def setUp(self):
+        self.enterContext(mock_speech_hashes())
         self.root = Path(tempfile.mkdtemp())
         self.env = patch.dict(os.environ, {"VIDEO_MODEL_DIR": str(self.root / "models"),
                                            "HF_HUB_CACHE": str(self.root / "hub")})
@@ -138,6 +147,21 @@ class SpeechModelTests(TestCase):
         self.assertEqual(status["status"], "failed")
         self.assertIsNone(speech_models.locate("large-v3-turbo", self.settings))
         self.assertIsNone(speech_models.read_preference(self.settings))
+
+    def test_incomplete_target_can_be_repaired_without_losing_previous_files(self):
+        target = make_model(speech_models.download_dir("large-v3-turbo"), speech_models.REQUIRED)
+        (target / "user-note.txt").write_text("keep", encoding="utf-8")
+        downloads = speech_models.Downloads()
+
+        def fetch(repo_id, revision, local_dir, allow_patterns):
+            make_model(Path(local_dir), allow_patterns)
+
+        with patch("huggingface_hub.snapshot_download", side_effect=fetch):
+            downloads.start(self.settings, "large-v3-turbo", activate=True)
+            self.assertEqual(wait(downloads, "large-v3-turbo")["status"], "ready")
+        self.assertEqual(speech_models.locate("large-v3-turbo", self.settings), target)
+        notes = list(target.parent.glob(".previous-large-v3-turbo-*/user-note.txt"))
+        self.assertEqual([note.read_text(encoding="utf-8") for note in notes], ["keep"])
 
 
 class SpeechAttributionTests(TestCase):

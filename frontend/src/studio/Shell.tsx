@@ -89,7 +89,7 @@ export function Shell({ route, project, projects, chats, chatsLoading, videos, c
     <aside className="studio-sidebar" aria-label="Application sidebar">
       <div className="studio-brand">
         <a href={page('chat', project)} aria-label={PRODUCT_NAME} title={PRODUCT_NAME}>
-          <span className="studio-mark"><Icon name="play" size={20} /></span><strong>{PRODUCT_NAME}</strong>
+          <span className="studio-mark"><img src="/askyourfootage-mark.svg" alt="" width={26} height={26} /></span><strong>{PRODUCT_NAME}</strong>
         </a>
         <Tooltip label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} side={collapsed ? 'right' : 'bottom'}>
           <button type="button" className="icon-button sidebar-toggle" onClick={toggle} aria-expanded={!collapsed}

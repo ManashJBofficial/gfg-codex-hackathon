@@ -75,10 +75,14 @@ export function Diagnostics() {
     </dd></div>)}</dl>
 }
 
+type ModelDownload = {
+  status: 'idle' | 'downloading' | 'ready' | 'failed'; error?: string | null
+  progress?: { completed: number; total: number; current?: string; operation: 'download' | 'copy' }
+}
 type SpeechModel = {
   name: string; label: string; short_label: string; summary: string; recommended: boolean; size_bytes: number
   installed: boolean; active: boolean
-  download: { status: 'idle' | 'downloading' | 'ready' | 'failed'; error?: string | null }
+  download: ModelDownload
 }
 type Transcription = {
   active: { name: string | null; label: string | null; source: 'selected' | 'launcher' | 'none'; installed: boolean }
@@ -132,6 +136,7 @@ export function TranscriptionSetup({ revision = 0, changed }: { revision?: numbe
           <strong>{model.label}<span className="transcription-badge" data-kind={model.recommended ? 'recommended' : 'light'}>{model.recommended ? 'Recommended' : 'Lightweight'}</span>
             {selected && <span className="transcription-badge" data-kind="preselected">Preselected</span>}</strong>
           <small>{model.summary}</small>
+          {job.progress && <small>{job.progress.operation === 'copy' ? 'Copying' : 'Downloading'} · {job.progress.completed} of {job.progress.total} files received</small>}
           {job.status === 'failed' && job.error && <small className="transcription-error">{job.error}</small>}
         </div>
         <div className="transcription-actions">
@@ -164,7 +169,7 @@ type RequiredModel = {
 }
 type RequiredModels = {
   installed: boolean; size_bytes: number; models: RequiredModel[];
-  download: { status: 'idle' | 'downloading' | 'ready' | 'failed'; error?: string | null }
+  download: ModelDownload
 }
 
 export function RequiredModelsSetup({ revision = 0, changed }: { revision?: number; changed?: () => void }) {
@@ -203,6 +208,7 @@ export function RequiredModelsSetup({ revision = 0, changed }: { revision?: numb
         <small>CLIP ViT-B/32 vision and text plus MiniLM for visual and semantic indexing.
           {' '}Download size {gigabytes(current.size_bytes)}; existing model caches are reused.</small>
         {job.status === 'downloading' && <small>Download in progress. Remaining time is indeterminate; keep this window open.</small>}
+        {job.progress && <small>{job.progress.completed} of {job.progress.total} snapshots verified · {job.progress.current}</small>}
         {job.status === 'failed' && job.error && <small className="transcription-error">{job.error}</small>}
       </div>
       <div className="transcription-actions">
@@ -231,20 +237,26 @@ export function RecommendedModelsSetup({ revision = 0, changed }: { revision?: n
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [offline, setOffline] = useState(false)
+  const [directory, setDirectory] = useState('')
+  const [speechModel, setSpeechModel] = useState<'large-v3-turbo' | 'small' | 'none'>('large-v3-turbo')
   const required = info.data?.required
   const transcription = info.data?.transcription
   const turbo = transcription?.models.find(model => model.name === transcription.recommended)
   const requiredJob = required?.download
   const turboJob = turbo?.download
-  const downloading = requiredJob?.status === 'downloading' || turboJob?.status === 'downloading'
+  const anySpeechDownload = Boolean(transcription?.models.some(model => model.download.status === 'downloading'))
+  const downloading = requiredJob?.status === 'downloading' || anySpeechDownload
   useEffect(() => setWatch(downloading), [downloading])
-  async function download() {
+  async function download(fromCache = false) {
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      await api(endpoint + '/recommended-models/download', {}, 'POST')
-      setNotice('Downloading required models and Faster Whisper Large-v3-Turbo. Installed items are skipped.')
+      await api(endpoint + '/recommended-models/' + (fromCache ? 'import' : 'download'),
+        fromCache ? { directory: directory.trim(), speech_model: speechModel } : {}, 'POST')
+      setNotice(fromCache ? 'Copying verified model files into your local app cache. Existing installed models are reused.'
+        : 'Downloading required models and Faster Whisper Large-v3-Turbo. Installed items are skipped.')
       if (changed) changed()
       else info.refresh()
     } catch (error) { setError(errorMessage(error)) }
@@ -273,16 +285,29 @@ export function RecommendedModelsSetup({ revision = 0, changed }: { revision?: n
             <span className="settings-status" data-ready={Boolean(turbo?.installed)} data-state={turboState}>{stateLabel(turboState)}</span></li>
         </ul>
         {requiredState === 'failed' && requiredJob?.error && <small className="transcription-error">{requiredJob.error}</small>}
+        {requiredJob?.progress && <small>{requiredJob.progress.completed} of {requiredJob.progress.total} snapshots verified · {requiredJob.progress.current}</small>}
+        {turboJob?.progress && <small>{turboJob.progress.completed} of {turboJob.progress.total} Whisper files received</small>}
         {turboState === 'failed' && turboJob?.error && <small className="transcription-error">{turboJob.error}</small>}
         {turbo?.active && <small>Turbo is selected for new transcription work.</small>}
       </div>
       <div className="transcription-actions">
-        <button className="studio-button primary" type="button" disabled={busy || downloading}
+        <button className="studio-button primary" type="button" disabled={busy || downloading || anySpeechDownload}
           aria-busy={busy || downloading || undefined} onClick={() => void download()}>Download recommended models</button>
       </div>
     </li></ul>
     <p className="workspace-note">Downloads only when clicked. Existing caches are reused; Faster Whisper Small stays
       available as the lightweight option below.</p>
+    <button className="studio-button" type="button" onClick={() => setOffline(!offline)} aria-expanded={offline}>
+      {offline ? 'Hide offline model options' : 'Use an existing model folder'}</button>
+    {offline && <div className="setup-fields">
+      <p className="workspace-note">Choose a folder containing AskYourFootage models or a Hugging Face hub cache. Verified files are copied to your app data folder without downloading or modifying the original cache.</p>
+      <label>Local model folder<input value={directory} onChange={event => setDirectory(event.target.value)} placeholder="C:\\path\\to\\models" /></label>
+      <Select label="Speech model to import" value={speechModel} onChange={value => setSpeechModel(value as typeof speechModel)} options={[
+        { id: 'large-v3-turbo', name: 'Large-v3-Turbo' }, { id: 'small', name: 'Small' }, { id: 'none', name: 'Required models only' },
+      ]} />
+      <button className="studio-button primary" type="button" disabled={!directory.trim() || busy || downloading || anySpeechDownload}
+        onClick={() => void download(true)}>Import local models</button>
+    </div>}
     <Problem message={error || info.error} />
     {notice && <p role="status" className="workspace-note">{notice}</p>}
   </div>
@@ -559,7 +584,7 @@ export function Setup({ state, error, retry, close, changed, reopening }: {
   }
   return <main className="studio setup-shell">
     <header className="setup-rail">
-      <div className="row setup-brand"><span className="studio-mark"><Icon name="play" size={19} /></span>AskYourFootage</div>
+      <div className="row setup-brand"><span className="studio-mark"><img src="/askyourfootage-mark.svg" alt="" width={26} height={26} /></span>AskYourFootage</div>
       <ol>{steps.map((name, i) => <li key={name} aria-current={i === step ? 'step' : undefined}>
         <span>{i < step ? <Icon name="check" size={14} /> : i + 1}</span>{name}
       </li>)}</ol>

@@ -1,5 +1,53 @@
 # Setup
 
+## Windows desktop release
+
+Download an available x64 release from [GitHub Releases](https://github.com/ManashJBofficial/gfg-codex-hackathon/releases). Run `AskYourFootage-Setup-<version>.exe` for a per-user installation with Start menu and optional desktop shortcuts. Alternatively, extract the portable ZIP and open `AskYourFootage.exe`. Python, Node, npm and FFmpeg are included in the desktop build. Windows 10/11 and Microsoft Edge WebView2 are the target runtime. If WebView2 fails, the app offers a browser fallback with a dialog that keeps the local backend running until dismissed. Install the [WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) for native-window operation if needed.
+
+The first-run wizard shows model sizes, progress, retry controls and an offline import option. The recommended set is approximately 2.3 GB. With an internet connection, download it from the wizard. With an existing AskYourFootage `models` folder or Hugging Face `hub` cache, choose **Use an existing model folder**, enter its absolute local path, and select the desired Whisper model. The app copies the pinned, verified snapshots into its managed cache. The source cache is read-only. Allow enough free disk space for the copied or downloaded files and temporary staging. Models persist across app updates. Local indexing and search run offline after the models are available.
+
+The installed executables are separate from mutable state. `%LOCALAPPDATA%\AskYourFootage` contains `workspaces`, `models`, `settings`, `credentials` (Windows DPAPI-encrypted provider credentials), `cache`, `media` and `logs`. Originals remain at their registered locations. `ASKYOURFOOTAGE_DATA_DIR` can select another absolute local data folder outside the install directory, particularly for test instances. Back up a stopped workspace with the existing documented backup procedure before migration or update. The installer and uninstaller operate on the app directory and leave user data and models in place. The portable ZIP also shares this per-user data location. Existing source-development catalogs are not silently migrated. Copy a verified backup into the desktop data workspace only after reviewing the catalog paths and backup integrity.
+
+The app binds a dynamically selected port on `127.0.0.1` and serves the frontend, OpenAPI and API from that same origin. It stops the backend when the desktop window closes. A second launch using the same data directory displays an already-running message. The bundled `AskYourFootage-MCP.exe` is the optional stdio bridge; obtain its current scoped configuration from Settings while the desktop app is running. Cloud disclosure remains opt-in.
+
+The universal CPU portable ZIP is approximately 230 MB. The optional `AskYourFootage-<version>-win64-cuda-portable.zip` is approximately 780 MB (1.33 GB extracted) and includes the pinned CUDA 12 cuBLAS and cuBLASLt DLLs required by the tested Faster Whisper configuration. `AskYourFootage-Setup-<version>-cuda.exe` installs the CUDA edition in `%LOCALAPPDATA%\Programs\AskYourFootage CUDA` with its own shortcuts and uninstaller; both editions share the per-user application data location and workspace lock. The destination PC needs a compatible NVIDIA driver for GPU acceleration. NVIDIA lists Windows driver 576.57 for CUDA 12.9 Update 1 ([release notes](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-toolkit-release-notes/index.html)). Python, a CUDA Toolkit and a virtual environment are unnecessary. The CUDA package uses the existing GPU admission check (at least 2,304 MiB free VRAM) and retries CPU on CUDA initialization or inference failure. CLIP and video decoding use CPU in both desktop builds. Model downloads are separate. Keep each extracted application's complete folder together.
+
+### Build the desktop release (developer machine)
+
+Use Windows x64 with Python 3.14, Node 20.19+/22.12+ and npm. From the repository root:
+
+```powershell
+.\scripts\build_windows.ps1
+# If the project venv and frontend dependencies are already installed:
+.\scripts\build_windows.ps1 -SkipDependencyInstall
+```
+
+The script installs the repository runtime and `requirements-build.txt` when needed, builds Vite, stages the SHA-256-pinned FFmpeg 9.1 essentials archive, packages the CPU runtime with PyInstaller onedir, runs the packaged headless smoke in an isolated data folder, and writes a portable ZIP, `SHA256SUMS.txt`, `build-verification.json` and a release-notes template under `runtime/packaging/releases/`. It compiles `AskYourFootage-Setup-<version>.exe` if Inno Setup's `ISCC.exe` is on PATH or given via `-IsccPath`. The build prints the exact ISCC command if the compiler is absent. The default version comes from `frontend/package.json`; use `-Version 0.1.0` to set it explicitly. Each build has a separate output folder.
+
+Build the separate CUDA release with:
+
+```powershell
+.\scripts\build_windows.ps1 -Cuda
+```
+
+The CUDA build checks the installed cuBLAS version against `requirements-gpu.txt` and installs the pinned runtime packages if needed. It copies `cublas64_12.dll`, `cublasLt64_12.dll` and the cuBLAS license. Actual frozen CTranslate2 4.9.2 Large-v3-Turbo transcription succeeded on an RTX 2050 with the other 13 NVIDIA DLLs absent, and omitting either cuBLAS DLL caused CPU fallback. The minimal runtime is specific to this validated configuration; repeat the audit if CTranslate2 or its CUDA dependencies change. When a local Whisper snapshot is available under `models/whisper`, the build generates spoken test audio and transcribes it twice through the packaged speech processor, first with normal GPU admission and then with `CUDA_VISIBLE_DEVICES=-1`. The receipt in `build-verification.json` records actual device, transcript, evidence device, mapped CUDA library paths and admission. Use `-CudaSmokeModel <absolute-model-directory>` to supply a different existing snapshot. Without a local model, the receipt records that transcription was skipped. A machine without sufficient VRAM verifies the CPU path; perform an additional CUDA transcription check before publishing. The CUDA output has its own release directory, ZIP and installer names. Inno Setup uses solid LZMA2 compression for both installers.
+
+`scripts/stage_ffmpeg.ps1` can also be run separately. The original FFmpeg license, README, archive checksum and corresponding-source reference are bundled. To use separately installed FFmpeg binaries for diagnostics, set `ASKYOURFOOTAGE_FFMPEG_DIR` to their containing folder. The normal developer GPU configuration remains available through `Setup.ps1 -Cuda`.
+
+The application license choice remains pending. Review the included third-party notices and corresponding-source requirements before publishing the FFmpeg distribution. The portable build and installer are unsigned until a signing certificate is configured.
+
+### Clean Windows VM acceptance checklist
+
+1. Start a clean Windows 10/11 x64 VM without Python, Node, npm, Git or FFmpeg. Verify the release ZIP/installer SHA-256 against `SHA256SUMS.txt`.
+2. Install as a regular user or extract the complete ZIP to a path containing spaces. Open `AskYourFootage.exe` and verify that the native window loads. On a VM without WebView2, verify the browser fallback and then install the Evergreen Runtime and relaunch.
+3. Verify the first-run wizard, successful model download and progress, a deliberately interrupted download/retry, and reuse after restarting. In a fresh test data folder, try the offline model import with a verified local cache.
+4. Import an authorized short local recording; verify visual and speech processing, local chat, playable citations and settings. Check that local-only operation works with the network disconnected. Do not enable cloud testing without explicit authorization.
+5. Launch a second instance and confirm the message. Close the app and confirm its local HTTP service exits. Restart and check history, playback, model reuse and DPAPI-backed credentials with a synthetic test key.
+6. Install an updated version or replace the extracted portable app folder. Confirm data and models are unchanged. Uninstall and verify `%LOCALAPPDATA%\AskYourFootage` remains. The `--headless-smoke` mode is also available with `ASKYOURFOOTAGE_DATA_DIR` set to a new absolute scratch folder; its exit code and `logs/headless-smoke.json` report local service checks.
+7. For the CUDA ZIP, repeat transcription on a machine with only a compatible NVIDIA driver installed and confirm CUDA in processing details. Repeat on a Windows machine without NVIDIA hardware or set `CUDA_VISIBLE_DEVICES=-1` in the launch environment to exercise CPU fallback. The `--cuda-smoke --smoke-model <local-snapshot> --smoke-audio <test-wav>` mode writes an actual inference receipt to `logs/cuda-smoke.json` in the selected scratch data directory.
+
+## Source development
+
 ## Prerequisites
 
 | Requirement | Validated version | Notes |

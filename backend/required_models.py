@@ -61,7 +61,7 @@ def _valid_file(path, signature, expected_hash):
     return True
 
 
-def complete(path, files, expected_hash=None):
+def complete(path, files, expected_hash=None, weight_name="model.onnx"):
     if not path:
         return False
     try:
@@ -70,7 +70,7 @@ def complete(path, files, expected_hash=None):
             if not file.is_file():
                 return False
             signature = file_signature(file)
-            if not signature[0] or not _valid_file(file, signature, expected_hash if name == "model.onnx" else None):
+            if not signature[0] or not _valid_file(file, signature, expected_hash if name == weight_name else None):
                 return False
     except (OSError, ValueError):
         return False
@@ -131,12 +131,25 @@ def installed(settings):
     return all(locate(name, settings) is not None for name in REQUIRED)
 
 
+def offline_snapshot(root, spec, *, extra=(), weight_name="model.onnx"):
+    """Find the pinned, validated snapshot in a model directory or HF hub cache."""
+    root = Path(root)
+    repository = "models--" + spec["repo"].replace("/", "--")
+    candidates = [root, *extra]
+    for cache in (root, root / "clip", root / "models" / "clip", root / "hub"):
+        candidates.append(cache / repository / "snapshots" / spec["revision"])
+    for path in candidates:
+        if complete(path, spec["files"], spec["sha256"], weight_name):
+            return path
+    raise ValueError("The selected folder does not contain the verified " + spec["label"] + " snapshot.")
+
+
 class Downloads:
     def __init__(self):
         self.lock = Lock()
         self.jobs = {}
 
-    def start(self, settings):
+    def start(self, settings, source=None):
         with self.lock:
             job = self.jobs.get("required")
             if job and job["status"] == "downloading":
@@ -145,16 +158,16 @@ class Downloads:
                 self.jobs["required"] = dict(status="ready", error=None)
                 return
             self.jobs["required"] = dict(status="downloading", error=None)
-        Thread(target=self.run, args=(settings,), name="required-models-download", daemon=True).start()
+        Thread(target=self.run, args=(settings, source), name="required-models-download", daemon=True).start()
 
-    def run(self, settings):
+    def run(self, settings, source=None):
         cache = Path(settings.clip_cache).resolve()
         try:
             from filelock import FileLock
 
             cache.mkdir(parents=True, exist_ok=True)
             with FileLock(str(cache / ".required-models.lock")):
-                self.install(settings, cache)
+                self.install(settings, cache, source)
             with self.lock:
                 self.jobs["required"] = dict(status="ready", error=None)
         except Exception as error:
@@ -162,7 +175,7 @@ class Downloads:
             with self.lock:
                 self.jobs["required"] = dict(status="failed", error="Download failed: " + message)
 
-    def install(self, settings, cache):
+    def install(self, settings, cache, source=None):
         from huggingface_hub import snapshot_download
 
         missing = [name for name in REQUIRED if locate(name, settings) is None]
@@ -175,14 +188,25 @@ class Downloads:
         downloads = transaction / "downloads"
         previous = transaction / "previous"
         try:
-            for name in missing:
+            for index, name in enumerate(missing):
                 spec = SNAPSHOTS[name]
                 staging = downloads / name
-                snapshot_download(repo_id=spec["repo"], revision=spec["revision"],
-                                  local_dir=str(staging), allow_patterns=list(spec["files"]))
+                with self.lock:
+                    self.jobs["required"]["progress"] = dict(completed=index, total=len(missing),
+                                                             current=spec["label"], operation="copy" if source else "download")
+                if source is None:
+                    snapshot_download(repo_id=spec["repo"], revision=spec["revision"],
+                                      local_dir=str(staging), allow_patterns=list(spec["files"]))
+                else:
+                    existing = offline_snapshot(source, spec)
+                    staging.mkdir(parents=True, exist_ok=True)
+                    for file in spec["files"]:
+                        shutil.copy2(existing / file, staging / file)
                 if not complete(staging, spec["files"], spec["sha256"]):
                     raise ValueError("The download finished without all required model files or failed integrity validation.")
 
+            with self.lock:
+                self.jobs["required"]["progress"].update(completed=len(missing), current="Installing verified snapshots")
             with ExitStack() as rollback:
                 for name in missing:
                     # Another installation may have completed while downloading.
@@ -255,5 +279,8 @@ def overview(settings, downloads=DOWNLOADS):
                            revision=spec["revision"], size_bytes=spec["size_bytes"],
                            installed=path is not None, location=str(path) if path else None))
     job = downloads.status("required")
+    download = dict(status=job.get("status", "idle"), error=job.get("error"))
+    if job.get("progress"):
+        download["progress"] = job["progress"]
     return dict(installed=all(model["installed"] for model in models), size_bytes=TOTAL_SIZE,
-                models=models, download=dict(status=job.get("status", "idle"), error=job.get("error")))
+                models=models, download=download)

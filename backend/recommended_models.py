@@ -11,3 +11,11 @@ def start(settings, required_downloads=required_models.DOWNLOADS, speech_downloa
     required_downloads.start(settings)
     speech_downloads.start(settings, speech_models.RECOMMENDED, speech_models.recommended_activation(settings))
     return overview(settings, required_downloads, speech_downloads)
+
+
+def import_existing(settings, directory, speech_model, required_downloads=required_models.DOWNLOADS,
+                    speech_downloads=speech_models.DOWNLOADS):
+    required_downloads.start(settings, source=directory)
+    if speech_model != "none":
+        speech_downloads.start(settings, speech_model, activate=True, source=directory)
+    return overview(settings, required_downloads, speech_downloads)

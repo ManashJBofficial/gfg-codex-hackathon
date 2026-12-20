@@ -26,6 +26,8 @@ def probe_gpu():
     visible = os.getenv("CUDA_VISIBLE_DEVICES")
     device = visible.split(",")[0].strip() if visible else "0"
     started = perf_counter()
+    if visible is not None and visible.strip() in ("", "-1"):
+        return GPUProbe(device, None, None, "cuda_disabled", 0)
     free = total = None
     try:
         probe = subprocess.run(

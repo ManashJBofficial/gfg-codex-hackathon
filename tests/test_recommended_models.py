@@ -16,6 +16,7 @@ from backend.config import Settings
 from backend.engine import Engine
 from test_ingestion import Encoder
 from test_required_models import mock_model_hashes
+from test_speech_models import mock_speech_hashes
 
 
 def make_model(path, files):
@@ -39,6 +40,7 @@ def wait_all(required_downloads, speech_downloads, timeout=10):
 class RecommendedModelTests(TestCase):
     def setUp(self):
         self.enterContext(mock_model_hashes())
+        self.enterContext(mock_speech_hashes())
         self.root = Path(tempfile.mkdtemp())
         self.env = patch.dict(os.environ, {
             "VIDEO_MODEL_DIR": str(self.root / "models"),
@@ -186,6 +188,33 @@ class RecommendedModelTests(TestCase):
         self.assertEqual(speech_models.read_preference(self.settings), "large-v3-turbo")
         self.assertEqual(required_downloads.status().get("status"), "ready")
         self.assertEqual(speech_models.active(self.settings)["name"], "large-v3-turbo")
+
+    def test_import_existing_models_is_offline_and_keeps_source_cache(self):
+        source = self.root / "existing models"
+        for spec in required_models.SNAPSHOTS.values():
+            make_model(source / "clip" / ("models--" + spec["repo"].replace("/", "--")) / "snapshots" / spec["revision"], spec["files"])
+        turbo = speech_models.CATALOG["large-v3-turbo"]
+        make_model(source / "whisper" / "large-v3-turbo", turbo["files"])
+        before = {path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()}
+        required_downloads, speech_downloads = required_models.Downloads(), speech_models.Downloads()
+        with patch("huggingface_hub.snapshot_download") as fetch:
+            recommended_models.import_existing(self.settings, source, "large-v3-turbo", required_downloads, speech_downloads)
+            self.assertEqual(wait_all(required_downloads, speech_downloads), ("ready", "ready"))
+            fetch.assert_not_called()
+        self.assertTrue(required_models.installed(self.settings))
+        self.assertTrue(speech_models.active(self.settings)["installed"])
+        self.assertEqual(before, {path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()})
+
+    def test_missing_offline_source_fails_without_network(self):
+        source = self.root / "empty"
+        source.mkdir()
+        required_downloads, speech_downloads = required_models.Downloads(), speech_models.Downloads()
+        with patch("huggingface_hub.snapshot_download") as fetch:
+            recommended_models.import_existing(self.settings, source, "large-v3-turbo", required_downloads, speech_downloads)
+            self.assertEqual(wait_all(required_downloads, speech_downloads), ("failed", "failed"))
+            fetch.assert_not_called()
+        self.assertFalse(required_models.installed(self.settings))
+        self.assertIsNone(speech_models.read_preference(self.settings))
 
     def test_cached_small_without_selection_is_reported_as_installed_files_only(self):
         self.seed_small(in_models=False)

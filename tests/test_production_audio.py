@@ -109,6 +109,24 @@ class ProductionAudioTests(unittest.TestCase):
         self.assertEqual(earlier[-1] + 1, later[0])
         np.testing.assert_array_equal(np.concatenate((earlier, later)), pcm)
 
+    def test_cuda_initialization_failure_falls_back_to_cpu(self):
+        from src.speech import Recognizer
+
+        def load_model(path, *, device, **options):
+            register.assert_called_once()
+            if device == "cuda":
+                raise RuntimeError("CUDA DLL unavailable")
+            return SimpleNamespace(transcribe=lambda *args, **kwargs: (iter(()), None))
+
+        with patch("src.speech.configure_cuda_libraries") as register, \
+                patch("faster_whisper.WhisperModel", side_effect=load_model):
+            recognizer = Recognizer(Path("."), "auto", 2)
+        self.assertEqual(recognizer.device, "cpu")
+        self.assertEqual(recognizer.attempts, [
+            {"device": "cuda", "ok": False, "error": "CUDA DLL unavailable"},
+            {"device": "cpu", "ok": True},
+        ])
+
     def test_cuda_failure_uses_legacy_cpu_once(self):
         signal = np.ones(RATE, dtype=np.float32)
         asset = Asset("fixture", "version", "", 0, US, [])

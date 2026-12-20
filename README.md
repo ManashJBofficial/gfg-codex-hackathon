@@ -1,10 +1,30 @@
+<p align="center"><img src="frontend/public/askyourfootage-mark.svg" width="88" height="88" alt="AskYourFootage logo"></p>
+
 # AskYourFootage
 
 AskYourFootage is a local-first video intelligence app for Windows 10/11. It
 indexes long recordings into timestamped visual notes and speech transcripts,
 then answers questions with evidence-linked citations.
 
-## Quick start (Windows 10/11)
+## Download for Windows
+
+On Windows 10/11 x64, choose an available desktop release from [GitHub Releases](https://github.com/ManashJBofficial/gfg-codex-hackathon/releases).
+
+- **Installer:** run `AskYourFootage-Setup-<version>.exe`, then open AskYourFootage from the Start menu or desktop shortcut.
+- **Portable ZIP:** extract `AskYourFootage-<version>-win64-portable.zip` to a folder and double-click `AskYourFootage.exe` inside it. Keep the full extracted folder together.
+- **Optional NVIDIA CUDA release:** run `AskYourFootage-Setup-<version>-cuda.exe` or extract `AskYourFootage-<version>-win64-cuda-portable.zip` for GPU-accelerated Faster Whisper transcription. The bundled CUDA 12 cuBLAS and cuBLASLt DLLs were verified with CTranslate2 4.9.2 and Large-v3-Turbo on an RTX 2050. Use a current compatible NVIDIA Windows driver (CUDA 12.9 Update 1 recommends 576.57 or newer). The app automatically falls back to CPU when CUDA is unavailable, initialization fails or free GPU memory is insufficient.
+
+The universal CPU ZIP is approximately 230 MB. The optional CUDA ZIP is approximately 780 MB (1.33 GB extracted). Transcription and retrieval models are separate downloads for both packages.
+
+The desktop release includes Python, the production web interface and FFmpeg. It opens a native WebView2 window. If WebView2 is unavailable, it opens the local app in your browser and displays instructions for closing it. No developer tools are required on the destination computer.
+
+On first launch, the setup wizard offers the required CLIP/MiniLM models (~0.7 GB) and recommended Faster Whisper Large-v3-Turbo (~1.6 GB). Downloads require an internet connection. Choose **Use an existing model folder** to copy verified local snapshots without downloading. After setup, local ingestion and search can operate offline. Cloud reasoning requires explicit consent and a provider configuration.
+
+The desktop app keeps its catalog, settings, credentials, logs and models in `%LOCALAPPDATA%\AskYourFootage`. Recording originals stay at their selected paths. Updating the app or uninstalling its executable preserves this data. Portable releases use the same per-user data folder, so replacing an extracted app folder preserves models and history.
+
+Developers can create a local verified CPU release with `.\scripts\build_windows.ps1` and the separate CUDA release with `.\scripts\build_windows.ps1 -Cuda`. Both builds compile their own installers when Inno Setup is available. See [Windows build and clean-VM testing](docs/SETUP.md#windows-desktop-release).
+
+## Developer quick start (Windows 10/11)
 
 **Windows 10/11 only.**
 
@@ -71,6 +91,7 @@ backend/primitives/ Vendored media, clock, speech, store and retrieval primitive
 frontend/           React/Vite development frontend; builds to frontend/dist
 tests/              Regression tests and synthetic fixtures
 scripts/            Setup, startup, operations, acceptance and benchmark tools
+packaging/          Windows desktop entry point, build specification and installer
 docs/               Architecture, setup, API, testing, MCP, limitations
 runtime/            Ignored local state: workspaces, grants, cache, logs, acceptance
 models/             Ignored local model caches; checksums are tracked

@@ -27,3 +27,9 @@ whisper config.json:    2370 bytes      b55496ac7940a7ae47d2c01eab40edfd8701feec
 whisper model.bin:      483546902 bytes 3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671
 whisper tokenizer.json: 2203239 bytes   fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab
 whisper vocabulary.txt: 459861 bytes    34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913
+
+# Recommended transcription snapshot. SHA-256 from the pinned repository's LFS
+# model.bin metadata; the model downloader checks it before activating the model.
+whisper-turbo repository: mobiuslabsgmbh/faster-whisper-large-v3-turbo
+whisper-turbo snapshot:   0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf
+whisper-turbo model.bin:  1617884929 bytes e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da

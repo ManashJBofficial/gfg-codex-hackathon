@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from .paths import (
     CLIP_CACHE, DATA_ROOT, DATABASE, DIST_ROOT, MEDIA_ROOT, MODEL_ROOT,
     RESEARCH_ROOT, ROOT, SEMANTIC_MODEL, US, WHISPER_DIR, clip_cache, speech_settings,
+    database_path, frozen,
 )
 
 PIPELINE = "visual-pts-v2"
@@ -37,8 +38,8 @@ def load_research():
     import sys
 
     sys.dont_write_bytecode = True
-    configured = os.getenv("VIDEO_RESEARCH_DIR")
-    legacy = os.getenv("VIDEO_TEST2_DIR")
+    configured = None if frozen() else os.getenv("VIDEO_RESEARCH_DIR")
+    legacy = None if frozen() else os.getenv("VIDEO_TEST2_DIR")
     research = Path(configured or legacy or str(RESEARCH_ROOT)).expanduser()
     if not research.is_absolute():
         research = ROOT / research
@@ -213,7 +214,7 @@ class Settings:
         deepseek = provider == "deepseek"
         cloud_enabled = os.getenv("VIDEO_CLOUD_ENABLED", "0") == "1"
         return cls(
-            database=Path(os.getenv("VIDEO_DB", str(DATABASE))).resolve(),
+            database=database_path() if frozen() else Path(os.getenv("VIDEO_DB", str(DATABASE))).resolve(),
             observation_seconds=int(os.getenv("VIDEO_OBSERVATION_SECONDS", "30")),
             chunk_seconds=int(os.getenv("VIDEO_CHUNK_SECONDS", "30")),
             change_seconds=float(os.getenv("VIDEO_CHANGE_SECONDS", "0.25")),

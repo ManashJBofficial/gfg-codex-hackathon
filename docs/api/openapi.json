@@ -1796,6 +1796,102 @@
         }
       }
     },
+    "/api/system/setup/recommended-models/import": {
+      "post": {
+        "summary": "Import Recommended Models",
+        "operationId": "import_recommended_models_api_system_setup_recommended_models_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfflineModels"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/system/setup/mcp": {
       "get": {
         "summary": "Setup Mcp State",
@@ -10861,6 +10957,31 @@
         },
         "type": "object",
         "title": "LocalSelection"
+      },
+      "OfflineModels": {
+        "properties": {
+          "directory": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Directory"
+          },
+          "speech_model": {
+            "type": "string",
+            "enum": [
+              "large-v3-turbo",
+              "small",
+              "none"
+            ],
+            "title": "Speech Model",
+            "default": "large-v3-turbo"
+          }
+        },
+        "type": "object",
+        "required": [
+          "directory"
+        ],
+        "title": "OfflineModels"
       },
       "OverviewEntry": {
         "properties": {

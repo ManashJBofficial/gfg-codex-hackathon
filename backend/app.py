@@ -14,6 +14,7 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Query, Request
 from av.error import FFmpegError
 from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html, get_redoc_html
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr, field_validator
@@ -42,6 +43,7 @@ from .reasoner import BudgetExhausted, ModelError, RateLimited, TemporaryProvide
 from .audio_index import audio_state, speech_findings
 from .readiness import ScopeNotReady, scope_readiness
 from .runtime import capabilities, workspace_owner
+from .paths import frozen
 
 
 class Registration(BaseModel):
@@ -320,6 +322,11 @@ class SetupSpeechModel(BaseModel):
     activate: bool = False
 
 
+class OfflineModels(BaseModel):
+    directory: str = Field(min_length=1, max_length=4096)
+    speech_model: Literal["large-v3-turbo", "small", "none"] = "large-v3-turbo"
+
+
 class SetupPrivacy(BaseModel):
     cloud: bool
     transcripts: bool = False
@@ -364,6 +371,7 @@ def create_app(settings=None):
                 engine.close()
 
     app = FastAPI(title="Local Video Index", version="1.0.0", lifespan=lifespan,
+                  docs_url=None if frozen() else "/docs", redoc_url=None if frozen() else "/redoc",
                   responses={status: {"model": ErrorEnvelope} for status in (403, 404, 409, 422, 429, 502, 503)})
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     picker = Lock()
@@ -652,6 +660,18 @@ def create_app(settings=None):
         with setup_lock:
             recommended_models.start(settings)
         return setup_recommended_models(request)
+
+    @app.post("/api/system/setup/recommended-models/import", status_code=202)
+    def import_recommended_models(body: OfflineModels, request: Request):
+        require_own_origin(request, browser_only=True)
+        directory = Path(body.directory).expanduser()
+        if not directory.is_absolute() or directory.anchor.startswith(("\\\\", "//")):
+            raise ValueError("Choose an absolute model folder on a local drive.")
+        directory = directory.resolve()
+        if not directory.is_dir() or directory.anchor.startswith(("\\\\", "//")):
+            raise ValueError("The local model folder could not be found.")
+        with setup_lock:
+            return recommended_models.import_existing(engine(request).settings, directory, body.speech_model)
 
     @app.get("/api/system/setup/mcp")
     def setup_mcp_state(request: Request):
@@ -1456,6 +1476,31 @@ def create_app(settings=None):
                 rows = db.execute("SELECT * FROM event WHERE source=? ORDER BY start LIMIT 100", (source_id,))
                 events = [unpack_body(row) for row in rows]
                 return [row for row in events if row["body"].get("verdict") == "supported"]
+
+    if frozen():
+        docs_assets = ROOT / "resources" / "api-docs"
+        app.mount("/docs-assets", StaticFiles(directory=docs_assets), name="docs-assets")
+
+        @app.get("/docs", include_in_schema=False)
+        def desktop_docs():
+            return get_swagger_ui_html(openapi_url=app.openapi_url, title="AskYourFootage API",
+                                       swagger_js_url="/docs-assets/swagger-ui-bundle.js",
+                                       swagger_css_url="/docs-assets/swagger-ui.css",
+                                       swagger_favicon_url="/askyourfootage-mark.svg",
+                                       oauth2_redirect_url="/docs/oauth2-redirect",
+                                       swagger_ui_parameters={"validatorUrl": None})
+
+        @app.get("/docs/oauth2-redirect", include_in_schema=False)
+        def desktop_oauth_redirect():
+            return get_swagger_ui_oauth2_redirect_html()
+
+        @app.get("/redoc", include_in_schema=False)
+        def desktop_redoc():
+            response = get_redoc_html(openapi_url=app.openapi_url, title="AskYourFootage API",
+                                      redoc_js_url="/docs-assets/redoc.standalone.js",
+                                      redoc_favicon_url="/askyourfootage-mark.svg", with_google_fonts=False)
+            # Disable the documentation renderer's optional network telemetry.
+            return Response(response.body.replace(b"<redoc ", b'<redoc disable-telemetry="true" '), media_type="text/html")
 
     dist = DIST_ROOT
     if os.getenv("VIDEO_SERVE_FRONTEND", "1") == "1" and (dist / "index.html").is_file():

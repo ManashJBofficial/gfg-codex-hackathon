@@ -1,0 +1,5 @@
+# Windows x64 desktop packaging (install in the repository virtual environment).
+pyinstaller==6.22.3
+pywebview==6.2.1
+pyinstaller-hooks-contrib==2026.11
+pythonnet==3.2.1

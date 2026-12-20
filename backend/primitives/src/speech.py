@@ -1,13 +1,11 @@
 """Offline Faster Whisper model loading and per-track speech evidence."""
-import os
 from pathlib import Path
-import site
-import sys
 
 import numpy as np
 
 from .media import RATE, file_hash, micros
 from .store import record
+from .cuda_runtime import configure_cuda_libraries
 
 def model_revision(path):
     return {name: file_hash(Path(path) / name)
@@ -15,16 +13,9 @@ def model_revision(path):
 
 class Recognizer:
     def __init__(self, model_path, preferred, threads):
+        if preferred in ("auto", "cuda"):
+            configure_cuda_libraries()
         from faster_whisper import WhisperModel
-        self.handles = []
-        if os.name == "nt" and preferred in ("auto", "cuda"):
-            roots = {*site.getsitepackages(), site.getusersitepackages(),
-                     str(Path(sys.base_prefix) / "Lib" / "site-packages")}
-            folders = sorted({str(path.parent) for root in roots
-                              for path in (Path(root) / "nvidia").rglob("*.dll")})
-            self.handles = [os.add_dll_directory(folder) for folder in folders]
-            # CTranslate2 also resolves CUDA libraries with its platform loader.
-            os.environ["PATH"] = os.pathsep.join([*folders, os.environ.get("PATH", "")])
 
         self.attempts = []
         for device in ("cuda", "cpu") if preferred in ("auto", "cuda") else ("cpu",):
@@ -44,6 +35,8 @@ class Recognizer:
                 self.attempts.append({"device": device, "ok": False, "error": str(exc)})
                 if device == "cpu":
                     raise
+                # Release a partially initialized CUDA model before allocating CPU storage.
+                model = None
 
     def rows(self, asset, track, signal, start, end, language):
         if not np.any(signal):
