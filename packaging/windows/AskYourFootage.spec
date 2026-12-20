@@ -17,7 +17,7 @@ for path in (frontend / 'index.html', ffmpeg / 'ffmpeg.exe', ffmpeg / 'ffprobe.e
         raise SystemExit(f'Missing build input: {path}. Run scripts/build_windows.ps1.')
 
 datas = [(str(frontend / 'index.html'), 'frontend/dist'), (str(frontend / 'assets'), 'frontend/dist/assets'),
-         (str(frontend / 'favicon.svg'), 'frontend/dist'), (str(root / 'backend' / 'schema.sql'), 'backend'),
+         (str(frontend / 'askyourfootage-mark.svg'), 'frontend/dist'), (str(root / 'backend' / 'schema.sql'), 'backend'),
          (str(root / 'scripts' / 'select_recordings.ps1'), 'scripts'),
          (str(root / 'scripts' / 'windows_ocr_pipe.ps1'), 'scripts'),
          (str(docs), 'resources/api-docs'),
