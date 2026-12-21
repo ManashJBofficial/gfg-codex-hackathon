@@ -15,9 +15,15 @@
   #define ProductId "{{8086D520-D9CC-4D2A-8C77-9A9FFCF94254}"
   #define SetupSuffix "-cuda"
 #else
-  #define ProductName "AskYourFootage"
-  #define ProductId "{{95D1FAE7-0E55-49DF-A5DF-2F3CA9FA520A}"
-  #define SetupSuffix ""
+  #ifdef VulkanBuild
+    #define ProductName "AskYourFootage Vulkan"
+    #define ProductId "{{68ABCE15-E740-4A6C-A668-5FBB2D88EA03}"
+    #define SetupSuffix "-vulkan"
+  #else
+    #define ProductName "AskYourFootage"
+    #define ProductId "{{95D1FAE7-0E55-49DF-A5DF-2F3CA9FA520A}"
+    #define SetupSuffix ""
+  #endif
 #endif
 
 [Setup]

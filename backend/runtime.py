@@ -7,7 +7,7 @@ from shutil import disk_usage, which
 
 from .config import ConfigurationError
 from .required_models import installed as required_models_installed
-from .speech_models import CATALOG, active, locate
+from .speech_models import CATALOG, VULKAN_MODEL, active, locate, prefers_cpp
 
 
 @contextmanager
@@ -35,7 +35,8 @@ def capabilities(engine):
     settings = engine.settings
     speech = active(settings)
     whisper = speech["installed"]
-    whisper_files = any(locate(name, settings) is not None for name in CATALOG)
+    whisper_files = any(locate(name, settings) is not None for name in CATALOG
+                        if name != VULKAN_MODEL or prefers_cpp(settings))
     grant = engine.reasoner.workspace_modalities() if settings.cloud else set()
     deps = {name: find_spec(name) is not None for name in ("av", "fastembed", "faster_whisper", "onnxruntime")}
     issues = []
@@ -44,7 +45,9 @@ def capabilities(engine):
     elif not whisper and whisper_files:
         issues.append("No transcription model is selected. Choose an installed model in Settings to enable automatic transcription.")
     elif not whisper:
-        issues.append("Set VIDEO_WHISPER_DIR to an installed Faster Whisper snapshot to enable automatic transcription.")
+        issues.append("Download or import the GGML Vulkan model or a Faster Whisper model in Settings."
+                      if prefers_cpp(settings) else
+                      "Set VIDEO_WHISPER_DIR to an installed Faster Whisper snapshot to enable automatic transcription.")
     if settings.cloud_enabled and not grant:
         issues.append("Cloud is enabled but the current provider has no matching workspace authorization.")
     if not all(deps.values()):

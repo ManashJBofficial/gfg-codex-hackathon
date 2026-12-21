@@ -16,6 +16,7 @@ from .semantic import encoder
 from .speech_models import speech_label, transcriber
 from .store import add_text, db_asset, invalidate_speech_context, revise
 from .telemetry import progress
+from .vulkan_speech import SpeechStopped
 
 WINDOW = 30 * US
 SPEECH_STOP_WORDS = set(
@@ -140,115 +141,122 @@ def transcribe(store, source, settings, stopped, requested=None, limit=None, pro
     speech_model = transcriber(settings)
 
     store.update(source_id, audio_status="working", audio_error=None)
-    processor = SpeechProcessor(speech_model["path"], batch=settings.audio_batch, device=settings.audio_device)
-    dense = None
-    started = perf_counter()
-    total = sum(len(missing) for _, missing in pending.values())
-    completed = 0
-    aggregate = {}
-    for block in range(0, end_at, 2 * WINDOW):
-        starts = [start for start in (block, block + WINDOW) if start in pending]
-        if not starts:
-            continue
-        if stopped():
-            store.update(source_id, audio_status="partial")
-            return
-        assert_original(source)
-        decode_started = perf_counter()
-        signals = audio_windows(asset, starts[0], pending[starts[-1]][0], selected)
-        decode_seconds = perf_counter() - decode_started
-        decoded_audio_seconds = sum(int(mask.sum()) for _, mask in signals.values()) / RATE
-        for start in starts:
-            end, missing = pending[start]
-            representatives = {track for track in selected if (track, start) in known
-                               and known[(track, start)][0] >= end
-                               and known[(track, start)][2].get("segments", 0) > 0}
-            pieces = window_signals(signals, start - starts[0], end - start)
-            candidates = track_candidates(pieces, selected, deduplicate=requested is None)
-            for track, spans, duplicate, overlaps, vad_seconds in candidates:
-                if stopped():
-                    store.update(source_id, audio_status="partial")
-                    return
-                if track not in missing:
-                    aggregate["vad_seconds"] = aggregate.get("vad_seconds", 0) + vad_seconds
-                    continue
-                signal, mask = pieces[track]
-                covered = int(mask.sum()) / RATE
-                detected = sum(part["end"] - part["start"] for part in spans) / RATE
-                voiced_samples = sum(int(mask[part["start"]:part["end"]].sum()) for part in spans)
-                force = requested is not None and not spans and bool(signal.any())
-                # An earlier checkpoint is only a useful representative if it
-                # actually contains speech. Failed recognition cannot hide an alternate.
-                if duplicate not in representatives:
-                    duplicate = None
-                mixed_from = [item for item in isolated if item in representatives]
-                covered_mix = (requested is None and spans and track not in isolated and duplicate is None
-                               and exact_mix(signal, mask, pieces, mixed_from))
-                status = ("covered_mix" if covered_mix else "duplicate" if duplicate is not None else
-                          "transcribed" if spans or force else "silent" if not signal.any() else "no_speech")
-                rows = []
-                metrics = dict(pipeline="speech-first-v1", duplicate_of=duplicate, probable_overlap=overlaps,
-                               covered_by_tracks=mixed_from if covered_mix else [],
-                               track_decision="explicit" if requested is not None else status,
-                               covered_audio_seconds=covered, detected_padded_speech_seconds=detected,
-                               nonspeech_skipped_seconds=0 if force else covered - voiced_samples / RATE,
-                               duplicate_skipped_seconds=detected if duplicate is not None or covered_mix else 0,
-                               submitted_seconds=0, model_seconds=0, inference_seconds=0, device=None,
-                               vad_seconds=vad_seconds, decode_seconds=decode_seconds,
-                               decoded_audio_seconds=decoded_audio_seconds,
-                               speech_model=speech_model["name"])
-                decode_seconds = decoded_audio_seconds = 0
-                if status == "transcribed":
-                    clips = [dict(start=0, end=len(signal))] if force else spans
-                    rows, timings = processor.recognize(asset, track, signal, clips, start, end)
-                    metrics.update(timings)
-                    if force:
-                        metrics["manual_unfiltered"] = True
-                    if timings["fallback"]:
-                        metrics["nonspeech_skipped_seconds"] = 0
-                    if rows:
-                        representatives.add(track)
+    processor = SpeechProcessor(speech_model["path"], batch=settings.audio_batch, device=settings.audio_device,
+                                model_name=speech_model["name"], fallback_model=speech_model.get("fallback_model"),
+                                fallback_reason=speech_model.get("fallback_reason") or settings.speech_admission_reason,
+                                stopped=stopped)
+    try:
+        dense = None
+        started = perf_counter()
+        total = sum(len(missing) for _, missing in pending.values())
+        completed = 0
+        aggregate = {}
+        for block in range(0, end_at, 2 * WINDOW):
+            starts = [start for start in (block, block + WINDOW) if start in pending]
+            if not starts:
+                continue
+            if stopped():
+                store.update(source_id, audio_status="partial")
+                return
+            assert_original(source)
+            decode_started = perf_counter()
+            signals = audio_windows(asset, starts[0], pending[starts[-1]][0], selected)
+            decode_seconds = perf_counter() - decode_started
+            decoded_audio_seconds = sum(int(mask.sum()) for _, mask in signals.values()) / RATE
+            for start in starts:
+                end, missing = pending[start]
+                representatives = {track for track in selected if (track, start) in known
+                                   and known[(track, start)][0] >= end
+                                   and known[(track, start)][2].get("segments", 0) > 0}
+                pieces = window_signals(signals, start - starts[0], end - start)
+                candidates = track_candidates(pieces, selected, deduplicate=requested is None)
+                for track, spans, duplicate, overlaps, vad_seconds in candidates:
+                    if stopped():
+                        store.update(source_id, audio_status="partial")
+                        return
+                    if track not in missing:
+                        aggregate["vad_seconds"] = aggregate.get("vad_seconds", 0) + vad_seconds
+                        continue
+                    signal, mask = pieces[track]
+                    covered = int(mask.sum()) / RATE
+                    detected = sum(part["end"] - part["start"] for part in spans) / RATE
+                    voiced_samples = sum(int(mask[part["start"]:part["end"]].sum()) for part in spans)
+                    force = requested is not None and not spans and bool(signal.any())
+                    # An earlier checkpoint is only a useful representative if it
+                    # actually contains speech. Failed recognition cannot hide an alternate.
+                    if duplicate not in representatives:
+                        duplicate = None
+                    mixed_from = [item for item in isolated if item in representatives]
+                    covered_mix = (requested is None and spans and track not in isolated and duplicate is None
+                                   and exact_mix(signal, mask, pieces, mixed_from))
+                    status = ("covered_mix" if covered_mix else "duplicate" if duplicate is not None else
+                              "transcribed" if spans or force else "silent" if not signal.any() else "no_speech")
+                    rows = []
+                    metrics = dict(pipeline="speech-first-v1", duplicate_of=duplicate, probable_overlap=overlaps,
+                                   covered_by_tracks=mixed_from if covered_mix else [],
+                                   track_decision="explicit" if requested is not None else status,
+                                   covered_audio_seconds=covered, detected_padded_speech_seconds=detected,
+                                   nonspeech_skipped_seconds=0 if force else covered - voiced_samples / RATE,
+                                   duplicate_skipped_seconds=detected if duplicate is not None or covered_mix else 0,
+                                   submitted_seconds=0, model_seconds=0, inference_seconds=0, device=None,
+                                   vad_seconds=vad_seconds, decode_seconds=decode_seconds,
+                                   decoded_audio_seconds=decoded_audio_seconds,
+                                   speech_model=speech_model["name"])
+                    decode_seconds = decoded_audio_seconds = 0
+                    if status == "transcribed":
+                        clips = [dict(start=0, end=len(signal))] if force else spans
+                        rows, timings = processor.recognize(asset, track, signal, clips, start, end)
+                        metrics.update(timings)
+                        if force:
+                            metrics["manual_unfiltered"] = True
+                        if rows:
+                            representatives.add(track)
 
-                embedding_started = perf_counter()
-                if rows and dense is None:
-                    dense = encoder()
-                    if dense is None:
-                        raise ValueError("The existing local MiniLM snapshot is required.")
-                vectors = dense.encode([row[7] for row in rows]) if rows else []
-                metrics["embedding_seconds"] = perf_counter() - embedding_started
-                assert_original(source)
-                persisted = perf_counter()
-                with store.connect() as db:
-                    removed = 0
-                    if (track, start) in known:
-                        old = (source_id, track, start, known[(track, start)][0])
-                        db.execute("""DELETE FROM search WHERE kind='transcript' AND ref IN
-                                      (SELECT id FROM transcript WHERE source=? AND track=? AND start>=? AND start<?)""", old)
-                        removed = db.execute("DELETE FROM transcript WHERE source=? AND track=? AND start>=? AND start<?", old).rowcount
-                    for row, vector in zip(rows, vectors, strict=True):
-                        ref, _, _, _, _, left, right, text, details = row
-                        if db.execute("INSERT OR IGNORE INTO transcript VALUES (?,?,?,?,?,?,?)",
-                                      (ref, source_id, track, left, right, text, details)).rowcount:
-                            add_text(db, "transcript", source_id, ref, left, right, text)
-                        db.execute("INSERT OR REPLACE INTO transcript_embedding VALUES (?,?,?)",
-                                   (ref, dense.id, vector.tobytes()))
-                    if rows or removed:
-                        invalidate_speech_context(db, source_id, start, end)
-                    revise(db, source_id)
-                    metrics.update(segments=len(rows), sqlite_before_commit_seconds=perf_counter()-persisted)
-                    db.execute("INSERT OR REPLACE INTO speech_checkpoint VALUES (?,?,?,?,?,?)",
-                               (source_id, track, start, end, status, encode(metrics)))
-                metrics["sqlite_seconds"] = perf_counter() - persisted
-                completed += 1
-                for name, value in metrics.items():
-                    if name.endswith("_seconds"):
-                        aggregate[name] = aggregate.get(name, 0) + value
-                if progress:
-                    elapsed = perf_counter() - started
-                    progress(dict(completed=completed, total=total, elapsed_seconds=elapsed, device=processor.recognizer.device if processor.recognizer else None,
-                                  windows_per_minute=60 * completed / elapsed, metrics=aggregate.copy(),
-                                  eta_seconds=elapsed * (total - completed) / completed if completed >= 2 else None))
-    store.update(source_id, audio_status="complete" if full_selection and end_at == asset.duration else "partial")
+                    embedding_started = perf_counter()
+                    if rows and dense is None:
+                        dense = encoder()
+                        if dense is None:
+                            raise ValueError("The existing local MiniLM snapshot is required.")
+                    vectors = dense.encode([row[7] for row in rows]) if rows else []
+                    metrics["embedding_seconds"] = perf_counter() - embedding_started
+                    assert_original(source)
+                    persisted = perf_counter()
+                    with store.connect() as db:
+                        removed = 0
+                        if (track, start) in known:
+                            old = (source_id, track, start, known[(track, start)][0])
+                            db.execute("""DELETE FROM search WHERE kind='transcript' AND ref IN
+                                          (SELECT id FROM transcript WHERE source=? AND track=? AND start>=? AND start<?)""", old)
+                            removed = db.execute("DELETE FROM transcript WHERE source=? AND track=? AND start>=? AND start<?", old).rowcount
+                        for row, vector in zip(rows, vectors, strict=True):
+                            ref, _, _, _, _, left, right, text, details = row
+                            if db.execute("INSERT OR IGNORE INTO transcript VALUES (?,?,?,?,?,?,?)",
+                                          (ref, source_id, track, left, right, text, details)).rowcount:
+                                add_text(db, "transcript", source_id, ref, left, right, text)
+                            db.execute("INSERT OR REPLACE INTO transcript_embedding VALUES (?,?,?)",
+                                       (ref, dense.id, vector.tobytes()))
+                        if rows or removed:
+                            invalidate_speech_context(db, source_id, start, end)
+                        revise(db, source_id)
+                        metrics.update(segments=len(rows), sqlite_before_commit_seconds=perf_counter()-persisted)
+                        db.execute("INSERT OR REPLACE INTO speech_checkpoint VALUES (?,?,?,?,?,?)",
+                                   (source_id, track, start, end, status, encode(metrics)))
+                    metrics["sqlite_seconds"] = perf_counter() - persisted
+                    completed += 1
+                    for name, value in metrics.items():
+                        if name.endswith("_seconds"):
+                            aggregate[name] = aggregate.get(name, 0) + value
+                    if progress:
+                        elapsed = perf_counter() - started
+                        progress(dict(completed=completed, total=total, elapsed_seconds=elapsed, device=processor.recognizer.device if processor.recognizer else None,
+                                      windows_per_minute=60 * completed / elapsed, metrics=aggregate.copy(),
+                                      eta_seconds=elapsed * (total - completed) / completed if completed >= 2 else None))
+        store.update(source_id, audio_status="complete" if full_selection and end_at == asset.duration else "partial")
+
+    except SpeechStopped:
+        store.update(source_id, audio_status="partial")
+    finally:
+        processor.close()
 
 
 def audio_state(store, source):

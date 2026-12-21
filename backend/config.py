@@ -96,6 +96,8 @@ class Settings:
     cloud_enabled: bool = False
     cloud_modalities: tuple[str, ...] = ()
     audio_device: str = "auto"
+    speech_backend: str = "auto"
+    speech_admission_reason: str | None = None
     decode_backend: str = "auto"
     gpu_schedule: str = "auto"
     clip_batch: int = 16
@@ -122,8 +124,13 @@ class Settings:
             raise ConfigurationError("Set VIDEO_CONVERSATION_CONTEXT_BYTES to 4096 through 500000.")
         if not 1 <= self.provider_daily_requests <= 100_000 or not 1 <= self.provider_daily_tokens <= 1_000_000_000:
             raise ConfigurationError("Configure positive daily provider request and token budgets.")
-        if self.audio_device not in {"auto", "cpu"}:
-            raise ConfigurationError("Choose auto or cpu for audio inference.")
+        if self.audio_device not in {"auto", "cpu", "cuda", "vulkan"}:
+            raise ConfigurationError("Choose auto, cpu, cuda or vulkan for audio inference.")
+        if self.speech_backend not in {"auto", "faster_whisper", "whisper_cpp"}:
+            raise ConfigurationError("Choose auto, faster_whisper or whisper_cpp for VIDEO_SPEECH_BACKEND.")
+        if (self.audio_device == "vulkan" and self.speech_backend == "faster_whisper" or
+                self.audio_device == "cuda" and self.speech_backend == "whisper_cpp"):
+            raise ConfigurationError("The speech backend and device are incompatible.")
         if self.decode_backend not in {"auto", "cpu", "nvdec"} or self.clip_device not in {"auto", "cpu"}:
             raise ConfigurationError("Choose auto, cpu or nvdec for decoding and auto or cpu for CLIP.")
         if self.gpu_schedule not in {"auto", "concurrent", "sequential"}:
@@ -243,6 +250,7 @@ class Settings:
             cloud_modalities=tuple(filter(None, (name.strip() for name in
                                    os.getenv("VIDEO_CLOUD_MODALITIES", "").split(",")))) if cloud_enabled else (),
             audio_device=os.getenv("VIDEO_AUDIO_DEVICE", "auto"),
+            speech_backend=os.getenv("VIDEO_SPEECH_BACKEND", "auto"),
             decode_backend=os.getenv("VIDEO_DECODE_BACKEND", "auto"),
             gpu_schedule=os.getenv("VIDEO_GPU_SCHEDULE", "auto"),
             clip_batch=int(os.getenv("VIDEO_CLIP_BATCH", "16")),

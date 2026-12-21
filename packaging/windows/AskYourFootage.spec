@@ -28,6 +28,7 @@ datas = [(str(frontend / 'index.html'), 'frontend/dist'), (str(frontend / 'asset
          (str(root / 'packaging' / 'windows' / 'THIRD_PARTY_NOTICES.md'), 'release-docs')]
 binaries = []
 cuda = os.environ.get('ASKYOURFOOTAGE_BUILD_VARIANT') == 'cuda'
+vulkan = os.environ.get('ASKYOURFOOTAGE_BUILD_VARIANT') == 'vulkan'
 if cuda:
     cuda_data_files = runpy.run_path(str(root / 'packaging' / 'windows' / 'cuda_libraries.py'))['cuda_data_files']
     cuda_files = cuda_data_files(root)
@@ -86,6 +87,18 @@ if cuda:
     # the build machine for CUDA dependencies and copying duplicate DLLs.
     a.datas += [(str(Path(directory) / Path(source).name), source, 'DATA')
                 for source, directory in cuda_files]
+if vulkan:
+    # The native worker and its dynamic backends are loaded independently of Python.
+    # Omit the unused cuDNN loader as well as CUDA libraries from this variant.
+    a.binaries = [entry for entry in a.binaries if Path(entry[0]).as_posix() != 'ctranslate2/cudnn64_9.dll']
+    a.datas = [entry for entry in a.datas if Path(entry[0]).as_posix() != 'ctranslate2/cudnn64_9.dll']
+    runtime = inputs / 'whisper-vulkan'
+    for name in ('whisper-server.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll',
+                 'ggml-vulkan.dll', 'LICENSE', 'SOURCE.txt', 'SHA256SUMS.txt'):
+        file = runtime / name
+        if not file.is_file():
+            raise SystemExit(f'Missing Vulkan runtime input: {file}')
+        a.datas.append((f'resources/whisper-vulkan/{name}', str(file), 'DATA'))
 
 # Only the vendored runtime primitives require physical Python sources for their
 # existing import provenance and content hashes. The application itself is frozen.
@@ -95,4 +108,4 @@ desktop = EXE(pyz, a.scripts, [], exclude_binaries=True, name='AskYourFootage',
 mcp = EXE(pyz, a.scripts, [], exclude_binaries=True, name='AskYourFootage-MCP',
           console=True, icon=str(inputs / 'app.ico'), version=str(inputs / 'version.txt'), upx=False)
 coll = COLLECT(desktop, mcp, a.binaries, a.datas, strip=False, upx=False,
-               name='AskYourFootage CUDA' if cuda else 'AskYourFootage')
+               name='AskYourFootage CUDA' if cuda else 'AskYourFootage Vulkan' if vulkan else 'AskYourFootage')

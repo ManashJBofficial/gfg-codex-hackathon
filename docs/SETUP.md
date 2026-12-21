@@ -32,6 +32,53 @@ Build the separate CUDA release with:
 
 The CUDA build checks the installed cuBLAS version against `requirements-gpu.txt` and installs the pinned runtime packages if needed. It copies `cublas64_12.dll`, `cublasLt64_12.dll` and the cuBLAS license. Actual frozen CTranslate2 4.9.2 Large-v3-Turbo transcription succeeded on an RTX 2050 with the other 13 NVIDIA DLLs absent, and omitting either cuBLAS DLL caused CPU fallback. The minimal runtime is specific to this validated configuration; repeat the audit if CTranslate2 or its CUDA dependencies change. When a local Whisper snapshot is available under `models/whisper`, the build generates spoken test audio and transcribes it twice through the packaged speech processor, first with normal GPU admission and then with `CUDA_VISIBLE_DEVICES=-1`. The receipt in `build-verification.json` records actual device, transcript, evidence device, mapped CUDA library paths and admission. Use `-CudaSmokeModel <absolute-model-directory>` to supply a different existing snapshot. Without a local model, the receipt records that transcription was skipped. A machine without sufficient VRAM verifies the CPU path; perform an additional CUDA transcription check before publishing. The CUDA output has its own release directory, ZIP and installer names. Inno Setup uses solid LZMA2 compression for both installers.
 
+### Experimental Vulkan speech release
+
+Build with the Windows x64 C++ Build Tools for Visual Studio 2022, CMake on PATH, and a recent Vulkan SDK containing `glslc`, Vulkan headers/library and SPIRV-Headers (`VULKAN_SDK` must point to the SDK). The build script downloads the pinned official whisper.cpp v1.9.5 source archive, verifies its SHA-256, and stages only the worker, dynamic CPU/Vulkan backends, and license/source notices under `runtime/packaging/inputs/whisper-vulkan`. The SDK, CMake and compiler are build-time tools. The packaged app needs a current Vulkan-capable GPU driver, Windows x64 with AVX2, and WebView2. Python, Node, FFmpeg and the CUDA Toolkit are unnecessary on a destination PC.
+
+```powershell
+.\scripts\build_windows.ps1 -Vulkan
+```
+
+The build produces `AskYourFootage-Setup-<version>-vulkan.exe` and `AskYourFootage-<version>-win64-vulkan-portable.zip` in a new release folder when the build and verification complete and Inno Setup is installed. CPU and CUDA packages retain their existing names. Vulkan shaders are embedded in the native backend DLL. The GPU driver's Vulkan loader is used from Windows. The bundle audit rejects CUDA libraries, GGML model weights and recording/catalog files.
+
+On first launch of the Vulkan variant, choose **Download recommended models** to obtain the required CLIP/MiniLM models and the pinned `ggml-large-v3-turbo-q5_0.bin` (574,041,195 bytes) from the [official GGML model repository](https://huggingface.co/ggerganov/whisper.cpp/commit/98aa99a0a9db05ae2342309f5096248665f7cba3). Offline import accepts a model folder or the matching Hugging Face cache. The app verifies the model's byte size and SHA-256 before use. The Vulkan model preference is stored separately from the CPU/CUDA model preference. Existing Faster Whisper models can be selected in Settings for CPU transcription.
+
+The Vulkan worker loads the model once per active transcription job. Admission checks the Vulkan driver and available devices. Successful GPU initialization must be confirmed by whisper.cpp before the app reports **Speech on Vulkan GPU**. If initialization or inference fails, the job retries on CPU with the GGML model. If that worker cannot run, an installed compatible Faster Whisper model can be used. Missing GGML uses an existing Faster Whisper snapshot if available. Each completed track window records the actual backend, device and model; resumed work retains prior checkpoints, including windows produced with a different speech engine. Whisper.cpp token-derived word timings are approximate and require human evaluation for alignment-sensitive use.
+
+For a source checkout or a separate Vulkan desktop instance, set the following environment overrides before launch as needed.
+
+| Setting | Values and default |
+| --- | --- |
+| `VIDEO_SPEECH_BACKEND` | `auto`, `faster_whisper`, `whisper_cpp` (Vulkan package defaults to `whisper_cpp`) |
+| `VIDEO_AUDIO_DEVICE` | `auto`, `cpu`, `cuda`, `vulkan` (Vulkan package defaults to `vulkan`) |
+| `VIDEO_SPEECH_CPU_THREADS` | Positive integer up to available logical CPUs; default half the logical cores, capped at 8, minimum 1 |
+| `VIDEO_SPEECH_CPU_BEAM_SIZE` | 1–5; default 5, use 1 for an opt-in faster CPU profile with possible accuracy loss |
+| `VIDEO_WHISPER_CPP_SERVER` | Optional absolute path to a compatible pinned whisper-server executable for development |
+
+The default Faster Whisper beam and word timestamps stay unchanged. Silero VAD continues to run separately; recognized windows are mapped to the original source clock. GPU Faster Whisper retains two host threads. The processing queue counts 30-second **track windows**, so a recording with 282 time windows and four tracks has 1,128 track windows before duplicate, silent and mix decisions.
+
+#### RX 6600 acceptance and benchmark
+
+The RX 6600 has not yet been benchmarked. After installing or extracting the Vulkan package, use a separate test data folder and an authorized local test recording. Download or import the GGML model. Expand the recording on the Recording Status page and confirm **Speech on Vulkan GPU** during speech processing. Inspect Technical details for actual device and any fallback reason. Pause and resume partway through; confirm completed track windows and playable timestamped transcripts are retained. Close the app and check that `whisper-server.exe` exits.
+
+The packaged smoke uses a synthetic spoken WAV and writes `logs/vulkan-smoke.json` to the test data directory. Supply the exact GGML weight file and a short local WAV, or use the build's `-VulkanSmokeModel` option for automatic normal and forced-CPU smoke. The builder also verifies the missing-GGML fallback when it finds an existing Faster Whisper snapshot. Without a GGML model, real Vulkan transcription is recorded as skipped. The following commands run the installed executable in new test data directories, first with the GPU and then on forced CPU.
+
+```powershell
+$app = 'C:\path\to\AskYourFootage.exe'
+$model = 'C:\path\to\ggml-large-v3-turbo-q5_0.bin'
+$wav = 'C:\path\to\short-test-speech.wav'
+$env:ASKYOURFOOTAGE_DATA_DIR = Join-Path $env:LOCALAPPDATA 'AskYourFootage-vulkan-smoke'
+$env:VIDEO_SPEECH_BACKEND = 'whisper_cpp'
+$env:VIDEO_AUDIO_DEVICE = 'vulkan'
+Start-Process -FilePath $app -ArgumentList '--vulkan-smoke', '--smoke-model', ('"' + $model + '"'), '--smoke-audio', ('"' + $wav + '"') -Wait
+$env:ASKYOURFOOTAGE_DATA_DIR = Join-Path $env:LOCALAPPDATA 'AskYourFootage-vulkan-cpu-smoke'
+$env:VIDEO_AUDIO_DEVICE = 'cpu'
+Start-Process -FilePath $app -ArgumentList '--vulkan-smoke', '--smoke-model', ('"' + $model + '"'), '--smoke-audio', ('"' + $wav + '"') -Wait
+```
+
+Record the GPU driver version, exact model and beam size, actual device, elapsed time, submitted speech seconds and inference seconds from both receipts. For an end-to-end comparison, use the same recording and track selection in independent scratch workspaces and record track windows/minute, total elapsed processing time, skipped/duplicate counts and manually checked transcript/word timing examples. No reindex of existing catalog recordings is necessary. Keep the GPU and CPU measurements separate.
+
 `scripts/stage_ffmpeg.ps1` can also be run separately. The original FFmpeg license, README, archive checksum and corresponding-source reference are bundled. To use separately installed FFmpeg binaries for diagnostics, set `ASKYOURFOOTAGE_FFMPEG_DIR` to their containing folder. The normal developer GPU configuration remains available through `Setup.ps1 -Cuda`.
 
 The application license choice remains pending. Review the included third-party notices and corresponding-source requirements before publishing the FFmpeg distribution. The portable build and installer are unsigned until a signing certificate is configured.

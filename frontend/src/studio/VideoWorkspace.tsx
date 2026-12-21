@@ -5,6 +5,7 @@ import type { Observation } from '../api'
 import { clock, framePath, mediaPath, recordingName, sourcePath, useResource } from './data'
 import type { PlaybackInterval, Recording, Seek } from './data'
 import { Empty, Icon, Problem, SearchField, Skeleton, SkeletonCards, SkeletonRows } from './ui'
+import { previewMode, previewPlaylistPath } from './preview'
 import { processingCaption, useProcessing } from './processingState'
 
 type Segment = { id: string; track: number; start: number; end: number; text: string }
@@ -132,6 +133,7 @@ export function VideoWorkspace({ sources, request, evidence = [], full = false, 
   const clipEnd = useRef<number | undefined>(undefined)
   const selectedSource = sources.find(source => source.id === selected?.sourceId) ?? sources[0]
   const id = selectedSource?.id
+  const mode = selectedSource ? previewMode(selectedSource) : 'direct'
   const at = id ? positions[id] ?? 0 : 0
   const chapters = useResource<{ items: Chapter[] }>(id ? sourcePath(id) + '/chapters' : null)
   const observations = useResource<{ items: Observation[] }>(id && tab === 'frames' ? sourcePath(id) + '/observations?limit=24' : null)
@@ -160,6 +162,33 @@ export function VideoWorkspace({ sources, request, evidence = [], full = false, 
   useEffect(() => {
     if (selected && player.current) applySeek(player.current, selected)
   }, [selected, id])
+
+  useEffect(() => {
+    if (!id || !selectedSource || selectedSource.original_available === false || mode === 'direct') return
+    const video = player.current
+    if (!video) return
+    let cancelled = false
+    let hls: import('hls.js').default | undefined
+    setMediaError(undefined)
+    void import('hls.js').then(({ default: Hls }) => {
+      if (cancelled || player.current !== video) return
+      if (!Hls.isSupported()) {
+        setMediaError('This browser could not start the compatible preview player.')
+        return
+      }
+      hls = new Hls({ backBufferLength: 30, maxBufferLength: 24 })
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal && !cancelled) {
+          setMediaError('The compatible preview could not be played. Check the original recording.')
+        }
+      })
+      hls.loadSource(previewPlaylistPath(id))
+      hls.attachMedia(video)
+    }).catch(() => {
+      if (!cancelled) setMediaError('The compatible preview could not be loaded.')
+    })
+    return () => { cancelled = true; hls?.destroy() }
+  }, [id, mode, selectedSource?.original_available])
 
   function seek(sourceId: string, start: number) {
     setMediaError(undefined)
@@ -197,14 +226,17 @@ export function VideoWorkspace({ sources, request, evidence = [], full = false, 
     <div className="player-panel">
       {source.original_available === false ? <Empty title="Original recording unavailable">
         <p>Restore the original file to play this recording.</p></Empty>
-        : <video key={id} ref={player} data-recording={id} controls playsInline preload="metadata" src={mediaPath(id)}
+        : <video key={id} ref={player} data-recording={id} controls playsInline preload="metadata"
+          {...(mode === 'direct' ? { src: mediaPath(id) } : {})}
           aria-label={'Play ' + recordingName(source)}
           onLoadedMetadata={event => {
             setMediaError(undefined)
             clipEnd.current = undefined
             if (selected) applySeek(event.currentTarget, selected)
           }}
-          onError={() => setMediaError('This browser could not play the original recording. Check the file and browser codec support.')}
+          onError={() => setMediaError(mode === 'direct'
+            ? 'This browser could not play the original recording. Check the file and browser codec support.'
+            : 'The compatible preview could not be played. Check the original recording.')}
           onTimeUpdate={event => {
             const seconds = event.currentTarget.currentTime
             setPositions(previous => ({ ...previous, [id]: Math.round(seconds * 1_000_000) }))
@@ -214,6 +246,8 @@ export function VideoWorkspace({ sources, request, evidence = [], full = false, 
             }
           }} />}
     </div>
+    {mode === 'hls' && source.original_available !== false &&
+      <p className="workspace-note">Playing a browser-compatible preview; the original recording is unchanged.</p>}
     {mediaError && <div className="player-problem"><Problem message={mediaError} /></div>}
     <section className="recording-timelines" aria-label="Recording timelines">
       <div className="row spread wrap"><h2>Recording timelines</h2><div className="timeline-legend">

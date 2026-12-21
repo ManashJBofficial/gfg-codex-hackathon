@@ -4,6 +4,8 @@ import subprocess
 from dataclasses import dataclass, field
 from time import perf_counter
 
+from .vulkan_speech import probe_vulkan
+
 
 NVDEC_MIN_FREE_MIB = 768
 WHISPER_MIN_FREE_MIB = 2304
@@ -74,9 +76,15 @@ class IngestionResources:
         probe = probe_gpu() if memory is None else GPUProbe("fixture", *memory, "ok", 0)
         free, total = probe.free_mib or 0, probe.total_mib or 0
         local_model = settings.ingest_reasoning and not settings.cloud
-        clip_gpu = settings.clip_device == "auto" and not local_model and total > 4096 and free >= 4096
-        audio_gpu = (settings.audio_device == "auto" and not local_model and not clip_gpu
-                     and free >= WHISPER_MIN_FREE_MIB)
+        vulkan_requested = (settings.audio_device == "vulkan" or
+                            settings.audio_device == "auto" and settings.speech_backend == "whisper_cpp")
+        clip_gpu = (settings.clip_device == "auto" and not local_model and not vulkan_requested
+                    and total > 4096 and free >= 4096)
+        audio_gpu = (not vulkan_requested and settings.audio_device in {"auto", "cuda"}
+                     and not local_model and not clip_gpu and free >= WHISPER_MIN_FREE_MIB)
+        vulkan_status = probe_vulkan() if vulkan_requested and not local_model else None
+        audio_selected = ("vulkan" if vulkan_status == "ok" else
+                          settings.audio_device if audio_gpu else "cpu")
         # Memory limits here are admission estimates. Codec compatibility and
         # FFmpeg/NVIDIA runtime errors are handled by the auto decoder's CPU fallback.
         requested_decoder = settings.decode_backend
@@ -100,6 +108,8 @@ class IngestionResources:
             audio_reason = "explicit_cpu"
         elif local_model:
             audio_reason = "gpu_reserved_for_local_reasoner"
+        elif vulkan_requested:
+            audio_reason = "vulkan_attempt_admitted" if vulkan_status == "ok" else vulkan_status
         elif clip_gpu:
             audio_reason = "gpu_reserved_for_clip"
         elif probe.status != "ok":
@@ -110,17 +120,18 @@ class IngestionResources:
             audio_reason = "cuda_attempt_admitted"
         schedule = settings.gpu_schedule
         if schedule == "auto":
-            shared = decoder != "cpu" and audio_gpu
-            schedule = "sequential" if shared and (total <= 4096 or free < SHARED_MIN_FREE_MIB) else "concurrent"
+            shared = decoder != "cpu" and (audio_gpu or audio_selected == "vulkan")
+            schedule = "sequential" if shared and (vulkan_requested or total <= 4096 or free < SHARED_MIN_FREE_MIB) else "concurrent"
         admission = {
             "decode": dict(requested=requested_decoder, selected=decoder, reason=decode_reason,
                            minimum_free_mib=NVDEC_MIN_FREE_MIB),
-            "speech": dict(requested=settings.audio_device, selected="auto" if audio_gpu else "cpu",
-                           reason=audio_reason, minimum_free_mib=WHISPER_MIN_FREE_MIB),
+            "speech": dict(requested=settings.audio_device, selected=audio_selected, reason=audio_reason,
+                           **({"vulkan_probe": vulkan_status} if vulkan_requested else
+                              {"minimum_free_mib": WHISPER_MIN_FREE_MIB})),
             "clip": dict(requested=settings.clip_device, selected="auto" if clip_gpu else "cpu"),
             "schedule": dict(requested=settings.gpu_schedule, selected=schedule),
         }
         return cls(2 if (os.cpu_count() or 2) >= 4 else 1, min(2, settings.context_workers),
                    "auto" if clip_gpu else "cpu",
                    min(settings.clip_batch, 8 if clip_gpu else 4),
-                   "auto" if audio_gpu else "cpu", decoder, schedule, probe, admission)
+                   audio_selected, decoder, schedule, probe, admission)

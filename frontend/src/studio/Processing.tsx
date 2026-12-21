@@ -16,6 +16,7 @@ type StageProgress = { completed?: number; total?: number; eta_seconds?: number 
 type Hardware = {
   actual_device?: string; checkpoint_devices?: string[]; indexed_frames?: { cpu: number; nvdec: number }
   codec?: string; runtime_fallback?: string; runtime_fallbacks?: string[]; cuda_initialization_fallbacks?: string[]
+  speech_initialization_fallbacks?: string[]; checkpoint_backends?: string[]
   admission?: { requested?: string; selected?: string; reason?: string }
   gpu_probe?: { free_mib?: number; total_mib?: number }
 }
@@ -33,6 +34,7 @@ const settingsModels = (project: string) => page('settings', project) + '?tab=mo
 function deviceLabel(mode: string) {
   if (mode.toLowerCase() === 'cpu') return 'CPU'
   if (mode.toLowerCase().startsWith('cuda')) return 'CUDA GPU'
+  if (mode.toLowerCase() === 'vulkan') return 'Vulkan GPU'
   return mode
 }
 
@@ -127,7 +129,7 @@ function TechnicalDetails({ job }: { job: ProcessingSnapshot }) {
       const admission = hardware?.admission
       const gpu = hardware?.gpu_probe
       const fallbacks = [hardware?.runtime_fallback, ...(hardware?.runtime_fallbacks ?? []),
-        ...(hardware?.cuda_initialization_fallbacks ?? [])].filter(Boolean)
+        ...(hardware?.cuda_initialization_fallbacks ?? []), ...(hardware?.speech_initialization_fallbacks ?? [])].filter(Boolean)
       return <div key={stage}>
         <dt>{stageNames[stage] ?? stage}</dt>
         <dd>{typeof values.state === 'string' && values.state.replaceAll('_', ' ')}
@@ -183,7 +185,7 @@ function JobRow({ recording, project, enhancement, enhance }: {
   const speechFraction = audioComplete ? 1 : audio === 'silent' || audio === 'disabled' ? undefined
     : ratio(speech?.completed, speech?.total)
   const speechCount = speechFraction !== undefined && speech?.total !== undefined
-    ? (speech?.completed ?? 0) + ' / ' + speech.total + ' windows this run' : undefined
+    ? (speech?.completed ?? 0) + ' / ' + speech.total + ' track windows this run' : undefined
   const speechBase = job?.has_audio === false ? 'No audio track'
     : audioComplete ? 'Complete'
     : audio === 'silent' ? 'No speech required'
@@ -475,7 +477,7 @@ function JobRow({ recording, project, enhancement, enhance }: {
                 {elapsed !== undefined && <div><dt>Elapsed processing time</dt><dd>{clock(elapsed * 1_000_000)}</dd></div>}
                 {activeSeconds !== undefined && <div><dt>Active time</dt><dd>{clock(activeSeconds * 1_000_000)}</dd></div>}
                 {visualSpeed !== undefined && <div><dt>Visual scan speed</dt><dd>{visualSpeed.toFixed(1)}× realtime</dd></div>}
-                {speechSpeed !== undefined && <div><dt>Audio rate</dt><dd>{speechSpeed.toFixed(1)} windows/min</dd></div>}
+                {speechSpeed !== undefined && <div><dt>Audio rate</dt><dd>{speechSpeed.toFixed(1)} track windows/min</dd></div>}
                 {speechEta !== undefined && <div><dt>Audio estimate (current run)</dt><dd>{clock(Math.ceil(speechEta) * 1_000_000)}</dd></div>}
                 {semanticEta !== undefined && <div><dt>Reasoning stage estimate</dt><dd>{clock(Math.ceil(semanticEta) * 1_000_000)}</dd></div>}
               </dl>

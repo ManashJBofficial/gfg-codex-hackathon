@@ -27,7 +27,7 @@ class GPUProbeTests(TestCase):
         run.assert_not_called()
 
     def test_cuda_speech_admission_requires_free_vram(self):
-        settings = SimpleNamespace(audio_device="auto", clip_device="cpu", decode_backend="cpu",
+        settings = SimpleNamespace(audio_device="auto", speech_backend="auto", clip_device="cpu", decode_backend="cpu",
                                    ingest_reasoning=False, cloud=False, gpu_schedule="auto", context_workers=2, clip_batch=4)
         self.assertEqual(IngestionResources.choose(settings, memory=(2303, 4096)).audio_device, "cpu")
         self.assertEqual(IngestionResources.choose(settings, memory=(2304, 4096)).audio_device, "auto")

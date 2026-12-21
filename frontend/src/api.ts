@@ -51,7 +51,10 @@ export type Source = {
   duration: number
   size?: number
   video_stream?: number
-  streams?: { index: number; codec_type: string; width?: number; height?: number }[]
+  streams?: {
+    index: number; codec_type: string; codec_name?: string; profile?: string; pix_fmt?: string;
+    width?: number; height?: number; disposition?: { default?: number; attached_pic?: number }
+  }[]
   status: string
   visual_error: string | null
   context_status: string

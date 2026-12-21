@@ -39,12 +39,20 @@ function CheckFix({ fix }: { fix: string }) {
 export function Diagnostics() {
   const check = useResource<{ database_ready: boolean; ffmpeg: boolean; cpu_threads: number;
     dependencies: Record<string, boolean>; models: Record<string, boolean>;
-    admission?: { gpu_probe?: { total_mib?: number; status?: string } } }>(endpoint + '/diagnostics')
+    admission?: { gpu_probe?: { total_mib?: number; status?: string };
+      admission?: { speech?: { requested?: string; selected?: string; reason?: string; vulkan_probe?: string } } } }>(endpoint + '/diagnostics')
   if (check.loading) return <SkeletonRows label="Checking the local system" />
   if (check.error || !check.data) return <><Problem message={check.error || 'System checks are unavailable.'} />
     <button className="studio-button" type="button" onClick={check.refresh}>Retry system check</button></>
   const { database_ready, ffmpeg, cpu_threads, dependencies, models, admission } = check.data
   const gpu = admission?.gpu_probe
+  const speech = admission?.admission?.speech
+  const vulkanRequested = speech?.requested === 'vulkan' || speech?.reason?.startsWith('vulkan_')
+  const gpuValue = speech?.selected === 'vulkan' ? 'Vulkan GPU ready'
+    : vulkanRequested ? 'Vulkan GPU unavailable' + (speech?.vulkan_probe && speech.vulkan_probe !== 'ok'
+      ? ' · ' + speech.vulkan_probe.replaceAll('_', ' ') : '')
+    : gpu?.total_mib ? gpu.total_mib + ' MiB detected'
+    : 'No compatible GPU reported'
   const requiredModels = models.required_models_installed ?? Boolean(models.clip_cache_directory)
   const whisperFiles = Boolean(models.whisper_snapshot || models.whisper_files_installed)
   const whisperValue = models.whisper_snapshot ? 'Found'
@@ -58,7 +66,7 @@ export function Diagnostics() {
       fix: 'winget install --id Gyan.FFmpeg -e' },
     { label: 'CPU', value: cpu_threads ? cpu_threads + ' logical cores' : 'Unavailable', ok: Boolean(cpu_threads),
       retry: true, fix: 'Restart the backend, then retry the system check.' },
-    { label: 'GPU (optional)', value: gpu?.total_mib ? gpu.total_mib + ' MiB detected' : 'No compatible GPU reported', ok: true },
+    { label: 'GPU (optional)', value: gpuValue, ok: true },
     { label: 'Required dependencies', value: missingDeps.length ? missingDeps.join(', ') + ' missing' : 'Available',
       ok: !missingDeps.length, fix: '.\\.venv\\Scripts\\python.exe -m pip install -r requirements.txt' },
     { label: 'Faster Whisper files', value: whisperValue, ok: whisperFiles,
@@ -85,7 +93,7 @@ type SpeechModel = {
   download: ModelDownload
 }
 type Transcription = {
-  active: { name: string | null; label: string | null; source: 'selected' | 'launcher' | 'none'; installed: boolean }
+  active: { name: string | null; label: string | null; source: 'selected' | 'launcher' | 'none' | 'fallback'; installed: boolean; fallback_reason?: string | null }
   selected: string | null; recommended: string; preselected: string | null; models: SpeechModel[]
 }
 const gigabytes = (bytes: number) => (bytes / 1e9).toFixed(bytes < 1e9 ? 2 : 1) + ' GB'
@@ -149,6 +157,7 @@ export function TranscriptionSetup({ revision = 0, changed }: { revision?: numbe
     })}</ul>
     {current.installed && current.name && <p className="workspace-note transcription-active" data-active-model={current.name}>
       Active transcription model: <strong>{current.label}</strong>.</p>}
+    {current.fallback_reason && <p className="workspace-note">{current.fallback_reason}</p>}
     {current.source === 'selected' && !current.installed && <p className="workspace-note">{current.label} is selected but its files
       are missing. Transcription stops with an error until it is downloaded again or another model is chosen.</p>}
     {current.source === 'launcher' && !info.data.models.some(model => model.active) && <p className="workspace-note">Using the
@@ -239,7 +248,7 @@ export function RecommendedModelsSetup({ revision = 0, changed }: { revision?: n
   const [notice, setNotice] = useState('')
   const [offline, setOffline] = useState(false)
   const [directory, setDirectory] = useState('')
-  const [speechModel, setSpeechModel] = useState<'large-v3-turbo' | 'small' | 'none'>('large-v3-turbo')
+  const [speechModel, setSpeechModel] = useState<string | null>(null)
   const required = info.data?.required
   const transcription = info.data?.transcription
   const turbo = transcription?.models.find(model => model.name === transcription.recommended)
@@ -254,9 +263,9 @@ export function RecommendedModelsSetup({ revision = 0, changed }: { revision?: n
     setNotice('')
     try {
       await api(endpoint + '/recommended-models/' + (fromCache ? 'import' : 'download'),
-        fromCache ? { directory: directory.trim(), speech_model: speechModel } : {}, 'POST')
+        fromCache ? { directory: directory.trim(), speech_model: speechModel ?? transcription?.recommended } : {}, 'POST')
       setNotice(fromCache ? 'Copying verified model files into your local app cache. Existing installed models are reused.'
-        : 'Downloading required models and Faster Whisper Large-v3-Turbo. Installed items are skipped.')
+        : 'Downloading required models and ' + (turbo?.label ?? 'the recommended speech model') + '. Installed items are skipped.')
       if (changed) changed()
       else info.refresh()
     } catch (error) { setError(errorMessage(error)) }
@@ -276,19 +285,19 @@ export function RecommendedModelsSetup({ revision = 0, changed }: { revision?: n
       <Icon name={downloading ? 'activity' : 'spark'} size={18} />
       <div>
         <strong>Recommended models<span className="transcription-badge" data-kind="light">{gigabytes(totalSize)}</span></strong>
-        <small>Required CLIP and MiniLM indexing models plus Faster Whisper Large-v3-Turbo for speech.
+        <small>Required CLIP and MiniLM indexing models plus {turbo?.label ?? 'the recommended model'} for speech.
           {' '}Installed items are skipped.</small>
         <ul className="recommended-items">
           <li data-state={requiredState}><span>Required models</span>
             <span className="settings-status" data-ready={required.installed} data-state={requiredState}>{stateLabel(requiredState)}</span></li>
-          <li data-state={turboState}><span>Faster Whisper Large-v3-Turbo</span>
+          <li data-state={turboState}><span>{turbo?.label ?? 'Speech model'}</span>
             <span className="settings-status" data-ready={Boolean(turbo?.installed)} data-state={turboState}>{stateLabel(turboState)}</span></li>
         </ul>
         {requiredState === 'failed' && requiredJob?.error && <small className="transcription-error">{requiredJob.error}</small>}
         {requiredJob?.progress && <small>{requiredJob.progress.completed} of {requiredJob.progress.total} snapshots verified · {requiredJob.progress.current}</small>}
         {turboJob?.progress && <small>{turboJob.progress.completed} of {turboJob.progress.total} Whisper files received</small>}
         {turboState === 'failed' && turboJob?.error && <small className="transcription-error">{turboJob.error}</small>}
-        {turbo?.active && <small>Turbo is selected for new transcription work.</small>}
+        {turbo?.active && <small>{turbo.short_label} is selected for new transcription work.</small>}
       </div>
       <div className="transcription-actions">
         <button className="studio-button primary" type="button" disabled={busy || downloading || anySpeechDownload}
@@ -302,8 +311,8 @@ export function RecommendedModelsSetup({ revision = 0, changed }: { revision?: n
     {offline && <div className="setup-fields">
       <p className="workspace-note">Choose a folder containing AskYourFootage models or a Hugging Face hub cache. Verified files are copied to your app data folder without downloading or modifying the original cache.</p>
       <label>Local model folder<input value={directory} onChange={event => setDirectory(event.target.value)} placeholder="C:\\path\\to\\models" /></label>
-      <Select label="Speech model to import" value={speechModel} onChange={value => setSpeechModel(value as typeof speechModel)} options={[
-        { id: 'large-v3-turbo', name: 'Large-v3-Turbo' }, { id: 'small', name: 'Small' }, { id: 'none', name: 'Required models only' },
+      <Select label="Speech model to import" value={speechModel ?? transcription.recommended} onChange={setSpeechModel} options={[
+        ...transcription.models.map(model => ({ id: model.name, name: model.label })), { id: 'none', name: 'Required models only' },
       ]} />
       <button className="studio-button primary" type="button" disabled={!directory.trim() || busy || downloading || anySpeechDownload}
         onClick={() => void download(true)}>Import local models</button>

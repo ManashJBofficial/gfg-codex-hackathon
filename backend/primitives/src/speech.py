@@ -12,7 +12,7 @@ def model_revision(path):
             for name in ("config.json", "model.bin", "tokenizer.json")}
 
 class Recognizer:
-    def __init__(self, model_path, preferred, threads):
+    def __init__(self, model_path, preferred, threads, *, cpu_threads=None):
         if preferred in ("auto", "cuda"):
             configure_cuda_libraries()
         from faster_whisper import WhisperModel
@@ -22,7 +22,8 @@ class Recognizer:
             try:
                 model = WhisperModel(str(Path(model_path).resolve(strict=True)), device=device,
                                      compute_type="int8_float16" if device == "cuda" else "int8",
-                                     cpu_threads=threads, local_files_only=True)
+                                     cpu_threads=(cpu_threads or threads) if device == "cpu" else threads,
+                                     local_files_only=True)
                 # No VAD here: silence must reach actual inference to test runtime libraries.
                 segments, _ = model.transcribe(np.zeros(RATE, dtype=np.float32),
                                                language="en", beam_size=1)
@@ -38,11 +39,11 @@ class Recognizer:
                 # Release a partially initialized CUDA model before allocating CPU storage.
                 model = None
 
-    def rows(self, asset, track, signal, start, end, language):
+    def rows(self, asset, track, signal, start, end, language, *, vad_filter=True, beam_size=5):
         if not np.any(signal):
             return
         segments, info = self.model.transcribe(
-            signal, language=language, beam_size=5, vad_filter=True, word_timestamps=True,
+            signal, language=language, beam_size=beam_size, vad_filter=vad_filter, word_timestamps=True,
             condition_on_previous_text=False
         )
         for segment in segments:

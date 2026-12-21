@@ -136,7 +136,7 @@ class ProductionAudioTests(unittest.TestCase):
         def load_cpu(device):
             self.assertEqual(device, "cpu")
             self.assertIsNone(processor.recognizer)
-            processor.recognizer = SimpleNamespace(device="cpu", rows=lambda *args: iter(()))
+            processor.recognizer = SimpleNamespace(device="cpu", rows=lambda *args, **kwargs: iter(()))
             return 0
 
         with (patch.object(processor, "infer", side_effect=RuntimeError("CUDA fixture")) as infer,
@@ -167,7 +167,7 @@ class ProductionAudioTests(unittest.TestCase):
 
             devices = []
 
-            def processor(model, *, batch, device):
+            def processor(model, *, batch, device, **options):
                 selected = "cpu" if device == "cpu" else "cuda"
                 devices.append(selected)
 
@@ -175,7 +175,7 @@ class ProductionAudioTests(unittest.TestCase):
                     return [record(asset, "speech", track, start + US, start + 2*US, "sample speech",
                                    {"device": selected})], {"fallback": None, "device": selected}
 
-                return SimpleNamespace(recognize=recognize, recognizer=None)
+                return SimpleNamespace(recognize=recognize, recognizer=None, close=lambda: None)
 
             def embedding(texts):
                 return np.ones((len(texts), 3), dtype="<f4")
