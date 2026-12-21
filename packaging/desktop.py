@@ -73,16 +73,25 @@ def main(argv=None):
     parser.add_argument("--headless-smoke", action="store_true", help="Verify the packaged local service and exit")
     parser.add_argument("--gui-smoke", action="store_true", help="Open and automatically close a test WebView2 window")
     parser.add_argument("--cuda-smoke", action="store_true", help="Check CUDA admission and optionally transcribe test audio")
+    parser.add_argument("--vulkan-smoke", action="store_true", help="Check Vulkan admission and optionally transcribe test audio")
     parser.add_argument("--smoke-model", type=Path)
     parser.add_argument("--smoke-audio", type=Path)
+    parser.add_argument("--smoke-fallback-model", type=Path, help="Existing Faster Whisper snapshot for Vulkan fallback smoke")
     parser.add_argument("--mcp-stdio", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if bool(args.smoke_model) != bool(args.smoke_audio) or (args.smoke_model and not args.cuda_smoke):
-        parser.error("--smoke-model and --smoke-audio must be supplied together with --cuda-smoke")
+    if args.cuda_smoke and args.vulkan_smoke:
+        parser.error("Choose one speech smoke mode")
+    if (bool(args.smoke_model or args.smoke_fallback_model) != bool(args.smoke_audio) or
+            args.smoke_model and not (args.cuda_smoke or args.vulkan_smoke) or
+            args.smoke_fallback_model and not args.vulkan_smoke):
+        parser.error("Supply a local smoke model and audio together with --cuda-smoke or --vulkan-smoke")
     if args.smoke_model:
         args.smoke_model = args.smoke_model.resolve(strict=True)
+    if args.smoke_fallback_model:
+        args.smoke_fallback_model = args.smoke_fallback_model.resolve(strict=True)
+    if args.smoke_audio:
         args.smoke_audio = args.smoke_audio.resolve(strict=True)
-    smoke = args.headless_smoke or args.gui_smoke or args.cuda_smoke
+    smoke = args.headless_smoke or args.gui_smoke or args.cuda_smoke or args.vulkan_smoke
     if args.mcp_stdio:
         from backend.mcp_server import server
         server().run(transport="stdio")
@@ -90,7 +99,8 @@ def main(argv=None):
 
     log_path = None
     try:
-        from backend.desktop_runtime import local_backend, prepare_environment, configure_media_tools, smoke_checks, cuda_smoke_checks
+        from backend.desktop_runtime import (local_backend, prepare_environment, configure_media_tools, smoke_checks,
+                                             cuda_smoke_checks, vulkan_smoke_checks)
         from backend.paths import data_root
         from filelock import FileLock, Timeout
 
@@ -115,6 +125,8 @@ def main(argv=None):
                 with local_backend(create_app()) as url:
                     if args.cuda_smoke:
                         cuda_smoke_checks(url, data, args.smoke_model, args.smoke_audio)
+                    elif args.vulkan_smoke:
+                        vulkan_smoke_checks(url, data, args.smoke_model, args.smoke_audio, args.smoke_fallback_model)
                     elif args.headless_smoke:
                         smoke_checks(url, data)
                     else:

@@ -36,6 +36,8 @@ def resolve_ffmpeg(bundle=None, override=None):
 def prepare_environment(*, check_ffmpeg=True):
     """Configure only this process, before importing FastAPI or model libraries."""
     data = paths.data_root()
+    speech_device_override = os.getenv("VIDEO_AUDIO_DEVICE")
+    speech_backend_override = os.getenv("VIDEO_SPEECH_BACKEND")
     # Check junctions and symlinks as well as lexical paths before any writes.
     directories = [data / name for name in (
         "workspaces", "models", "models/clip", "models/whisper", "media", "settings",
@@ -61,6 +63,7 @@ def prepare_environment(*, check_ffmpeg=True):
         "XDG_CACHE_HOME": str(cache), "TEMP": str(data / "temp"), "TMP": str(data / "temp"),
         "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1", "HF_HUB_DISABLE_PROGRESS_BARS": "1",
         "VIDEO_CLIP_DEVICE": "cpu", "VIDEO_AUDIO_DEVICE": "cpu", "VIDEO_DECODE_BACKEND": "cpu",
+        "VIDEO_SPEECH_BACKEND": "auto",
     })
     # Model imports are explicit and go through the managed cache. Ignore stale
     # launcher paths from a development shell when starting an installed app.
@@ -75,6 +78,10 @@ def prepare_environment(*, check_ffmpeg=True):
         # Register the bundled libraries before FastAPI, VAD or Whisper imports.
         if configure_cuda_libraries():
             os.environ["VIDEO_AUDIO_DEVICE"] = "auto"
+    if paths.frozen() and (paths.ROOT / "resources" / "whisper-vulkan").is_dir():
+        os.environ["VIDEO_SPEECH_BACKEND"] = speech_backend_override or "whisper_cpp"
+        os.environ["VIDEO_AUDIO_DEVICE"] = speech_device_override or (
+            "cpu" if speech_backend_override == "faster_whisper" else "vulkan")
     if check_ffmpeg:
         configure_media_tools()
     return data
@@ -250,4 +257,49 @@ def cuda_smoke_checks(url, data, model_path=None, audio_path=None):
             raise RuntimeError("The smoke transcription returned no speech evidence")
     receipt["loaded_libraries"] = loaded_cuda_libraries()
     (data / "logs" / "cuda-smoke.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+    return receipt
+
+
+def vulkan_smoke_checks(url, data, model_path=None, audio_path=None, fallback_model=None):
+    """Exercise the production recognizer with a disposable local spoken fixture."""
+    import numpy as np
+    from faster_whisper import decode_audio
+    from .audio_processing import SpeechProcessor, activity, RATE
+    from .config import Settings, US
+    from .speech_models import CATALOG, VULKAN_MODEL, transcriber, verified
+    from .vulkan_speech import probe_vulkan, server_path
+    from src.media import Asset
+
+    with _loopback.open(url + "/api/system/capabilities", timeout=15) as response:
+        admission = json.load(response)["admission"]
+    receipt = {"frozen": paths.frozen(), "data_dir": str(data), "admission": admission,
+               "vulkan_probe": probe_vulkan(), "worker": str(server_path()), "transcription": None}
+    if model_path is not None or fallback_model is not None:
+        if model_path is not None:
+            spec = CATALOG[VULKAN_MODEL]
+            if model_path.name != spec["weight_name"] or not verified(model_path.parent, spec):
+                raise RuntimeError("The Vulkan smoke model did not match the pinned GGML file.")
+            model = dict(path=model_path, name=VULKAN_MODEL)
+        else:
+            model = transcriber(Settings(whisper=fallback_model, speech_backend="whisper_cpp",
+                                         audio_device="vulkan"))
+        signal = decode_audio(str(audio_path), sampling_rate=RATE)
+        spans = activity(signal, np.ones(len(signal), dtype=bool))
+        if not spans:
+            raise RuntimeError("The smoke audio contains no detected speech")
+        duration = round(len(signal) / RATE * US)
+        asset = Asset("vulkan-smoke", "synthetic", str(audio_path), 0, duration, [])
+        processor = SpeechProcessor(model["path"], device=admission["audio_device"], model_name=model["name"],
+                                    fallback_reason=model.get("fallback_reason"))
+        try:
+            rows, metrics = processor.recognize(asset, 1, signal, spans, 0, duration)
+            if not rows:
+                raise RuntimeError("The smoke transcription returned no speech evidence")
+            receipt["transcription"] = {"audio_seconds": len(signal) / RATE, "metrics": metrics,
+                                        "text": " ".join(row[7] for row in rows),
+                                        "evidence_devices": sorted({json.loads(row[8])["device"] for row in rows}),
+                                        "words": sum(len(json.loads(row[8])["words"]) for row in rows)}
+        finally:
+            processor.close()
+    (data / "logs" / "vulkan-smoke.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
     return receipt

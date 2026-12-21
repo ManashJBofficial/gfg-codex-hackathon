@@ -9,7 +9,7 @@ def overview(settings, required_downloads=required_models.DOWNLOADS, speech_down
 
 def start(settings, required_downloads=required_models.DOWNLOADS, speech_downloads=speech_models.DOWNLOADS):
     required_downloads.start(settings)
-    speech_downloads.start(settings, speech_models.RECOMMENDED, speech_models.recommended_activation(settings))
+    speech_downloads.start(settings, speech_models.recommended(settings), speech_models.recommended_activation(settings))
     return overview(settings, required_downloads, speech_downloads)
 
 

@@ -35,6 +35,7 @@ from .evidence import evidence_record
 from .media import assert_original
 from .original_frames import load_original_frame
 from .playback_thumbnail import playback_thumbnail
+from .preview import PreviewError, preview_playlist, preview_segment
 from .projects import project_row
 from .project_discovery import discovery, workspace_discovery
 from .project_search import search_project
@@ -318,13 +319,13 @@ class SetupConnect(SetupProvider):
 
 
 class SetupSpeechModel(BaseModel):
-    model: Literal["large-v3-turbo", "small"]
+    model: Literal["large-v3-turbo", "small", "ggml-large-v3-turbo-q5_0"]
     activate: bool = False
 
 
 class OfflineModels(BaseModel):
     directory: str = Field(min_length=1, max_length=4096)
-    speech_model: Literal["large-v3-turbo", "small", "none"] = "large-v3-turbo"
+    speech_model: Literal["large-v3-turbo", "small", "ggml-large-v3-turbo-q5_0", "none"] = "large-v3-turbo"
 
 
 class SetupPrivacy(BaseModel):
@@ -771,7 +772,8 @@ def create_app(settings=None):
             raise ValueError("Use at most 200 characters for a library filter.")
         local = engine(request)
         with local.store.connect() as db:
-            rows = db.execute("""SELECT id,path,display_name,duration,status,audio_status,context_status
+            rows = db.execute("""SELECT id,path,display_name,duration,status,audio_status,context_status,
+                                       streams,video_stream
                 FROM source WHERE instr(lower(COALESCE(display_name,path)),lower(?))>0 OR ?=''
                 ORDER BY created DESC,id LIMIT ? OFFSET ?""", (q, q, limit+1, offset)).fetchall()
             ids = [row["id"] for row in rows[:limit]]
@@ -784,6 +786,7 @@ def create_app(settings=None):
                     memberships.setdefault(source_id, []).append(project_id)
         items = [{k: row[k] for k in row.keys() if k != "path"} | {
             "filename": Path(row["path"]).name, "project_ids": memberships.get(row["id"], []),
+            "streams": json.loads(row["streams"]),
         } for row in rows[:limit]]
         return {"items": items, "next_offset": offset+limit if len(rows)>limit else None, "timestamp_unit": "us"}
 
@@ -1407,6 +1410,40 @@ def create_app(settings=None):
             path.suffix.lower().lstrip("."), guess_type(path.name)[0] or "application/octet-stream"
         )
         return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/sources/{source_id}/preview/playlist.m3u8")
+    def source_preview_playlist(source_id: str, request: Request):
+        source = engine(request).store.source(source_id)
+        try:
+            assert_original(source)
+        except OSError:
+            raise HTTPException(404, "The original video is unavailable.") from None
+        except ValueError as error:
+            raise SourceChangedError(str(error)) from None
+        try:
+            playlist = preview_playlist(source)
+        except PreviewError as error:
+            raise HTTPException(404, str(error)) from None
+        return Response(playlist, media_type="application/vnd.apple.mpegurl",
+                        headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/sources/{source_id}/preview/seg/{index}")
+    def source_preview_segment(source_id: str, index: int, request: Request):
+        source = engine(request).store.source(source_id)
+        try:
+            path = assert_original(source)
+        except OSError:
+            raise HTTPException(404, "The original video is unavailable.") from None
+        except ValueError as error:
+            raise SourceChangedError(str(error)) from None
+        try:
+            segment = preview_segment(source, path, index)
+        except IndexError:
+            raise HTTPException(404, "The preview segment is outside the recording.") from None
+        except PreviewError as error:
+            raise HTTPException(503, str(error)) from None
+        return FileResponse(segment, media_type="video/mp2t",
+                            headers={"Cache-Control": "private, max-age=3600"})
 
     @app.get("/api/sources/{source_id}/playback-thumbnail")
     def source_thumbnail(source_id: str, request: Request, at: int = Query(ge=0)):

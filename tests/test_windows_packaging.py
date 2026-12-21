@@ -1,5 +1,6 @@
 """Regression coverage for the minimized Windows CUDA release inventory."""
 from pathlib import Path
+from hashlib import sha256
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -9,10 +10,35 @@ from unittest.mock import patch
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "packaging/windows"), *sys.path]):
     from cuda_libraries import cuda_data_files
-    from verify_release import inventory, validate_cuda_inventory, validate_cuda_mappings
+    from verify_release import (inventory, validate_cuda_inventory, validate_cuda_mappings,
+                                validate_vulkan_inventory, validate_vulkan_hashes, VULKAN_RUNTIME)
 
 
 class WindowsPackagingTests(TestCase):
+    def test_vulkan_inventory_requires_native_runtime_without_cuda_or_models(self):
+        files = {f"_internal/resources/whisper-vulkan/{name}" for name in VULKAN_RUNTIME}
+        validate_vulkan_inventory(files, vulkan=True)
+        with self.assertRaises(RuntimeError):
+            validate_vulkan_inventory(files - {"_internal/resources/whisper-vulkan/ggml-vulkan.dll"}, vulkan=True)
+        with self.assertRaises(RuntimeError):
+            validate_vulkan_inventory(files | {"_internal/ctranslate2/cudnn64_9.dll"}, vulkan=True)
+        with self.assertRaises(RuntimeError):
+            validate_vulkan_inventory(files, vulkan=False)
+
+    def test_vulkan_runtime_hash_manifest_detects_tampering(self):
+        with TemporaryDirectory() as temporary:
+            bundle = Path(temporary)
+            runtime = bundle / "_internal/resources/whisper-vulkan"
+            runtime.mkdir(parents=True)
+            names = VULKAN_RUNTIME - {"SHA256SUMS.txt"}
+            for name in names:
+                (runtime / name).write_bytes(name.encode())
+            (runtime / "SHA256SUMS.txt").write_text("\n".join(
+                f"{sha256(name.encode()).hexdigest()}  {name}" for name in sorted(names)), encoding="ascii")
+            validate_vulkan_hashes(bundle)
+            (runtime / "ggml-vulkan.dll").write_bytes(b"different")
+            with self.assertRaises(RuntimeError):
+                validate_vulkan_hashes(bundle)
     def test_cuda_inventory_requires_only_the_verified_pair(self):
         files = {
             "_internal/resources/cuda/cublas64_12.dll",
@@ -66,7 +92,7 @@ class WindowsPackagingTests(TestCase):
                              {"cublas64_12.dll", "cublasLt64_12.dll", "License.txt"})
 
     def test_release_inventory_rejects_private_or_model_files(self):
-        for relative in ("_internal/model.bin", "_internal/.env.local", "evidence/clip.txt", "recordings/clip.mp4",
+        for relative in ("_internal/model.bin", "_internal/ggml-large-v3-turbo-q5_0.bin", "_internal/.env.local", "evidence/clip.txt", "recordings/clip.mp4",
                          "_internal/library.sqlite3"):
             with self.subTest(relative=relative), TemporaryDirectory() as temporary:
                 bundle = Path(temporary)

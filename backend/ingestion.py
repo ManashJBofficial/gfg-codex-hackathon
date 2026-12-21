@@ -24,6 +24,12 @@ class Ingestion:
         self.store = engine.store
         self.resources = resources
         self.settings = replace(engine.settings, audio_device=resources.audio_device,
+                                speech_backend="whisper_cpp" if engine.settings.audio_device == "vulkan" else engine.settings.speech_backend,
+                                speech_admission_reason=(resources.admission.get("speech", {}).get("reason")
+                                                         if resources.audio_device == "cpu" and
+                                                         (engine.settings.audio_device == "vulkan" or
+                                                          engine.settings.audio_device == "auto" and engine.settings.speech_backend == "whisper_cpp")
+                                                         else None),
                                 decode_backend=resources.decode_backend, context_workers=resources.cloud_workers)
         self.wake = Event()
         self.active = None
@@ -305,12 +311,17 @@ class Ingestion:
             records = db.execute(
                 """SELECT DISTINCT json_extract(details,'$.device') AS device,
                           json_extract(details,'$.fallback') AS fallback,
-                          json_extract(details,'$.cuda_initialization_fallback') AS initialization
+                          json_extract(details,'$.cuda_initialization_fallback') AS initialization,
+                          json_extract(details,'$.speech_initialization_fallback') AS speech_initialization,
+                          json_extract(details,'$.speech_backend') AS backend
                    FROM speech_checkpoint WHERE source=?""", (source_id,)).fetchall()
         return dict(checkpoint_devices=sorted({row["device"] for row in records if row["device"]}),
                     runtime_fallbacks=sorted({row["fallback"] for row in records if row["fallback"]}),
                     cuda_initialization_fallbacks=sorted({row["initialization"] for row in records
-                                                          if row["initialization"]}))
+                                                          if row["initialization"]}),
+                    speech_initialization_fallbacks=sorted({row["speech_initialization"] for row in records
+                                                           if row["speech_initialization"]}),
+                    checkpoint_backends=sorted({row["backend"] for row in records if row["backend"]}))
 
     def visual(self, source):
         source_id = source["id"]

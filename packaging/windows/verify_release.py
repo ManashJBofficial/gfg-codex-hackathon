@@ -11,6 +11,9 @@ import zipfile
 
 from cuda_libraries import RUNTIME_DLLS
 
+VULKAN_RUNTIME = {"whisper-server.exe", "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll",
+                  "ggml-vulkan.dll", "LICENSE", "SOURCE.txt", "SHA256SUMS.txt"}
+
 
 def sha256(path):
     with path.open("rb") as stream:
@@ -33,6 +36,7 @@ def inventory(bundle):
             # unlike the user-downloaded transcription and retrieval weights.
             vad_asset = relative.as_posix() == "_internal/faster_whisper/assets/silero_vad_v6.onnx"
             if not vad_asset and (path.name.casefold() in {"model.bin", "pytorch_model.bin"} or
+                    path.name.casefold().startswith("ggml-") and path.suffix.casefold() == ".bin" or
                     path.suffix.casefold() in {".onnx", ".gguf", ".safetensors", ".sqlite", ".sqlite3", ".db",
                                                ".mp4", ".mkv", ".mov", ".avi", ".webm", ".wav", ".mp3", ".flac"}):
                 raise RuntimeError(f"Unexpected model, recording or database: {relative}")
@@ -58,6 +62,26 @@ def validate_cuda_inventory(files, cuda):
                 continue  # Preserve the CPU wheel's original small loader.
             if name not in allowed:
                 raise RuntimeError(f"Unexpected NVIDIA runtime DLL: {name}")
+
+
+def validate_vulkan_inventory(files, vulkan):
+    directory = "_internal/resources/whisper-vulkan"
+    found = {Path(name).relative_to(directory).as_posix() for name in files if Path(name).is_relative_to(directory)}
+    if found != (VULKAN_RUNTIME if vulkan else set()):
+        raise RuntimeError(f"Unexpected bundled whisper.cpp runtime inventory: {sorted(found)}")
+    if vulkan:
+        for name in files:
+            filename = Path(name).name.casefold()
+            if filename.endswith(".dll") and filename.startswith(("cublas", "cudnn", "cudart", "nvrtc", "nvblas", "nvcuda", "ggml-cuda", "vulkan-1")):
+                raise RuntimeError(f"Unexpected GPU runtime DLL in Vulkan bundle: {name}")
+
+
+def validate_vulkan_hashes(bundle):
+    runtime = bundle / "_internal/resources/whisper-vulkan"
+    expected = {f"{sha256(runtime / name)}  {name}" for name in VULKAN_RUNTIME - {"SHA256SUMS.txt"}}
+    found = set((runtime / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines())
+    if expected != found:
+        raise RuntimeError("Bundled whisper.cpp runtime differs from the staged SHA-256 manifest")
 
 
 def validate_cuda_mappings(libraries, bundle):
@@ -122,23 +146,26 @@ def smoke(bundle, data):
     return receipt
 
 
+def synthetic_speech(data):
+    audio = data / "synthetic speech.wav"
+    environment = dict(smoke_environment(data), AYF_SMOKE_WAV=str(audio))
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    "Add-Type -AssemblyName System.Speech; "
+                    "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                    "$s.SetOutputToWaveFile($env:AYF_SMOKE_WAV); "
+                    "$s.Speak('The quick brown fox jumps over the lazy dog. This is a local transcription test.'); "
+                    "$s.Dispose()"], env=environment, check=True, timeout=60)
+    if not audio.is_file():
+        raise RuntimeError("Could not generate synthetic speech for validation")
+    return audio
+
+
 def cuda_smoke(bundle, data, model):
     """Use a disposable spoken fixture and the packaged app in two fresh processes."""
-    audio = data / "synthetic speech.wav"
     if model is not None:
         if not all((model / name).is_file() for name in ("model.bin", "config.json", "tokenizer.json")):
             raise RuntimeError(f"Incomplete CUDA smoke model: {model}")
-        # Windows speech synthesis is used only on the build machine. The
-        # packaged inference process consumes a normal local WAV file.
-        environment = dict(smoke_environment(data), AYF_SMOKE_WAV=str(audio))
-        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                        "Add-Type -AssemblyName System.Speech; "
-                        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                        "$s.SetOutputToWaveFile($env:AYF_SMOKE_WAV); "
-                        "$s.Speak('The quick brown fox jumps over the lazy dog. This is a local transcription test.'); "
-                        "$s.Dispose()"], env=environment, check=True, timeout=60)
-        if not audio.is_file():
-            raise RuntimeError("Could not generate synthetic speech for CUDA validation")
+        audio = synthetic_speech(data)
 
     results = {}
     for name in ("normal", "gpu_disabled"):
@@ -178,6 +205,49 @@ def cuda_smoke(bundle, data, model):
     return results
 
 
+def vulkan_smoke(bundle, data, model, fallback_model):
+    audio = synthetic_speech(data) if model or fallback_model else None
+    cases = [("normal", model, None), ("cpu", model, None)]
+    if fallback_model:
+        cases.append(("missing-model", None, fallback_model))
+    results = {}
+    for name, ggml, fallback in cases:
+        target = data / ("Vulkan " + name)
+        environment = smoke_environment(target)
+        environment.pop("VIDEO_WHISPER_CPP_SERVER", None)
+        environment["VIDEO_SPEECH_BACKEND"] = "whisper_cpp"
+        environment["VIDEO_AUDIO_DEVICE"] = "cpu" if name == "cpu" else "vulkan"
+        command = [str(bundle / "AskYourFootage.exe"), "--vulkan-smoke"]
+        if ggml:
+            command += ["--smoke-model", str(ggml), "--smoke-audio", str(audio)]
+        elif fallback:
+            command += ["--smoke-fallback-model", str(fallback), "--smoke-audio", str(audio)]
+        completed = subprocess.run(command, cwd=bundle, env=environment, timeout=900,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if completed.returncode:
+            raise RuntimeError(f"Vulkan smoke {name} failed ({completed.returncode}); see {target / 'logs' / 'desktop.log'}")
+        receipt = json.loads((target / "logs" / "vulkan-smoke.json").read_text(encoding="utf-8"))
+        if not receipt["frozen"] or Path(receipt["data_dir"]).resolve() != target.resolve():
+            raise RuntimeError("Vulkan smoke did not run the frozen app in the isolated data root")
+        if not Path(receipt["worker"]).is_relative_to(bundle):
+            raise RuntimeError("Vulkan smoke resolved an external whisper.cpp worker")
+        actual = receipt["transcription"]
+        if actual:
+            device = actual["metrics"]["device"]
+            if device not in {"cpu", "vulkan"} or actual["evidence_devices"] != [device] or not actual["words"]:
+                raise RuntimeError(f"Vulkan smoke returned invalid speech evidence: {actual}")
+            if name != "normal" and device != "cpu":
+                raise RuntimeError(f"Vulkan smoke {name} did not use CPU")
+            if name == "normal" and device == "cpu" and receipt["admission"]["audio_device"] == "vulkan" and not actual["metrics"]["speech_initialization_fallback"]:
+                raise RuntimeError("Vulkan GPU fallback was missing an initialization reason")
+            normalized = " ".join(re.findall(r"\w+", actual["text"].casefold()))
+            if "quick brown fox" not in normalized or "local transcription test" not in normalized:
+                raise RuntimeError(f"Vulkan smoke incorrectly transcribed the spoken fixture: {actual['text']}")
+        print(f"Vulkan smoke {name}: " + (f"{device} transcription passed" if actual else "transcription skipped (no smoke model)"), flush=True)
+        results[name] = receipt
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bundle", type=Path, required=True)
@@ -185,21 +255,31 @@ def main():
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--cuda", action="store_true")
     parser.add_argument("--cuda-model", type=Path)
+    parser.add_argument("--vulkan", action="store_true")
+    parser.add_argument("--vulkan-model", type=Path)
+    parser.add_argument("--vulkan-fallback-model", type=Path)
     args = parser.parse_args()
     bundle = args.bundle.resolve()
     data = args.data.resolve()
     before = inventory(bundle)
     validate_cuda_inventory(before, args.cuda)
+    validate_vulkan_inventory(before, args.vulkan)
+    if args.vulkan:
+        validate_vulkan_hashes(bundle)
     receipt = smoke(bundle, data)
     print("Frozen headless smoke passed.", flush=True)
     if args.cuda:
         receipt["cuda_smoke"] = cuda_smoke(bundle, data, args.cuda_model.resolve() if args.cuda_model else None)
+    if args.vulkan:
+        receipt["vulkan_smoke"] = vulkan_smoke(bundle, data,
+                                               args.vulkan_model.resolve() if args.vulkan_model else None,
+                                               args.vulkan_fallback_model.resolve() if args.vulkan_fallback_model else None)
     after = inventory(bundle)
     if before != after:
         changed = sorted({*before, *after} - {key for key in before.keys() & after.keys() if before[key] == after[key]})
         raise RuntimeError(f"The installation was modified during smoke: {changed[:20]}")
     print(f"Verified {len(after)} bundled files, unchanged during smoke.", flush=True)
-    suffix = "-cuda" if args.cuda else ""
+    suffix = "-cuda" if args.cuda else "-vulkan" if args.vulkan else ""
     archive = bundle.parent / f"AskYourFootage-{args.version}-win64{suffix}-portable.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as output:
         for relative in after:

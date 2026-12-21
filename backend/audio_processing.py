@@ -1,14 +1,39 @@
 """Audio-only preparation and local speech recognition on the source clock."""
 from hashlib import sha256
+from importlib.metadata import version
 import os
+from pathlib import Path
 import subprocess
 from time import perf_counter
 
 import numpy as np
 
 from .config import US
+from .vulkan_speech import WhisperCppWorker, WorkerError, normalized_segments, VERSION as CPP_VERSION
 
 RATE = 16_000
+
+
+def cpu_threads():
+    logical = (getattr(os, "process_cpu_count", os.cpu_count)() or os.cpu_count() or 1)
+    default = max(1, min(8, logical // 2))
+    try:
+        threads = int(os.getenv("VIDEO_SPEECH_CPU_THREADS", str(default)))
+    except ValueError:
+        raise ValueError("VIDEO_SPEECH_CPU_THREADS must be a positive integer.") from None
+    if not 1 <= threads <= logical:
+        raise ValueError(f"VIDEO_SPEECH_CPU_THREADS must be between 1 and {logical}.")
+    return threads
+
+
+def cpu_beam_size():
+    try:
+        beam = int(os.getenv("VIDEO_SPEECH_CPU_BEAM_SIZE", "5"))
+    except ValueError:
+        raise ValueError("VIDEO_SPEECH_CPU_BEAM_SIZE must be an integer from 1 through 5.") from None
+    if not 1 <= beam <= 5:
+        raise ValueError("VIDEO_SPEECH_CPU_BEAM_SIZE must be an integer from 1 through 5.")
+    return beam
 
 
 def window_signals(signals, offset, duration):
@@ -106,10 +131,19 @@ def source_rows(asset, track, start, end, segments, info, device):
 
 
 class SpeechProcessor:
-    def __init__(self, model_path, *, batch=False, device="auto"):
+    def __init__(self, model_path, *, batch=False, device="auto", model_name=None,
+                 fallback_model=None, fallback_reason=None, stopped=lambda: False):
         self.model_path = model_path
         self.batch = batch
         self.preferred_device = device
+        self.active_model = model_name
+        self.fallback_model = fallback_model
+        self.initialization_fallback = fallback_reason
+        self.stopped = stopped
+        self.backend = "whisper_cpp" if Path(model_path).suffix == ".bin" else "faster_whisper"
+        self.faster_whisper_version = version("faster-whisper")
+        self.threads = cpu_threads()
+        self.cpu_beam = cpu_beam_size()
         self.recognizer = None
         self.capacity = 1
 
@@ -117,16 +151,45 @@ class SpeechProcessor:
         from src.speech import Recognizer
 
         started = perf_counter()
-        self.recognizer = Recognizer(self.model_path, device, 2)
+        if self.backend == "whisper_cpp":
+            selected = "cpu" if device == "cpu" else "vulkan"
+            try:
+                self.recognizer = WhisperCppWorker(self.model_path, selected, self.threads,
+                                                   beam_size=self.cpu_beam if selected == "cpu" else 5,
+                                                   stopped=self.stopped)
+            except (WorkerError, OSError, ValueError) as error:
+                self.initialization_fallback = str(error)
+                if selected == "vulkan":
+                    self.load("cpu")
+                elif self.fallback_model:
+                    self.use_faster_whisper_fallback()
+                    self.load("cpu")
+                else:
+                    raise
+            return perf_counter() - started
+        if device == "vulkan":
+            device = "cpu"
+            self.initialization_fallback = self.initialization_fallback or "Faster Whisper model selected; using CPU"
+        self.recognizer = Recognizer(self.model_path, device, 2, cpu_threads=self.threads)
         self.capacity = batch_capacity(self.recognizer.device) if self.batch else 1
         return perf_counter() - started
+
+    def use_faster_whisper_fallback(self):
+        self.backend = "faster_whisper"
+        self.model_path = self.fallback_model["path"]
+        self.active_model = self.fallback_model["name"]
+
+    def close(self):
+        if self.backend == "whisper_cpp" and self.recognizer is not None:
+            self.recognizer.close()
+        self.recognizer = None
 
     def recognize(self, asset, track, signal, spans, start, end):
         model_time = 0
         initialization_fallback = None
         if self.recognizer is None:
             model_time = self.load(self.preferred_device)
-            if self.preferred_device == "auto" and self.recognizer.device == "cpu":
+            if self.preferred_device in {"auto", "cuda"} and self.recognizer.device == "cpu":
                 initialization_fallback = next(
                     (attempt.get("error") for attempt in getattr(self.recognizer, "attempts", [])
                      if attempt["device"] == "cuda" and not attempt["ok"]), None)
@@ -137,28 +200,61 @@ class SpeechProcessor:
             rows, mode = self.infer(asset, track, signal, spans, start, end)
             fallback = None
         except (ImportError, TypeError, ValueError, RuntimeError, OSError) as error:
-            # Retry the established path once. CUDA execution/OOM errors release
-            # the GPU model before trying the same bounded window on CPU.
-            fallback = type(error).__name__
-            if self.recognizer.device == "cuda" and isinstance(error, (RuntimeError, OSError)):
-                self.recognizer = None
-            mode = "legacy_fallback"
+            if self.backend == "whisper_cpp":
+                fallback = str(error) if isinstance(error, WorkerError) else type(error).__name__
+                previous = self.recognizer.device
+                self.close()
+                if previous == "cpu":
+                    if not self.fallback_model:
+                        raise
+                    self.use_faster_whisper_fallback()
+                self.initialization_fallback = fallback
+                fallback_load = self.load("cpu")
+                submitted += sum(clip["end"] - clip["start"] for clip in spans)
+                rows, mode = self.infer(asset, track, signal, spans, start, end)
+            else:
+                # Retry the established path once. CUDA execution/OOM errors release
+                # the GPU model before trying the same bounded window on CPU.
+                fallback = type(error).__name__
+                if self.recognizer.device == "cuda" and isinstance(error, (RuntimeError, OSError)):
+                    self.recognizer = None
+                mode = "legacy_fallback"
         if mode == "legacy_fallback":
             if self.recognizer is None:
                 fallback_load = self.load("cpu")
-            submitted += len(signal)
-            rows = list(self.recognizer.rows(asset, track, signal, start, end, None))
+            submitted += sum(clip["end"] - clip["start"] for clip in spans)
+            rows = []
+            for clip in spans:
+                left = start + round(clip["start"] * US / RATE)
+                right = min(end, start + round(clip["end"] * US / RATE))
+                rows.extend(self.recognizer.rows(asset, track, signal[clip["start"]:clip["end"]], left, right,
+                                                None, vad_filter=False,
+                                                beam_size=self.cpu_beam if self.recognizer.device == "cpu" else 5))
         return rows, dict(device=self.recognizer.device, mode=mode, batch_size=self.capacity if mode == "batch" else 1,
                           submitted_seconds=submitted / RATE, fallback=fallback,
                           cuda_initialization_fallback=initialization_fallback,
+                          speech_initialization_fallback=self.initialization_fallback,
+                          speech_backend=self.backend, speech_model=self.active_model,
+                          speech_engine_version=CPP_VERSION if self.backend == "whisper_cpp" else self.faster_whisper_version,
+                          cpu_threads=self.threads if self.recognizer.device == "cpu" else None,
+                          beam_size=self.cpu_beam if self.recognizer.device == "cpu" else 5,
                           model_seconds=model_time + fallback_load,
                           inference_seconds=perf_counter() - started - fallback_load)
 
     def infer(self, asset, track, signal, spans, start, end):
-        model = self.recognizer.model
         device = self.recognizer.device
+        if self.backend == "whisper_cpp":
+            from faster_whisper.transcribe import restore_speech_timestamps
+
+            speech = np.concatenate([signal[span["start"]:span["end"]] for span in spans])
+            segments, info = normalized_segments(self.recognizer.transcribe(speech), len(speech) / RATE)
+            restored = restore_speech_timestamps(segments, spans, RATE)
+            return list(source_rows(asset, track, start, end, restored, info, device)), "whisper_cpp"
+        model = self.recognizer.model
         options = dict(language=None, task="transcribe", beam_size=5, word_timestamps=True,
                        condition_on_previous_text=False, vad_filter=False)
+        if device == "cpu":
+            options["beam_size"] = self.cpu_beam
         if self.capacity > 1 and len(spans) > 1:
             from faster_whisper import BatchedInferencePipeline
 

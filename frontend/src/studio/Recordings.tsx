@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, errorMessage } from '../api'
-import { clock, mediaPath, projectPath, recordingName, useResource } from './data'
+import { clock, mediaPath, playbackThumbnailPath, projectPath, recordingName, useResource } from './data'
 import type { Recording } from './data'
 import { Checkbox, Dialog, Icon, Problem, Skeleton } from './ui'
 import { chatReadiness, processingCaption, recordingPhase, useProcessing } from './processingState'
 import { page } from './route'
 import { MediaFrame } from './MediaFrame'
+import { previewMode } from './preview'
 import { normalizeImportPaths, useImportTasks } from './importTasks'
 import { processingPreference, providerName, rememberProcessing, useEnhancement } from './enhancement'
 
@@ -25,16 +26,21 @@ export function Thumbnail({ recording }: { recording: Recording }) {
   }, [visible])
   const frame = job?.thumbnail_id
   const playable = job?.capabilities?.playback ?? recording.original_available !== false
+  const direct = previewMode(recording) === 'direct'
   return <div className="recording-thumb" ref={root}>
     <span className="thumb-empty"><Icon name="film" size={24} /></span>
     {!visible && !job && <Skeleton className="thumb-loading" />}
     {visible && frame && failedFrame !== frame ? <MediaFrame frame={{ id: frame }} onError={() => setFailedFrame(frame)} />
-      : visible && !failedVideo && playable &&
-        <video src={mediaPath(recording.id)} preload="metadata" muted playsInline aria-hidden="true"
+      : visible && !failedVideo && playable && direct
+        ? <video src={mediaPath(recording.id)} preload="metadata" muted playsInline aria-hidden="true"
           onLoadedMetadata={event => {
             const video = event.currentTarget
             if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = Math.min(.15, video.duration / 2)
-          }} onError={() => setFailedVideo(true)} />}
+          }} onError={() => setFailedVideo(true)} />
+        : visible && !failedVideo && playable
+          ? <img src={playbackThumbnailPath(recording.id, Math.min(500_000, Math.floor(recording.duration / 2)))}
+            alt="" loading="lazy" onError={() => setFailedVideo(true)} />
+          : null}
     <span className="thumb-duration">{clock(recording.duration)}</span>
   </div>
 }

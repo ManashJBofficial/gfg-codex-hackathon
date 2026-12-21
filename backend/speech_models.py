@@ -10,6 +10,7 @@ from .paths import model_root
 
 REQUIRED = ("config.json", "model.bin", "tokenizer.json")
 RECOMMENDED = "large-v3-turbo"
+VULKAN_MODEL = "ggml-large-v3-turbo-q5_0"
 CATALOG = {
     "large-v3-turbo": dict(
         label="Faster Whisper Large-v3-Turbo", short="Large-v3-Turbo",
@@ -26,7 +27,33 @@ CATALOG = {
         size=486_212_372,
         sha256="3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671",
         summary="Smaller download and faster on CPU-only machines, with lower accuracy."),
+    VULKAN_MODEL: dict(
+        label="Whisper.cpp Large-v3-Turbo Q5 (Vulkan)", short="Turbo Q5",
+        repo="ggerganov/whisper.cpp", revision="98aa99a0a9db05ae2342309f5096248665f7cba3",
+        files=("ggml-large-v3-turbo-q5_0.bin",), weight_name="ggml-large-v3-turbo-q5_0.bin",
+        size=574_041_195,
+        sha256="394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+        summary="Quantized Whisper model for Vulkan GPUs. Runs on CPU if GPU initialization fails."),
 }
+
+
+def prefers_cpp(settings):
+    return settings.speech_backend == "whisper_cpp" or settings.audio_device == "vulkan"
+
+
+def recommended(settings):
+    return VULKAN_MODEL if prefers_cpp(settings) else RECOMMENDED
+
+
+def verified(path, spec):
+    weight = spec.get("weight_name", "model.bin")
+    if weight != "model.bin":
+        try:
+            if (Path(path) / weight).stat().st_size != spec["size"]:
+                return False
+        except OSError:
+            return False
+    return required_models.complete(path, spec["files"], spec["sha256"], weight)
 
 
 def complete(path, files=REQUIRED):
@@ -78,8 +105,8 @@ def candidates(name, settings):
 def locate(name, settings):
     spec = CATALOG[name]
     for path in candidates(name, settings):
-        if path == download_dir(name) or path.name == spec["revision"]:
-            valid = required_models.complete(path, spec["files"], spec["sha256"], "model.bin")
+        if name == VULKAN_MODEL or path == download_dir(name) or path.name == spec["revision"]:
+            valid = verified(path, spec)
         else:
             # Existing launcher-configured/legacy models retain their supported layout.
             valid = complete(path, spec["files"])
@@ -88,19 +115,20 @@ def locate(name, settings):
     return None
 
 
-def read_preference(settings):
+def read_preference(settings, *, cpu=False):
     path = settings.speech_preferences
     if path is None:
         return None
     try:
-        value = json.loads(Path(path).read_text(encoding="utf-8")).get("model")
+        key = "vulkan_model" if prefers_cpp(settings) and not cpu else "model"
+        value = json.loads(Path(path).read_text(encoding="utf-8")).get(key)
     except (OSError, ValueError, AttributeError):
         return None
-    return value if value in CATALOG else None
+    return value if value in CATALOG and (value != VULKAN_MODEL or prefers_cpp(settings) and not cpu) else None
 
 
 def write_preference(settings, name):
-    if name not in CATALOG:
+    if name not in CATALOG or name == VULKAN_MODEL and not prefers_cpp(settings):
         raise ValueError("Choose a supported transcription model.")
     if settings.speech_preferences is None:
         raise ValueError("Transcription preferences are unavailable for this workspace.")
@@ -108,14 +136,21 @@ def write_preference(settings, name):
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.with_name(path.name + "." + uuid4().hex + ".tmp")
     try:
-        staged.write_text(json.dumps({"model": name}), encoding="utf-8")
+        try:
+            preferences = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(preferences, dict):
+                preferences = {}
+        except (OSError, ValueError):
+            preferences = {}
+        preferences["vulkan_model" if prefers_cpp(settings) else "model"] = name
+        staged.write_text(json.dumps(preferences), encoding="utf-8")
         staged.replace(path)
     finally:
         staged.unlink(missing_ok=True)
 
 
-def active(settings):
-    selected = read_preference(settings)
+def faster_whisper_active(settings, selected=None):
+    selected = selected or read_preference(settings, cpu=True)
     if selected:
         path = locate(selected, settings)
         return dict(name=selected, label=CATALOG[selected]["label"], path=path, source="selected",
@@ -126,12 +161,42 @@ def active(settings):
                 installed=complete(settings.whisper))
 
 
+def cpu_fallback(settings):
+    model = faster_whisper_active(settings)
+    if model["installed"]:
+        return model
+    for name in (RECOMMENDED, "small"):
+        if (path := locate(name, settings)) is not None:
+            return dict(name=name, label=CATALOG[name]["label"], path=path, source="fallback", installed=True)
+    return None
+
+
+def active(settings):
+    if not prefers_cpp(settings):
+        return faster_whisper_active(settings)
+    selected = read_preference(settings)
+    if selected and selected != VULKAN_MODEL:
+        return faster_whisper_active(settings, selected)
+    path = locate(VULKAN_MODEL, settings)
+    if path is not None:
+        return dict(name=VULKAN_MODEL, label=CATALOG[VULKAN_MODEL]["label"],
+                    path=path / CATALOG[VULKAN_MODEL]["weight_name"], source="selected" if selected else "launcher",
+                    installed=True, fallback_model=cpu_fallback(settings))
+    fallback = cpu_fallback(settings)
+    if fallback:
+        return fallback | {"fallback_reason": "Vulkan GGML model is missing; using Faster Whisper CPU"}
+    if selected:
+        return dict(name=selected, label=CATALOG[selected]["label"], path=None, source="selected", installed=False)
+    return faster_whisper_active(settings)
+
+
 def configured(settings):
-    return bool(settings.whisper is not None or read_preference(settings))
+    return bool(settings.whisper is not None or read_preference(settings) or
+                prefers_cpp(settings) and (active(settings)["installed"] or read_preference(settings, cpu=True)))
 
 
 def recommended_activation(settings):
-    return not configured(settings)
+    return not read_preference(settings) if prefers_cpp(settings) else not configured(settings)
 
 
 def transcriber(settings):
@@ -140,6 +205,8 @@ def transcriber(settings):
         raise ValueError(model["label"] + " is selected for transcription but is not installed. "
                          "Download it in Settings or choose another transcription model.")
     if not model["installed"]:
+        if prefers_cpp(settings):
+            raise ValueError("Download the GGML Vulkan model or an offline Faster Whisper model in Settings.")
         raise ValueError("Set VIDEO_WHISPER_DIR to the existing offline Faster Whisper Small snapshot.")
     return model
 
@@ -150,7 +217,7 @@ class Downloads:
         self.jobs = {}
 
     def start(self, settings, name, activate=False, source=None):
-        if name not in CATALOG:
+        if name not in CATALOG or name == VULKAN_MODEL and not prefers_cpp(settings):
             raise ValueError("Choose a supported transcription model.")
         with self.lock:
             job = self.jobs.get(name)
@@ -188,11 +255,12 @@ class Downloads:
                         extra = [root / name, root / "whisper" / name, root / "models" / "whisper" / name]
                         if name == "small":
                             extra.extend((root / "whisper", root / "models" / "whisper"))
-                        existing = required_models.offline_snapshot(root, spec, extra=extra, weight_name="model.bin")
+                        existing = required_models.offline_snapshot(root, spec, extra=extra,
+                                                                    weight_name=spec.get("weight_name", "model.bin"))
                         staging.mkdir(parents=True, exist_ok=True)
                         for file in spec["files"]:
                             shutil.copy2(existing / file, staging / file)
-                    if not required_models.complete(staging, spec["files"], spec["sha256"], "model.bin"):
+                    if not verified(staging, spec):
                         # Preserve a failed transfer outside the active snapshot so a retry starts fresh.
                         if staging.is_dir():
                             staging.rename(target.with_name(".failed-" + name + "-" + uuid4().hex))
@@ -236,19 +304,21 @@ def overview(settings, downloads=DOWNLOADS):
     current = active(settings)
     models = []
     for name, spec in CATALOG.items():
+        if name == VULKAN_MODEL and not prefers_cpp(settings):
+            continue
         job = downloads.status(name)
         location = locate(name, settings)
         download = dict(status=job.get("status", "idle"), error=job.get("error"))
         if job.get("progress"):
             download["progress"] = job["progress"]
         models.append(dict(name=name, label=spec["label"], short_label=spec["short"], summary=spec["summary"],
-                           recommended=name == RECOMMENDED, size_bytes=spec["size"], installed=location is not None,
+                           recommended=name == recommended(settings), size_bytes=spec["size"], installed=location is not None,
                            active=current["name"] == name and current["installed"],
                            download=download))
     return dict(active=dict(name=current["name"], label=current["label"], source=current["source"],
-                            installed=current["installed"]),
-                selected=read_preference(settings), recommended=RECOMMENDED, device=settings.audio_device,
-                preselected=RECOMMENDED if recommended_activation(settings) else None, models=models)
+                            installed=current["installed"], fallback_reason=current.get("fallback_reason")),
+                selected=read_preference(settings), recommended=recommended(settings), device=settings.audio_device,
+                preselected=recommended(settings) if recommended_activation(settings) else None, models=models)
 
 
 def speech_label(windows, track, start):

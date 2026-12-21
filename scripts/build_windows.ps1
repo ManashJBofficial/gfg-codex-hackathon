@@ -3,7 +3,9 @@ param(
     [string]$Version,
     [switch]$SkipDependencyInstall,
     [switch]$Cuda,
+    [switch]$Vulkan,
     [string]$CudaSmokeModel,
+    [string]$VulkanSmokeModel,
     [string]$IsccPath
 )
 $ErrorActionPreference = 'Stop'
@@ -15,8 +17,9 @@ if (-not $Version) { $Version = (Get-Content -LiteralPath (Join-Path $root 'fron
 if ($Version -notmatch '^\d{1,5}\.\d{1,5}\.\d{1,5}$' -or @($Version.Split('.') | Where-Object { [int]$_ -gt 65535 }).Count) {
     throw 'Version must have three numeric components between 0 and 65535.'
 }
-$variant = if ($Cuda) { 'cuda' } else { 'cpu' }
-$suffix = if ($Cuda) { '-cuda' } else { '' }
+if ($Cuda -and $Vulkan) { throw 'Choose either CUDA or Vulkan.' }
+$variant = if ($Cuda) { 'cuda' } elseif ($Vulkan) { 'vulkan' } else { 'cpu' }
+$suffix = if ($Cuda) { '-cuda' } elseif ($Vulkan) { '-vulkan' } else { '' }
 $run = "$Version$suffix-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([guid]::NewGuid().ToString('N').Substring(0,8))"
 $release = Join-Path $workspace "releases/$run"
 $work = Join-Path $workspace "work/$run"
@@ -39,6 +42,7 @@ function Invoke-Checked {
 
 Push-Location $root
 try {
+    if ($Vulkan) { & (Join-Path $PSScriptRoot 'stage_whisper_vulkan.ps1') }
     if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
         if ($SkipDependencyInstall) { throw 'The project virtual environment is missing.' }
         Invoke-Checked 'py' @('-3.14', '-m', 'venv', (Join-Path $root '.venv'))
@@ -87,7 +91,7 @@ try {
         $env:HF_HUB_DISABLE_IMPLICIT_TOKEN = $oldHfToken
         $env:ASKYOURFOOTAGE_BUILD_VARIANT = $oldVariant
     }
-    $bundle = Join-Path $release $(if ($Cuda) { 'AskYourFootage CUDA' } else { 'AskYourFootage' })
+    $bundle = Join-Path $release $(if ($Cuda) { 'AskYourFootage CUDA' } elseif ($Vulkan) { 'AskYourFootage Vulkan' } else { 'AskYourFootage' })
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination (Join-Path $bundle 'README.md')
     Copy-Item -LiteralPath (Join-Path $root 'packaging/windows/THIRD_PARTY_NOTICES.md') -Destination $bundle
     $docsFolder = Join-Path $bundle 'docs'
@@ -107,6 +111,20 @@ try {
         }
         if ($CudaSmokeModel) { $verify += @('--cuda-model', $CudaSmokeModel) }
     }
+    if ($Vulkan) {
+        $verify += '--vulkan'
+        if (-not $VulkanSmokeModel) {
+            $candidate = Join-Path $root 'models/whisper/ggml-large-v3-turbo-q5_0/ggml-large-v3-turbo-q5_0.bin'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $VulkanSmokeModel = $candidate }
+        }
+        if ($VulkanSmokeModel) { $verify += @('--vulkan-model', $VulkanSmokeModel) }
+        foreach ($candidate in @('models/whisper/large-v3-turbo', 'models/whisper/small', 'models/whisper')) {
+            if (Test-Path -LiteralPath (Join-Path $candidate 'model.bin') -PathType Leaf) {
+                $verify += @('--vulkan-fallback-model', (Join-Path $root $candidate))
+                break
+            }
+        }
+    }
     Invoke-Checked $python $verify
 
     if (-not $IsccPath) {
@@ -123,12 +141,13 @@ try {
     }
     $installerArgs = @("/DAppVersion=$Version", "/DBundleDir=$bundle", "/DReleaseDir=$release", "/DIconFile=$(Join-Path $inputs 'app.ico')")
     if ($Cuda) { $installerArgs += '/DCudaBuild=1' }
+    if ($Vulkan) { $installerArgs += '/DVulkanBuild=1' }
     $installerArgs += (Join-Path $root 'packaging/windows/AskYourFootage.iss')
     if ($IsccPath) {
         Invoke-Checked $IsccPath $installerArgs
     } else {
         Write-Host 'Inno Setup ISCC.exe was not found. The verified portable ZIP is available.'
-        $variantDefine = if ($Cuda) { ' /DCudaBuild=1' } else { '' }
+        $variantDefine = if ($Cuda) { ' /DCudaBuild=1' } elseif ($Vulkan) { ' /DVulkanBuild=1' } else { '' }
         Write-Host "To compile: ISCC.exe /DAppVersion=$Version$variantDefine `"/DBundleDir=$bundle`" `"/DReleaseDir=$release`" `"/DIconFile=$(Join-Path $inputs 'app.ico')`" packaging\windows\AskYourFootage.iss"
     }
     $artifacts = Get-ChildItem -LiteralPath $release -File | Where-Object { $_.Extension -in '.zip', '.exe' }

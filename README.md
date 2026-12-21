@@ -13,6 +13,7 @@ On Windows 10/11 x64, choose an available desktop release from [GitHub Releases]
 - **Installer:** run `AskYourFootage-Setup-<version>.exe`, then open AskYourFootage from the Start menu or desktop shortcut.
 - **Portable ZIP:** extract `AskYourFootage-<version>-win64-portable.zip` to a folder and double-click `AskYourFootage.exe` inside it. Keep the full extracted folder together.
 - **Optional NVIDIA CUDA release:** run `AskYourFootage-Setup-<version>-cuda.exe` or extract `AskYourFootage-<version>-win64-cuda-portable.zip` for GPU-accelerated Faster Whisper transcription. The bundled CUDA 12 cuBLAS and cuBLASLt DLLs were verified with CTranslate2 4.9.2 and Large-v3-Turbo on an RTX 2050. Use a current compatible NVIDIA Windows driver (CUDA 12.9 Update 1 recommends 576.57 or newer). The app automatically falls back to CPU when CUDA is unavailable, initialization fails or free GPU memory is insufficient.
+- **Experimental Vulkan release:** build or obtain `AskYourFootage-Setup-<version>-vulkan.exe` or `AskYourFootage-<version>-win64-vulkan-portable.zip` for local whisper.cpp speech on a Vulkan-capable AMD, Intel or NVIDIA GPU. Install a current GPU driver. The first-run recommendation is the separate 574 MB GGML Large-v3-Turbo Q5 model. The CPU path is available if Vulkan cannot initialize. The RX 6600 has not yet been benchmarked.
 
 The universal CPU ZIP is approximately 230 MB. The optional CUDA ZIP is approximately 780 MB (1.33 GB extracted). Transcription and retrieval models are separate downloads for both packages.
 
@@ -22,7 +23,9 @@ On first launch, the setup wizard offers the required CLIP/MiniLM models (~0.7 G
 
 The desktop app keeps its catalog, settings, credentials, logs and models in `%LOCALAPPDATA%\AskYourFootage`. Recording originals stay at their selected paths. Updating the app or uninstalling its executable preserves this data. Portable releases use the same per-user data folder, so replacing an extracted app folder preserves models and history.
 
-Developers can create a local verified CPU release with `.\scripts\build_windows.ps1` and the separate CUDA release with `.\scripts\build_windows.ps1 -Cuda`. Both builds compile their own installers when Inno Setup is available. See [Windows build and clean-VM testing](docs/SETUP.md#windows-desktop-release).
+Developers can build the CPU release with `.\scripts\build_windows.ps1`, the CUDA release with `.\scripts\build_windows.ps1 -Cuda`, or the Vulkan release with `.\scripts\build_windows.ps1 -Vulkan` (requires CMake, C++ Build Tools and the Vulkan SDK on the build machine). Each build creates its own release folder and installer when Inno Setup is available. See [Windows build and clean-VM testing](docs/SETUP.md#windows-desktop-release).
+
+CPU speech uses up to eight threads by default (half of the available logical cores, with a minimum of one), with `VIDEO_SPEECH_CPU_THREADS` as an override. The default beam size remains five with word timestamps and the separate Silero speech detection. Set `VIDEO_SPEECH_CPU_BEAM_SIZE=1` before launching to try a faster CPU decoding profile, which can affect accuracy. Faster Whisper Small remains an explicit lightweight model choice.
 
 ## Developer quick start (Windows 10/11)
 
