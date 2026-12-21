@@ -235,6 +235,15 @@ class Downloads:
         spec = CATALOG[name]
         target = download_dir(name)
         staging = target.with_name(".import-" + name + "-" + uuid4().hex if source else "." + name + ".partial")
+        total_bytes = max(1, int(spec["size"]))
+
+        def report_bytes(done, total):
+            with self.lock:
+                job = self.jobs.get(name)
+                if job and job.get("status") == "downloading":
+                    limit = max(1, int(total or total_bytes))
+                    job["bytes_total"] = limit
+                    job["bytes_completed"] = max(0, min(int(done), limit))
         try:
             from filelock import FileLock
             from huggingface_hub import snapshot_download
@@ -245,11 +254,13 @@ class Downloads:
                     if staging.is_symlink() or staging.is_junction() or target.is_symlink() or target.is_junction():
                         raise ValueError("Cannot install into a linked transcription model folder.")
                     with self.lock:
-                        self.jobs[name]["staging"] = staging
-                        self.jobs[name]["operation"] = "copy" if source else "download"
+                        self.jobs[name].update(staging=staging, operation="copy" if source else "download",
+                                               bytes_completed=0, bytes_total=total_bytes)
                     if source is None:
+                        from .model_download import progress_tqdm
+
                         snapshot_download(repo_id=spec["repo"], revision=spec["revision"], local_dir=staging,
-                                          allow_patterns=list(spec["files"]))
+                                          allow_patterns=list(spec["files"]), tqdm_class=progress_tqdm(report_bytes))
                     else:
                         root = Path(source)
                         extra = [root / name, root / "whisper" / name, root / "models" / "whisper" / name]
@@ -258,8 +269,14 @@ class Downloads:
                         existing = required_models.offline_snapshot(root, spec, extra=extra,
                                                                     weight_name=spec.get("weight_name", "model.bin"))
                         staging.mkdir(parents=True, exist_ok=True)
+                        copied = 0
                         for file in spec["files"]:
-                            shutil.copy2(existing / file, staging / file)
+                            with (existing / file).open("rb") as reader, (staging / file).open("wb") as writer:
+                                while chunk := reader.read(1024 * 1024):
+                                    writer.write(chunk)
+                                    copied += len(chunk)
+                                    report_bytes(copied, total_bytes)
+                            shutil.copystat(existing / file, staging / file)
                     if not verified(staging, spec):
                         # Preserve a failed transfer outside the active snapshot so a retry starts fresh.
                         if staging.is_dir():
@@ -292,8 +309,13 @@ class Downloads:
         staging = job.pop("staging", None)
         if staging is not None and job.get("status") == "downloading":
             files = CATALOG[name]["files"]
-            job["progress"] = dict(completed=sum((staging / file).is_file() for file in files),
-                                   total=len(files), operation=job.pop("operation", "download"))
+            progress = dict(completed=sum((staging / file).is_file() for file in files),
+                            total=len(files), operation=job.pop("operation", "download"))
+            total_bytes = int(job.pop("bytes_total", 0) or 0)
+            completed_bytes = int(job.pop("bytes_completed", 0) or 0)
+            if total_bytes > 0:
+                progress.update(bytes_completed=min(completed_bytes, total_bytes), bytes_total=total_bytes)
+            job["progress"] = progress
         return job
 
 

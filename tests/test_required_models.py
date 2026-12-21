@@ -81,7 +81,7 @@ class RequiredModelTests(TestCase):
             self.assertEqual(required_models.locate(name, self.settings), paths[name])
         self.assertTrue(required_models.overview(self.settings, downloads)["installed"])
 
-    def fetch_model(self, repo_id, revision, local_dir, allow_patterns):
+    def fetch_model(self, repo_id, revision, local_dir, allow_patterns, **kwargs):
         spec = next(spec for spec in required_models.SNAPSHOTS.values() if spec["repo"] == repo_id)
         self.assertEqual(revision, spec["revision"])
         make_model(Path(local_dir), spec["files"])
@@ -205,7 +205,7 @@ class RequiredModelTests(TestCase):
         downloads = required_models.Downloads()
         calls = []
 
-        def fetch(repo_id, revision, local_dir, allow_patterns):
+        def fetch(repo_id, revision, local_dir, allow_patterns, **kwargs):
             calls.append((repo_id, revision, tuple(sorted(allow_patterns))))
             spec = next(item for item in required_models.SNAPSHOTS.values()
                         if item["repo"] == repo_id and item["revision"] == revision)
@@ -236,7 +236,7 @@ class RequiredModelTests(TestCase):
         shutil.rmtree(target)
         downloads = required_models.Downloads()
 
-        def fail(repo_id, revision, local_dir, allow_patterns):
+        def fail(repo_id, revision, local_dir, allow_patterns, **kwargs):
             raise OSError("network unreachable")
 
         with patch("huggingface_hub.snapshot_download", side_effect=fail):
@@ -252,7 +252,7 @@ class RequiredModelTests(TestCase):
 
         incomplete = required_models.Downloads()
 
-        def partial(repo_id, revision, local_dir, allow_patterns):
+        def partial(repo_id, revision, local_dir, allow_patterns, **kwargs):
             make_model(Path(local_dir), ["config.json"])
 
         with patch("huggingface_hub.snapshot_download", side_effect=partial):
@@ -266,7 +266,7 @@ class RequiredModelTests(TestCase):
         downloads = required_models.Downloads()
         calls = []
 
-        def fail_second(repo_id, revision, local_dir, allow_patterns):
+        def fail_second(repo_id, revision, local_dir, allow_patterns, **kwargs):
             calls.append(repo_id)
             spec = next(item for item in required_models.SNAPSHOTS.values() if item["repo"] == repo_id)
             make_model(Path(local_dir), spec["files"])

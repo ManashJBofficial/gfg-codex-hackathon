@@ -111,7 +111,7 @@ class SpeechModelTests(TestCase):
         downloads = speech_models.Downloads()
         calls = []
 
-        def fetch(repo_id, revision, local_dir, allow_patterns):
+        def fetch(repo_id, revision, local_dir, allow_patterns, **kwargs):
             calls.append((repo_id, revision, sorted(allow_patterns)))
             make_model(Path(local_dir), allow_patterns)
 
@@ -138,7 +138,7 @@ class SpeechModelTests(TestCase):
     def test_incomplete_download_is_rejected(self):
         downloads = speech_models.Downloads()
 
-        def fetch(repo_id, revision, local_dir, allow_patterns):
+        def fetch(repo_id, revision, local_dir, allow_patterns, **kwargs):
             make_model(Path(local_dir), ["config.json"])
 
         with patch("huggingface_hub.snapshot_download", side_effect=fetch):
@@ -153,7 +153,7 @@ class SpeechModelTests(TestCase):
         (target / "user-note.txt").write_text("keep", encoding="utf-8")
         downloads = speech_models.Downloads()
 
-        def fetch(repo_id, revision, local_dir, allow_patterns):
+        def fetch(repo_id, revision, local_dir, allow_patterns, **kwargs):
             make_model(Path(local_dir), allow_patterns)
 
         with patch("huggingface_hub.snapshot_download", side_effect=fetch):
@@ -162,6 +162,30 @@ class SpeechModelTests(TestCase):
         self.assertEqual(speech_models.locate("large-v3-turbo", self.settings), target)
         notes = list(target.parent.glob(".previous-large-v3-turbo-*/user-note.txt"))
         self.assertEqual([note.read_text(encoding="utf-8") for note in notes], ["keep"])
+
+    def test_progress_tqdm_reports_snapshot_download_bytes(self):
+        from backend.model_download import progress_tqdm
+
+        updates = []
+        bar_class = progress_tqdm(lambda done, total: updates.append((done, total)))
+        bar = bar_class(name="huggingface_hub.snapshot_download", total=100, initial=0, disable=True)
+        bar.total = 200
+        bar.update(25)
+        bar.update(50)
+        bar.close()
+        self.assertEqual(updates[-1], (75, 200))
+
+    def test_status_reports_byte_progress(self):
+        downloads = speech_models.Downloads()
+        staging = self.root / "partial"
+        staging.mkdir()
+        (staging / "config.json").write_text("{}", encoding="utf-8")
+        downloads.jobs["large-v3-turbo"] = dict(
+            status="downloading", error=None, activate=True, staging=staging, operation="download",
+            bytes_completed=1234, bytes_total=4096)
+        progress = downloads.status("large-v3-turbo")["progress"]
+        self.assertEqual((progress["bytes_completed"], progress["bytes_total"]), (1234, 4096))
+        self.assertEqual((progress["completed"], progress["total"]), (1, len(self.turbo_files())))
 
 
 class SpeechAttributionTests(TestCase):

@@ -38,21 +38,33 @@ function CheckFix({ fix }: { fix: string }) {
 
 export function Diagnostics() {
   const check = useResource<{ database_ready: boolean; ffmpeg: boolean; cpu_threads: number;
-    dependencies: Record<string, boolean>; models: Record<string, boolean>;
-    admission?: { gpu_probe?: { total_mib?: number; status?: string };
+    dependencies: Record<string, boolean>; models: Record<string, boolean>; speech_variant?: 'cuda' | 'vulkan' | 'cpu';
+    admission?: { gpu_probe?: { total_mib?: number; status?: string; name?: string };
       admission?: { speech?: { requested?: string; selected?: string; reason?: string; vulkan_probe?: string } } } }>(endpoint + '/diagnostics')
   if (check.loading) return <SkeletonRows label="Checking the local system" />
   if (check.error || !check.data) return <><Problem message={check.error || 'System checks are unavailable.'} />
     <button className="studio-button" type="button" onClick={check.refresh}>Retry system check</button></>
-  const { database_ready, ffmpeg, cpu_threads, dependencies, models, admission } = check.data
+  const { database_ready, ffmpeg, cpu_threads, dependencies, models, admission, speech_variant: variant } = check.data
   const gpu = admission?.gpu_probe
   const speech = admission?.admission?.speech
   const vulkanRequested = speech?.requested === 'vulkan' || speech?.reason?.startsWith('vulkan_')
+  const gpuReason = gpu?.status && gpu.status !== 'ok' ? gpu.status.replaceAll('_', ' ') : undefined
+  const cpuSelected = speech?.requested === 'cpu' || speech?.reason === 'explicit_cpu'
   const gpuValue = speech?.selected === 'vulkan' ? 'Vulkan GPU ready'
+    : variant === 'vulkan' ? (cpuSelected ? 'Vulkan build · CPU selected'
+      : 'Vulkan GPU unavailable' + (speech?.vulkan_probe && speech.vulkan_probe !== 'ok'
+        ? ' · ' + speech.vulkan_probe.replaceAll('_', ' ') : ''))
+    : variant === 'cuda' ? (cpuSelected ? 'CUDA build · CPU selected'
+      : gpu?.status === 'ok' && gpu.total_mib
+        ? 'CUDA GPU ready · ' + (gpu.name ? gpu.name + ' · ' : '') + gpu.total_mib + ' MiB'
+        : 'CUDA GPU unavailable' + (gpuReason ? ' · ' + gpuReason : ''))
     : vulkanRequested ? 'Vulkan GPU unavailable' + (speech?.vulkan_probe && speech.vulkan_probe !== 'ok'
       ? ' · ' + speech.vulkan_probe.replaceAll('_', ' ') : '')
     : gpu?.total_mib ? gpu.total_mib + ' MiB detected'
     : 'No compatible GPU reported'
+  const engineValue = variant === 'vulkan' ? 'Vulkan · whisper.cpp Large-v3-Turbo Q5'
+    : variant === 'cuda' ? 'CUDA · Faster Whisper Large-v3-Turbo'
+    : 'CPU · Faster Whisper Large-v3-Turbo'
   const requiredModels = models.required_models_installed ?? Boolean(models.clip_cache_directory)
   const whisperFiles = Boolean(models.whisper_snapshot || models.whisper_files_installed)
   const whisperValue = models.whisper_snapshot ? 'Found'
@@ -67,6 +79,7 @@ export function Diagnostics() {
     { label: 'CPU', value: cpu_threads ? cpu_threads + ' logical cores' : 'Unavailable', ok: Boolean(cpu_threads),
       retry: true, fix: 'Restart the backend, then retry the system check.' },
     { label: 'GPU (optional)', value: gpuValue, ok: true },
+    { label: 'Speech engine', value: engineValue, ok: true },
     { label: 'Required dependencies', value: missingDeps.length ? missingDeps.join(', ') + ' missing' : 'Available',
       ok: !missingDeps.length, fix: '.\\.venv\\Scripts\\python.exe -m pip install -r requirements.txt' },
     { label: 'Faster Whisper files', value: whisperValue, ok: whisperFiles,
@@ -83,9 +96,13 @@ export function Diagnostics() {
     </dd></div>)}</dl>
 }
 
+type DownloadProgress = {
+  completed: number; total: number; current?: string; operation: 'download' | 'copy'
+  bytes_completed?: number; bytes_total?: number
+}
 type ModelDownload = {
   status: 'idle' | 'downloading' | 'ready' | 'failed'; error?: string | null
-  progress?: { completed: number; total: number; current?: string; operation: 'download' | 'copy' }
+  progress?: DownloadProgress
 }
 type SpeechModel = {
   name: string; label: string; short_label: string; summary: string; recommended: boolean; size_bytes: number
@@ -97,6 +114,26 @@ type Transcription = {
   selected: string | null; recommended: string; preselected: string | null; models: SpeechModel[]
 }
 const gigabytes = (bytes: number) => (bytes / 1e9).toFixed(bytes < 1e9 ? 2 : 1) + ' GB'
+const sizeLabel = (bytes: number) => bytes >= 1e9
+  ? (bytes / 1e9).toFixed(bytes >= 10e9 ? 0 : 1) + ' GB'
+  : Math.max(1, Math.round(bytes / 1e6)) + ' MB'
+
+function DownloadMeter({ progress }: { progress: DownloadProgress }) {
+  const verb = progress.operation === 'copy' ? 'Copying' : 'Downloading'
+  const total = progress.bytes_total && progress.bytes_total > 0 ? progress.bytes_total : undefined
+  const done = total !== undefined ? Math.min(progress.bytes_completed ?? 0, total) : undefined
+  const percent = total && done !== undefined ? Math.round(done / total * 100) : undefined
+  return <div className="download-progress">
+    <div className="download-meter" role="progressbar" aria-label={verb} aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={percent}>
+      <span data-indeterminate={percent === undefined || undefined}
+        style={percent === undefined ? undefined : { width: percent + '%' }} />
+    </div>
+    <small>{verb}{progress.current ? ' · ' + progress.current : ''}
+      {percent !== undefined ? ` · ${percent}% · ${sizeLabel(done ?? 0)} of ${sizeLabel(total ?? 0)}`
+        : ` · ${progress.completed} of ${progress.total}`}</small>
+  </div>
+}
 
 export function TranscriptionSetup({ revision = 0, changed }: { revision?: number; changed?: () => void }) {
   const [watch, setWatch] = useState(false)
@@ -144,7 +181,7 @@ export function TranscriptionSetup({ revision = 0, changed }: { revision?: numbe
           <strong>{model.label}<span className="transcription-badge" data-kind={model.recommended ? 'recommended' : 'light'}>{model.recommended ? 'Recommended' : 'Lightweight'}</span>
             {selected && <span className="transcription-badge" data-kind="preselected">Preselected</span>}</strong>
           <small>{model.summary}</small>
-          {job.progress && <small>{job.progress.operation === 'copy' ? 'Copying' : 'Downloading'} · {job.progress.completed} of {job.progress.total} files received</small>}
+          {job.progress && <DownloadMeter progress={job.progress} />}
           {job.status === 'failed' && job.error && <small className="transcription-error">{job.error}</small>}
         </div>
         <div className="transcription-actions">
@@ -216,8 +253,7 @@ export function RequiredModelsSetup({ revision = 0, changed }: { revision?: numb
         <strong>Required models<span className="transcription-badge" data-kind="light">CLIP + MiniLM</span></strong>
         <small>CLIP ViT-B/32 vision and text plus MiniLM for visual and semantic indexing.
           {' '}Download size {gigabytes(current.size_bytes)}; existing model caches are reused.</small>
-        {job.status === 'downloading' && <small>Download in progress. Remaining time is indeterminate; keep this window open.</small>}
-        {job.progress && <small>{job.progress.completed} of {job.progress.total} snapshots verified · {job.progress.current}</small>}
+        {job.progress && <DownloadMeter progress={job.progress} />}
         {job.status === 'failed' && job.error && <small className="transcription-error">{job.error}</small>}
       </div>
       <div className="transcription-actions">
@@ -294,8 +330,8 @@ export function RecommendedModelsSetup({ revision = 0, changed }: { revision?: n
             <span className="settings-status" data-ready={Boolean(turbo?.installed)} data-state={turboState}>{stateLabel(turboState)}</span></li>
         </ul>
         {requiredState === 'failed' && requiredJob?.error && <small className="transcription-error">{requiredJob.error}</small>}
-        {requiredJob?.progress && <small>{requiredJob.progress.completed} of {requiredJob.progress.total} snapshots verified · {requiredJob.progress.current}</small>}
-        {turboJob?.progress && <small>{turboJob.progress.completed} of {turboJob.progress.total} Whisper files received</small>}
+        {requiredJob?.progress && <DownloadMeter progress={requiredJob.progress} />}
+        {turboJob?.progress && <DownloadMeter progress={turboJob.progress} />}
         {turboState === 'failed' && turboJob?.error && <small className="transcription-error">{turboJob.error}</small>}
         {turbo?.active && <small>{turbo.short_label} is selected for new transcription work.</small>}
       </div>
@@ -599,16 +635,28 @@ export function Setup({ state, error, retry, close, changed, reopening }: {
       </li>)}</ol>
     </header>
     <section className="setup-main">
-      <div className="setup-card">
+      <div className={'setup-card' + (step === 1 ? ' setup-card-wide' : '')}>
         <header>
           <h1>{['A workspace for your footage', 'Check this machine', 'Connect AI', 'Your workspace is ready'][step]}</h1>
         </header>
         {!state ? error ? <><Problem message={error} /><button className="studio-button" onClick={retry}>Retry connecting</button></>
           : <SkeletonRows label="Connecting to the workspace" /> : <>
           {step === 0 && <p className="studio-muted">Search your recordings, ask questions, and jump to the evidence. Local search works without a provider. Hybrid reasoning can synthesize indexed context with your permission.</p>}
-          {step === 1 && <><Diagnostics /><RecommendedModelsSetup revision={modelsRevision} changed={modelsChanged} />
-            <RequiredModelsSetup revision={modelsRevision} changed={modelsChanged} />
-            <TranscriptionSetup revision={modelsRevision} changed={modelsChanged} /></>}
+          {step === 1 && <>
+            <div className="setup-overview">
+              <section className="setup-column" aria-label="System check"><Diagnostics /></section>
+              <section className="setup-column" aria-label="Recommended models">
+                <RecommendedModelsSetup revision={modelsRevision} changed={modelsChanged} />
+              </section>
+            </div>
+            <details className="setup-advanced-models">
+              <summary>Choose models individually</summary>
+              <div className="setup-advanced-grid">
+                <RequiredModelsSetup revision={modelsRevision} changed={modelsChanged} />
+                <TranscriptionSetup revision={modelsRevision} changed={modelsChanged} />
+              </div>
+            </details>
+          </>}
           {step === 2 && <ProviderSetup state={state} changed={changed} onConnected={() => void go(3, false, 'auto')} />}
           {step === 3 && <dl className="setup-checks setup-completion-summary">
             <div><dt>Default chat mode</dt><dd>{state.default_cloud ? 'Hybrid reasoning' : 'Local search'}</dd></div>

@@ -5,9 +5,19 @@ from importlib.util import find_spec
 from os import access, name, W_OK
 from shutil import disk_usage, which
 
+from . import paths
 from .config import ConfigurationError
 from .required_models import installed as required_models_installed
 from .speech_models import CATALOG, VULKAN_MODEL, active, locate, prefers_cpp
+
+
+def speech_variant():
+    if paths.frozen():
+        if (paths.ROOT / "resources" / "whisper-vulkan").is_dir():
+            return "vulkan"
+        if (paths.ROOT / "resources" / "cuda").is_dir():
+            return "cuda"
+    return "cpu"
 
 
 @contextmanager
@@ -62,6 +72,7 @@ def capabilities(engine):
         "dependencies": deps, "models": {"whisper_snapshot": whisper, "whisper_files_installed": whisper_files,
                                           "clip_cache_directory": settings.clip_cache.is_dir(),
                                           "required_models_installed": required_models_installed(settings)},
+        "speech_variant": speech_variant(),
         "gpu_probe_tool": bool(which("nvidia-smi")), "admission": asdict(engine.ingestion.resources),
         "storage": {"writable": access(settings.database.parent, W_OK), "free_bytes": disk_usage(settings.database.parent).free},
         "issues": issues,

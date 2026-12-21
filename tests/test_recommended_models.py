@@ -57,7 +57,7 @@ class RecommendedModelTests(TestCase):
         required_specs = {spec["repo"]: spec for spec in required_models.SNAPSHOTS.values()}
         speech_specs = {spec["repo"]: spec for spec in speech_models.CATALOG.values()}
 
-        def download(repo_id, revision, local_dir=None, cache_dir=None, allow_patterns=None):
+        def download(repo_id, revision, local_dir=None, cache_dir=None, allow_patterns=None, **kwargs):
             calls.append(dict(repo_id=repo_id, revision=revision, local_dir=local_dir,
                               cache_dir=cache_dir, allow_patterns=tuple(allow_patterns or ())))
             if repo_id == fail_repo:

@@ -2,6 +2,7 @@ from contextlib import ExitStack
 from functools import lru_cache
 from hashlib import file_digest
 import json
+import os
 import shutil
 from pathlib import Path
 from tempfile import mkdtemp
@@ -83,6 +84,13 @@ def repo_dir(settings, spec):
 
 def target_dir(settings, spec):
     return repo_dir(settings, spec) / "snapshots" / spec["revision"]
+
+
+def _comparable(path):
+    value = str(Path(path).resolve())
+    if value.startswith("\\\\?\\"):
+        value = value[4:]
+    return os.path.normcase(value)
 
 
 def clip_snapshot(cache, repository):
@@ -181,32 +189,60 @@ class Downloads:
         missing = [name for name in REQUIRED if locate(name, settings) is None]
         if not missing:
             return
-        if "minilm" in missing and semantic_model(cache) != target_dir(settings, SNAPSHOTS["minilm"]).resolve():
+        if "minilm" in missing and _comparable(semantic_model(cache)) != _comparable(
+                target_dir(settings, SNAPSHOTS["minilm"])):
             raise ValueError("VIDEO_SEMANTIC_MODEL points to an incomplete custom model. Correct or unset it before downloading.")
 
         transaction = Path(mkdtemp(prefix=".required-models-", dir=cache))
         downloads = transaction / "downloads"
         previous = transaction / "previous"
+        total_bytes = sum(int(SNAPSHOTS[name]["size_bytes"]) for name in missing)
+        completed_bytes = 0
         try:
             for index, name in enumerate(missing):
                 spec = SNAPSHOTS[name]
+                spec_bytes = int(spec["size_bytes"])
                 staging = downloads / name
+
+                def report_bytes(done, total, base=completed_bytes, expected=spec_bytes):
+                    with self.lock:
+                        job = self.jobs.get("required")
+                        progress = job.get("progress") if job and job.get("status") == "downloading" else None
+                        if progress and total_bytes > 0:
+                            progress["bytes_completed"] = min(total_bytes, base + int(done))
+                            progress["bytes_total"] = total_bytes
+
                 with self.lock:
-                    self.jobs["required"]["progress"] = dict(completed=index, total=len(missing),
-                                                             current=spec["label"], operation="copy" if source else "download")
+                    self.jobs["required"]["progress"] = dict(
+                        completed=index, total=len(missing), current=spec["label"],
+                        operation="copy" if source else "download",
+                        bytes_completed=completed_bytes, bytes_total=total_bytes)
                 if source is None:
+                    from .model_download import progress_tqdm
+
                     snapshot_download(repo_id=spec["repo"], revision=spec["revision"],
-                                      local_dir=str(staging), allow_patterns=list(spec["files"]))
+                                      local_dir=str(staging), allow_patterns=list(spec["files"]),
+                                      tqdm_class=progress_tqdm(report_bytes))
                 else:
                     existing = offline_snapshot(source, spec)
                     staging.mkdir(parents=True, exist_ok=True)
+                    copied = 0
                     for file in spec["files"]:
-                        shutil.copy2(existing / file, staging / file)
+                        with (existing / file).open("rb") as reader, (staging / file).open("wb") as writer:
+                            while chunk := reader.read(1024 * 1024):
+                                writer.write(chunk)
+                                copied += len(chunk)
+                                report_bytes(copied, spec_bytes)
+                        shutil.copystat(existing / file, staging / file)
                 if not complete(staging, spec["files"], spec["sha256"]):
                     raise ValueError("The download finished without all required model files or failed integrity validation.")
+                completed_bytes += spec_bytes
+                with self.lock:
+                    self.jobs["required"]["progress"].update(completed=index + 1, bytes_completed=completed_bytes)
 
             with self.lock:
-                self.jobs["required"]["progress"].update(completed=len(missing), current="Installing verified snapshots")
+                self.jobs["required"]["progress"].update(completed=len(missing), current="Installing verified snapshots",
+                                                         bytes_completed=total_bytes, bytes_total=total_bytes)
             with ExitStack() as rollback:
                 for name in missing:
                     # Another installation may have completed while downloading.

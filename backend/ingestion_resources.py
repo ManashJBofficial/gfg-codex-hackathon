@@ -22,6 +22,7 @@ class GPUProbe:
     total_mib: int | None
     status: str
     elapsed_ms: int
+    name: str | None = None
 
 
 def probe_gpu():
@@ -30,15 +31,22 @@ def probe_gpu():
     started = perf_counter()
     if visible is not None and visible.strip() in ("", "-1"):
         return GPUProbe(device, None, None, "cuda_disabled", 0)
-    free = total = None
+    free = total = name = None
     try:
         probe = subprocess.run(
-            ["nvidia-smi", "--id=" + device, "--query-gpu=memory.free,memory.total",
+            ["nvidia-smi", "--id=" + device, "--query-gpu=name,memory.free,memory.total",
              "--format=csv,noheader,nounits"],
             check=True, capture_output=True, text=True, timeout=NVIDIA_SMI_TIMEOUT_SECONDS,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        free, total = (int(value.strip()) for value in probe.stdout.split(","))
+        values = [value.strip() for value in probe.stdout.strip().split(",")]
+        if len(values) == 2:
+            free, total = (int(value) for value in values)
+        elif len(values) == 3:
+            name = values[0] or None
+            free, total = (int(value) for value in values[1:])
+        else:
+            raise ValueError("Unexpected nvidia-smi output")
         status = "ok"
     except FileNotFoundError:
         status = "nvidia_smi_not_found"
@@ -50,7 +58,7 @@ def probe_gpu():
         status = "nvidia_smi_invalid_output"
     except OSError:
         status = "nvidia_smi_unavailable"
-    return GPUProbe(device, free, total, status, round((perf_counter() - started) * 1000))
+    return GPUProbe(device, free, total, status, round((perf_counter() - started) * 1000), name)
 
 
 def gpu_memory():
