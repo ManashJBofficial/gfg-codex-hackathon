@@ -9,7 +9,7 @@ claims of migration regressions.
   workspace locks, Windows path rules and PowerShell OCR helpers.
 - Python 3.14 is the validated runtime. Other Python versions may work but are
   not part of the acceptance record.
-- FFmpeg/FFprobe must be installed externally and available on `PATH`.
+- Source/development runs require FFmpeg/FFprobe on `PATH`; the Windows desktop release bundles FFmpeg 9.1 and its notices.
 
 ## Models and hardware
 
@@ -71,7 +71,8 @@ claims of migration regressions.
   or consent is included.
 - Revocation blocks future provider admissions. A request admitted before
   revocation may finish, and revocation cannot withdraw data already sent.
-- Provider credentials remain environment-configured. Runtime credential
-  editing, MCP grant management and a global processing queue are deferred.
+- Provider credentials entered in Settings use Windows DPAPI encryption;
+  environment-configured credentials remain supported. A global processing
+  queue is deferred.
 - License selection for the project source is pending user approval. Model and
   third-party licenses require separate review before redistribution.
